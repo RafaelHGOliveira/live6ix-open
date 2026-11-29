@@ -1,0 +1,4 @@
+# Every crate under the repo, from any cwd below it (--manifest-path included). Windows only:
+# rust-lld ships with the rustup MSVC toolchain and links several times faster than link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

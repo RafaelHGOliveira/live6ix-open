@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Live6ix</title>
+<meta name="description" content="Live screen share. Click to watch in your browser, no install.">
+<meta name="theme-color" content="#e11d48">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Live6ix">
+<meta property="og:title" content="Live screen share">
+<meta property="og:description" content="Click to watch in your browser, no install.">
+<meta property="og:image" content="/static/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A live badge and the words Live screen share">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/static/favicon-48.png" sizes="48x48">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="modulepreload" href="/static/bitrate.js">
+<link rel="modulepreload" href="/static/form.js">
+<link rel="modulepreload" href="/static/party.js">
+<link rel="modulepreload" href="/static/host-model.js">
+<link rel="modulepreload" href="/static/ended.js">
+<link rel="modulepreload" href="/static/end-screen.js">
+<link rel="modulepreload" href="/static/advice.js">
+<link rel="modulepreload" href="/static/codecs.js">
+<link rel="modulepreload" href="/static/names.js">
+<link rel="modulepreload" href="/static/gate.js">
+<link rel="modulepreload" href="/static/declared.js">
+<link rel="modulepreload" href="/static/stats.js">
+<link rel="modulepreload" href="/static/playback.js">
+<link rel="modulepreload" href="/static/thumbnail.js">
+<link rel="modulepreload" href="/static/presence.js">
+<link rel="modulepreload" href="/static/transport.js">
+<link rel="modulepreload" href="/static/announce-line.js">
+<link rel="modulepreload" href="/static/zoom.js">
+<link rel="modulepreload" href="/static/chat.js">
+<link rel="modulepreload" href="/static/chat-panel.js">
+<link rel="modulepreload" href="/static/fold.js">
+<link rel="modulepreload" href="/static/lives.js">
+<script type="module" src="/static/page.js"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-discord" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></symbol>
+  <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-cols" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+</svg>
+<main>
+  <section id="gate" class="card gate" aria-labelledby="gate-title" hidden>
+    <h1 id="gate-title">Watch the live</h1>
+    <p id="gate-loading" class="help" role="status">Loading…</p>
+    <form id="gate-guest" class="gate-part" novalidate hidden>
+      <label class="field"><span class="label">Your name</span>
+        <input id="gate-name" type="text" maxlength="40" autocomplete="nickname" spellcheck="false" enterkeyhint="go"></label>
+      <button id="gate-watch" class="primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Watch</button>
+      <div id="gate-discord-part" class="gate-part" hidden>
+        <p class="gate-or">or</p>
+        <button id="gate-discord" type="button"><svg class="icon" aria-hidden="true"><use href="#i-discord"/></svg>Log in with Discord</button>
+      </div>
+    </form>
+    <div id="gate-user" class="gate-part" hidden>
+      <button id="gate-watch-as" class="primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Watch as <span id="gate-username" dir="auto"></span></span></button>
+      <button id="gate-logout" type="button" class="ghost">Not you? Log out</button>
+    </div>
+    <p id="gate-note" class="help warn" role="status"></p>
+  </section>
+
+  <section id="viewer" aria-labelledby="viewer-title" hidden>
+    <h1 id="viewer-title" class="visually-hidden">Live screen share</h1>
+    <div class="watch">
+      <div class="lives-bar">
+        <nav id="lives" class="lives" aria-label="Lives in this call" hidden></nav>
+        <div id="arrange" class="arrange" role="group" aria-label="Arrange the lives" hidden>
+          <button type="button" class="ghost" data-layout="cols" aria-label="Columns" title="Columns"><svg class="icon" aria-hidden="true"><use href="#i-cols"/></svg></button>
+          <button type="button" class="ghost" data-layout="rows" aria-label="Rows" title="Rows"><svg class="icon" aria-hidden="true"><use href="#i-rows"/></svg></button>
+        </div>
+      </div>
+      <div id="stages" class="stages">
+      <div class="stage">
+        <video id="video" playsinline autoplay></video>
+        <div id="overlay" class="overlay">
+          <p id="message" class="message" role="status">Connecting…</p>
+        </div>
+        <button id="unmute" class="unmute" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-muted"/></svg>Turn on sound</button>
+        <ol id="chat-toasts" class="chat-toasts" aria-hidden="true"></ol>
+      </div>
+      </div>
+      <div id="end-screen" class="end-screen" role="status" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-power"/></svg>
+        <h2 id="end-headline"></h2>
+        <p id="end-reason" hidden></p>
+      </div>
+      <p class="meta"><span class="watching">
+          <button id="watching-toggle" type="button" class="ghost watching-toggle" aria-controls="watching-list" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg><span aria-live="polite"><span id="count" class="num">0</span> watching</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <span id="watching-list" class="watching-list" hidden><span class="label" id="watching-label">Watching now</span><span class="names" role="list" aria-labelledby="watching-label"></span></span>
+        </span>
+        <span class="sep" aria-hidden="true"></span>
+        <button id="chat-toggle" type="button" class="ghost chat-toggle" aria-controls="chat" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Chat<span id="chat-unread" class="unread num" hidden></span></button>
+        <span id="quality" class="quality num" role="group" aria-label="Stream quality" hidden>
+          <span class="sep" aria-hidden="true"></span>
+          <span class="q" title="Resolution"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg><span id="q-res"></span></span>
+          <span class="q" title="Frames per second"><span id="q-fps"></span></span>
+          <span class="q" title="Bitrate"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="q-rate"></span></span>
+        </span></p>
+    </div>
+    <aside id="chat" class="chat" aria-labelledby="chat-title">
+      <div class="chat-head">
+        <h2 id="chat-title">Chat</h2>
+        <button id="chat-close" type="button" class="ghost" aria-label="Hide chat" title="Hide chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="chat-body" class="chat-body"></div>
+    </aside>
+  </section>
+
+  <section id="host" hidden>
+    <header class="top">
+      <div class="title">
+        <h1>Your stream</h1>
+        <span id="badge" class="badge" data-state="waiting">Waiting</span>
+      </div>
+      <p class="meta">
+        <svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg><span aria-live="polite"><span id="host-count" class="num">0</span> watching</span>
+        <span class="sep" aria-hidden="true"></span>
+        <svg class="icon" aria-hidden="true"><use href="#i-up"/></svg><span>ingest <span id="ingest" class="num">—</span></span>
+        <span class="sep" aria-hidden="true"></span>
+        <span class="chime-group"><button id="chime" type="button" class="ghost chime" aria-pressed="true" aria-label="Sound when someone joins, leaves or writes in the chat" title="Sound when someone joins, leaves or writes in the chat"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+        <input id="chime-volume" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Notification volume"></span>
+      </p>
+    </header>
+    <div class="grid">
+      <div class="col col-main">
+        <div class="lead">
+        <div class="strip">
+        <div class="stage">
+          <video id="preview" muted playsinline autoplay aria-label="Preview of what is being streamed"></video>
+          <img id="thumb" alt="Preview of what is being streamed" hidden>
+          <p id="thumb-note" hidden>The window is minimized. Restore it to see it here.</p>
+          <p id="preview-off" hidden><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span></span></p>
+        </div>
+        <button id="preview-toggle" type="button" class="ghost flush"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span>Hide preview</span></button>
+        <div class="state-line">
+          <p id="host-state" role="status">Waiting for the app…</p>
+          <details id="host-error" hidden><summary>FFmpeg log</summary><pre id="host-error-log"></pre></details>
+        </div>
+        <p id="host-stats" class="num" hidden></p>
+        <p id="host-server" class="num" hidden></p>
+        <p id="host-upstream" hidden></p>
+        <ul id="warnings" class="warnings" aria-live="polite"></ul>
+        <div class="card link-card">
+          <label for="link" class="label">Link for viewers</label>
+          <div class="link">
+            <input id="link" readonly aria-label="Link for viewers" title="Link for viewers">
+            <button id="copy" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+          </div>
+        </div>
+        <div id="live-controls" class="buttons live-controls">
+          <button type="button" id="start" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Start</span></button>
+          <button type="button" id="stop"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>Pause</button>
+          <button type="button" id="replay-save" hidden>Save replay</button>
+          <p id="replay-result" class="help" role="status"></p>
+          <button type="button" id="quit" class="danger" hidden><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><span>End stream</span></button>
+        </div>
+        </div>
+        <section id="host-chat" class="card chat-card" aria-labelledby="host-chat-title">
+          <h2 id="host-chat-title"><button id="host-chat-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="host-chat-body">Chat<span id="host-chat-unread" class="unread num" hidden></span></button></h2>
+          <div id="host-chat-body" class="chat-body"></div>
+        </section>
+        </div>
+        <section class="card room" aria-labelledby="room-title">
+          <h2 id="room-title">In the room</h2>
+          <p id="room-empty" class="help">Nobody yet.</p>
+          <div id="room-watching" class="room-group" hidden><span class="label" id="room-watching-label">Watching</span><ul class="names" aria-labelledby="room-watching-label"></ul></div>
+          <div id="room-page" class="room-group" hidden><span class="label" id="room-page-label">On the page</span><ul class="names" aria-labelledby="room-page-label"></ul></div>
+          <div id="room-banned" class="room-group" hidden><span class="label" id="room-banned-label">Banned</span><ul class="names" aria-labelledby="room-banned-label"></ul></div>
+          <ol id="room-log" class="room-log" aria-label="Recent arrivals and departures"></ol>
+          <p id="room-news" class="visually-hidden" aria-live="polite"></p>
+        </section>
+      </div>
+      <div class="col col-side">
+        <form id="config" class="card" novalidate>
+          <div class="group source-group">
+            <h2 id="source-title">Source</h2>
+            <select id="source" aria-labelledby="source-title"></select>
+            <button type="button" id="game-chip" class="ghost flush" hidden></button>
+            <button type="button" id="refresh" class="ghost flush"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh lists</button>
+            <p id="source-help" class="help warn" role="alert" hidden></p>
+          </div>
+          <div class="group">
+            <h2><button id="video-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="video-body">Video</button></h2>
+            <div id="video-body" class="fold-body">
+            <div class="pair">
+              <label class="field"><span class="label">Codec</span><select id="codec"></select></label>
+              <label class="field"><span class="label">Resolution</span>
+                <select id="resolution"><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option></select>
+              </label>
+              <label class="field"><span class="label">FPS</span><select id="fps"><option value="120">120 (experimental)</option><option value="90">90 (experimental)</option><option value="60">60</option><option value="30">30</option></select></label>
+              <div id="transport-wrap" class="field">
+                <label id="transport-field" class="field"><span class="label">Stream via</span>
+                  <select id="transport" aria-describedby="transport-help"><option value="server">Server</option><option value="direct">P2P</option></select>
+                </label>
+                <p id="transport-help" class="help static" hidden></p>
+              </div>
+              <div class="field wide">
+                <label class="field" title="Set automatically by codec, resolution and FPS. 1 to 16."><span class="label">Bitrate (Mbit/s)</span><input id="bitrate" type="number" inputmode="decimal" min="1" max="16" step="0.5" aria-describedby="bitrate-help"></label>
+                <p id="bitrate-help" class="help static" aria-live="polite">Set automatically by codec, resolution and FPS. 1 to 16.</p>
+                <label class="check" title="It goes back up to this bitrate once the upload has room again."><input id="lower-bitrate" type="checkbox" aria-describedby="lower-bitrate-help"> Lower the bitrate by itself when the upload can't keep up</label>
+                <p id="lower-bitrate-help" class="help static" aria-live="polite">It goes back up to this bitrate once the upload has room again.</p>
+              </div>
+            </div>
+            <details id="advanced" class="advanced">
+              <summary>Advanced encoder settings</summary>
+              <p id="advanced-note" class="help" hidden>These options apply to NVIDIA encoders; this one uses only the keyframe interval.</p>
+              <div class="pair">
+                <label class="field" title="P1 fastest … P7 best quality. Slower presets need more GPU."><span class="label">Preset</span><select id="adv-preset" aria-describedby="adv-preset-help">
+                  <option value="p1">P1 (fastest)</option><option value="p2">P2</option><option value="p3">P3</option><option value="p4">P4 (default)</option><option value="p5">P5</option><option value="p6">P6</option><option value="p7">P7 (best quality)</option></select></label>
+                <label class="field" title="Ultra-low latency trims a little more delay; quality per bit may drop."><span class="label">Tuning</span><select id="adv-tune" aria-describedby="adv-tune-help">
+                  <option value="ll">Low latency (default)</option><option value="ull">Ultra-low latency</option></select></label>
+                <label class="field" title="Measured: slightly lower VMAF and 8–20 % less encoder headroom. Avoid on a busy GPU."><span class="label">Two-pass</span><select id="adv-multipass" aria-describedby="adv-multipass-help">
+                  <option value="off">Off (default)</option><option value="qres">Quarter resolution</option><option value="fullres">Full resolution</option></select></label>
+                <label class="field" title="A viewer who joins waits up to this long for the first picture; shorter also recovers faster after a loss but costs bits. 2 s is the default."><span class="label">Keyframe every (s)</span><input id="adv-keyframe" type="number" inputmode="numeric" min="1" max="10" step="1" aria-describedby="adv-keyframe-help"></label>
+              </div>
+              <label class="check" title="Spends bits on flat areas (sky, walls, text). Measured: under 1 VMAF point either way; judge by eye."><input id="adv-aq" type="checkbox" aria-describedby="adv-aq-help"> Spatial AQ</label>
+              <p id="adv-preset-help" class="help static">P1 fastest … P7 best quality. Slower presets need more GPU.</p>
+              <p id="adv-tune-help" class="help static">Ultra-low latency trims a little more delay; quality per bit may drop.</p>
+              <p id="adv-aq-help" class="help static">Spends bits on flat areas (sky, walls, text). Measured: under 1 VMAF point either way; judge by eye.</p>
+              <p id="adv-multipass-help" class="help static">Measured: slightly lower VMAF and 8–20 % less encoder headroom. Avoid on a busy GPU.</p>
+              <p id="adv-keyframe-help" class="help static">A viewer who joins waits up to this long for the first picture; shorter also recovers faster after a loss but costs bits. 2 s is the default.</p>
+              <button type="button" id="adv-reset" class="ghost">Reset to defaults</button>
+            </details>
+            </div>
+          </div>
+          <fieldset class="group">
+            <legend><h2><button id="audio-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="audio-body">Audio</button></h2></legend>
+            <div id="audio-body" class="fold-body">
+            <p class="label" id="apps-label">Sound that doesn't go to the stream</p>
+            <label class="check"><input id="mic-out" type="checkbox"> Microphone</label>
+            <label id="mic-device-field" class="field" hidden><span class="label">Microphone</span><select id="mic-device"></select></label>
+            <p id="app-sound" class="help" hidden></p>
+            <div id="app-list" class="apps" role="group" aria-labelledby="apps-label" aria-describedby="app-sound"></div>
+            <p id="no-exclusion" class="help" hidden>This Windows does not allow separating sound by app: the entire PC sound will go out.</p>
+            </div>
+          </fieldset>
+          <fieldset id="replay-group" class="group" hidden>
+            <legend><h2><button id="replay-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="replay-body">Replay</button></h2></legend>
+            <div id="replay-body">
+            <label id="transmit-field" class="check"><input id="transmit" type="checkbox" checked aria-describedby="replay-help"> Transmit to Viewers</label>
+            <label id="replay-field" class="check"><input id="replay" type="checkbox" aria-describedby="replay-help"> Replay: keep the last minutes on this PC</label>
+            <p id="replay-help" class="help static">Nothing extra goes to the server. Turning either on or off during a live restarts the stream, and turning Replay off discards what it holds.</p>
+            <label id="replay-minutes-field" class="field"><span class="label">Minutes to keep</span>
+              <select id="replay-minutes" aria-describedby="replay-estimate"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+            </label>
+            <p id="replay-estimate" class="help"></p>
+            <div id="replay-hotkey-field" class="field"><span class="label" id="replay-hotkey-label">Save hotkey</span>
+              <button type="button" id="replay-hotkey" aria-labelledby="replay-hotkey-label replay-hotkey" aria-describedby="replay-hotkey-help"></button>
+            </div>
+            <p id="replay-hotkey-help" class="help" role="status"></p>
+            <div class="buttons"><button type="button" id="clips-choose">Choose folder</button></div>
+            </div>
+          </fieldset>
+        </form>
+        <section id="discord" class="card discord" aria-labelledby="discord-title" hidden>
+          <div class="fold-head">
+            <h2 id="discord-title"><button id="discord-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="discord-body">Discord</button></h2>
+            <label id="announce-switch" class="check" hidden><input id="announce-mode" type="checkbox" role="switch"> <span class="label">Announce on Discord</span></label>
+          </div>
+          <div id="discord-body" class="fold-body">
+          <div id="discord-form" class="discord-part">
+            <p id="discord-no-login" class="help" hidden>Discord login isn't set up on this server.</p>
+            <div id="discord-login-row" class="buttons" hidden>
+              <button id="discord-login" type="button">Log in with Discord</button>
+            </div>
+          </div>
+          <div id="discord-linked" class="discord-part" hidden>
+            <p id="discord-linked-help" class="help static">Your Discord is linked to this invite.</p>
+            <p id="discord-call" class="help" role="status" hidden></p>
+            <label id="announce-channel-field" class="field" hidden><span class="label">Announce in</span>
+              <select id="announce-channel"></select></label>
+            <div class="buttons">
+              <button id="discord-change" type="button" class="ghost">Change</button>
+              <button id="discord-unlink" type="button" class="ghost" title="Your Discord is linked to this invite.">Unlink</button>
+              <a id="discord-invite-button" class="ghost-link" href="/discord/invite" target="_blank" rel="noopener" title="The bot only announces in servers it's in." hidden>Add the bot to a server</a>
+            </div>
+          </div>
+          <p id="discord-result" class="help" role="status"></p>
+          <div id="announce" class="discord-part" hidden>
+            <p id="announce-result" class="help" role="status"></p>
+            <div class="buttons"><button id="announce-retry" type="button" hidden>Try again</button></div>
+          </div>
+          <p id="discord-invite" class="help static" hidden>The bot only announces in servers it's in. <a href="/discord/invite" target="_blank" rel="noopener">Add the bot to a server</a></p>
+          </div>
+        </section>
+        <section id="party" class="card party" aria-labelledby="party-title">
+          <h2 id="party-title"><button id="party-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="party-body">Party</button></h2>
+          <div id="party-body" class="fold-body">
+          <p id="party-help" class="help static">Paste another live's link to go live together: your viewers and theirs see both lives as tabs, with one chat.</p>
+          <form id="party-form" class="party-part" novalidate>
+            <label for="party-link" class="label" title="Paste another live's link to go live together: your viewers and theirs see both lives as tabs, with one chat.">Another live's link</label>
+            <div class="link">
+              <input id="party-link" type="url" maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://…">
+              <button id="party-request" type="submit">Request party</button>
+            </div>
+          </form>
+          <div id="party-sent" class="party-row" hidden>
+            <span id="party-sent-text"></span>
+            <button id="party-cancel" type="button" class="ghost">Cancel</button>
+          </div>
+          <p id="party-notice" class="help" role="status"></p>
+          <ul id="party-received" class="names party-received" aria-label="Party requests"></ul>
+          <div id="party-members" class="party-part" hidden>
+            <span class="label" id="party-members-label">In your party</span>
+            <ul class="names" aria-labelledby="party-members-label"></ul>
+            <div class="buttons"><button id="party-leave" type="button" class="ghost">Leave party</button></div>
+          </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="quit-dialog" aria-labelledby="quit-title">
+  <form method="dialog">
+    <h2 id="quit-title">End the stream?</h2>
+    <p>The live ends for everyone watching and the app closes on this PC. To go live again, open the app again.</p>
+    <div class="buttons">
+      <button type="submit" value="cancel" autofocus>Cancel</button>
+      <button type="submit" value="quit" class="danger">End stream and close app</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

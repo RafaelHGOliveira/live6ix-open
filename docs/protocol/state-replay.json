@@ -1,0 +1,17 @@
+{
+  "type": "state",
+  "state": "replay",
+  "codec": "av1",
+  "config": {
+    "source": { "type": "monitor", "index": 0 },
+    "codec": "auto",
+    "resolution": 1080,
+    "fps": 60,
+    "bitrateKbps": 7000,
+    "microphone": false,
+    "exclusions": [],
+    "replay": true,
+    "transmit": false
+  },
+  "warnings": []
+}

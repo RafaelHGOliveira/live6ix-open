@@ -1,0 +1,445 @@
+diff --git a/doc/ffmpeg.texi b/doc/ffmpeg.texi
+index 8825031..394c8f8 100644
+--- a/doc/ffmpeg.texi
++++ b/doc/ffmpeg.texi
+@@ -1429,6 +1429,28 @@ For example, log progress information to stdout:
+ ffmpeg -progress pipe:1 -i in.mkv out.mkv
+ @end example
+ 
++@item -control @var{url} (@emph{global})
++Read commands for the running encoders from @var{url}, one per line, and write
++one reply line per command to the same @var{url}. The channel closing does not
++end the program.
++
++@table @option
++@item bitrate @var{kbps}
++Set the bitrate, the maximum rate and the rate control buffer size of the first
++video encoder to take it to @var{kbps} kbit/s (1000 to 16000) from its next
++frame. The reply @code{ok bitrate @var{kbps}} is written once the encoder took
++the frame with it, and @code{error out of range} or @code{error encoder}
++otherwise. Encoders that cannot change their bitrate while running ignore it.
++@end table
++
++Any other line is answered with @code{error unknown command}.
++
++For example, with a program listening on port 9000 of this machine:
++
++@example
++ffmpeg -control tcp://127.0.0.1:9000 -i in.mkv -c:v libx264 -b:v 8M -maxrate 8M -bufsize 8M out.mkv
++@end example
++
+ @anchor{stdin option}
+ @item -stdin
+ Enable interaction on standard input. On by default unless standard input is
+diff --git a/fftools/Makefile b/fftools/Makefile
+index 01b16fa..95c894b 100644
+--- a/fftools/Makefile
++++ b/fftools/Makefile
+@@ -12,6 +12,7 @@ ALLAVPROGS_G = $(AVBASENAMES:%=%$(PROGSSUF)_g$(EXESUF))
+ include $(SRC_PATH)/fftools/resources/Makefile
+ 
+ OBJS-ffmpeg +=                  \
++    fftools/ffmpeg_control.o    \
+     fftools/ffmpeg_dec.o        \
+     fftools/ffmpeg_demux.o      \
+     fftools/ffmpeg_enc.o        \
+diff --git a/fftools/ffmpeg_control.c b/fftools/ffmpeg_control.c
+new file mode 100644
+index 0000000..1218aa3
+--- /dev/null
++++ b/fftools/ffmpeg_control.c
+@@ -0,0 +1,175 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * Control channel (-control url): text commands that change a running
++ * encoder, one per line, each answered on the same channel.
++ *
++ *   bitrate <kbps>  ->  ok bitrate <kbps>   (once the encoder took it)
++ *                   ->  error out of range | error encoder
++ *   anything else   ->  error unknown command
++ *
++ * Only the reader thread touches the AVIOContext: it reads with
++ * avio_read_partial(), which on a context opened for writing goes straight
++ * to the protocol and leaves the write buffer alone, and it writes every
++ * reply itself after the encoder thread signalled. A closed channel ends the
++ * thread, never the program. The thread is not joined: at exit it may still
++ * be blocked reading, so the context is left to the process exit as well.
++ */
++
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ffmpeg.h"
++#include "ffmpeg_control.h"
++
++#include "libavformat/avio.h"
++#include "libavutil/error.h"
++#include "libavutil/log.h"
++#include "libavutil/thread.h"
++
++#define CONTROL_MIN_KBPS 1000
++#define CONTROL_MAX_KBPS 16000
++
++static AVIOContext    *control_avio;
++static pthread_t       control_thread;
++static pthread_mutex_t control_lock;
++static pthread_cond_t  control_cond;
++static atomic_int      control_pending;
++static int             control_done;
++static int             control_ret;
++
++int control_take_bitrate(void)
++{
++    if (!atomic_load_explicit(&control_pending, memory_order_relaxed))
++        return 0;
++    return atomic_exchange(&control_pending, 0);
++}
++
++void control_bitrate_done(int ret)
++{
++    pthread_mutex_lock(&control_lock);
++    control_ret  = ret;
++    control_done = 1;
++    pthread_cond_signal(&control_cond);
++    pthread_mutex_unlock(&control_lock);
++}
++
++static void control_reply(const char *line)
++{
++    avio_write(control_avio, (const unsigned char *)line, strlen(line));
++    avio_flush(control_avio);
++}
++
++static void control_command(const char *line)
++{
++    char reply[64];
++    char *end;
++    long kbps;
++    int ret;
++
++    if (strncmp(line, "bitrate ", 8) || line[8] < '0' || line[8] > '9') {
++        control_reply("error unknown command\n");
++        return;
++    }
++    kbps = strtol(line + 8, &end, 10);
++    if (*end) {
++        control_reply("error unknown command\n");
++        return;
++    }
++    if (kbps < CONTROL_MIN_KBPS || kbps > CONTROL_MAX_KBPS) {
++        control_reply("error out of range\n");
++        return;
++    }
++
++    pthread_mutex_lock(&control_lock);
++    control_done = 0;
++    atomic_store(&control_pending, (int)kbps);
++    while (!control_done)
++        pthread_cond_wait(&control_cond, &control_lock);
++    ret = control_ret;
++    pthread_mutex_unlock(&control_lock);
++
++    if (ret < 0) {
++        control_reply("error encoder\n");
++        return;
++    }
++    snprintf(reply, sizeof(reply), "ok bitrate %ld\n", kbps);
++    control_reply(reply);
++}
++
++static void *control_main(void *arg)
++{
++    unsigned char buf[256];
++    char line[64];
++    int len = 0, overflow = 0;
++
++    for (;;) {
++        int n = avio_read_partial(control_avio, buf, sizeof(buf));
++        if (n <= 0) {
++            av_log(NULL, AV_LOG_VERBOSE, "Control channel closed: %s\n",
++                   av_err2str(n ? n : AVERROR_EOF));
++            return NULL;
++        }
++        for (int i = 0; i < n; i++) {
++            char c = buf[i];
++            if (c == '\n') {
++                if (len && line[len - 1] == '\r')
++                    len--;
++                line[len] = 0;
++                if (overflow)
++                    control_reply("error unknown command\n");
++                else
++                    control_command(line);
++                len = overflow = 0;
++            } else if (len < sizeof(line) - 1) {
++                line[len++] = c;
++            } else {
++                overflow = 1;
++            }
++        }
++    }
++}
++
++int control_open(const char *url)
++{
++    int ret;
++
++    if (control_avio) {
++        av_log(NULL, AV_LOG_ERROR, "Only one -control channel is supported\n");
++        return AVERROR(EINVAL);
++    }
++    ret = avio_open2(&control_avio, url, AVIO_FLAG_READ_WRITE, &int_cb, NULL);
++    if (ret < 0) {
++        av_log(NULL, AV_LOG_ERROR, "Failed to open control URL \"%s\": %s\n",
++               url, av_err2str(ret));
++        return ret;
++    }
++    pthread_mutex_init(&control_lock, NULL);
++    pthread_cond_init(&control_cond, NULL);
++    ret = pthread_create(&control_thread, NULL, control_main, NULL);
++    if (ret) {
++        av_log(NULL, AV_LOG_ERROR, "pthread_create() failed: %s\n",
++               av_err2str(AVERROR(ret)));
++        avio_closep(&control_avio);
++        return AVERROR(ret);
++    }
++    return 0;
++}
+diff --git a/fftools/ffmpeg_control.h b/fftools/ffmpeg_control.h
+new file mode 100644
+index 0000000..b9fd4ba
+--- /dev/null
++++ b/fftools/ffmpeg_control.h
+@@ -0,0 +1,41 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef FFTOOLS_FFMPEG_CONTROL_H
++#define FFTOOLS_FFMPEG_CONTROL_H
++
++/**
++ * Open the control channel at url and start the thread that reads its
++ * commands. Called once, while parsing the global options.
++ */
++int control_open(const char *url);
++
++/**
++ * Called by a video encoder's thread before it sends a frame: the bitrate
++ * (kbit/s) a "bitrate" command asked for, or 0 when nothing is pending.
++ * A non-zero value must be followed by control_bitrate_done().
++ */
++int control_take_bitrate(void);
++
++/**
++ * Called by the same thread once the frame went to the encoder with the new
++ * bitrate; ret is avcodec_send_frame()'s. Lets the channel reply.
++ */
++void control_bitrate_done(int ret);
++
++#endif /* FFTOOLS_FFMPEG_CONTROL_H */
+diff --git a/fftools/ffmpeg_enc.c b/fftools/ffmpeg_enc.c
+index 7705330..a337e24 100644
+--- a/fftools/ffmpeg_enc.c
++++ b/fftools/ffmpeg_enc.c
+@@ -20,6 +20,7 @@
+ #include <stdint.h>
+ 
+ #include "ffmpeg.h"
++#include "ffmpeg_control.h"
+ 
+ #include "libavutil/avassert.h"
+ #include "libavutil/avstring.h"
+@@ -610,6 +611,7 @@ static int encode_frame(OutputFile *of, OutputStream *ost, AVFrame *frame,
+     AVCodecContext   *enc = e->enc_ctx;
+     const char *type_desc = av_get_media_type_string(enc->codec_type);
+     const char    *action = frame ? "encode" : "flush";
++    int control_kbps = 0;
+     int ret;
+ 
+     if (frame) {
+@@ -637,11 +639,23 @@ static int encode_frame(OutputFile *of, OutputStream *ost, AVFrame *frame,
+ 
+         if (frame->sample_aspect_ratio.num && !ost->frame_aspect_ratio.num)
+             enc->sample_aspect_ratio = frame->sample_aspect_ratio;
++
++        // -control: the encoders that reconfigure on their own (nvenc, qsv,
++        // libx264, amf) compare these with what they run at on every frame.
++        if (enc->codec_type == AVMEDIA_TYPE_VIDEO)
++            control_kbps = control_take_bitrate();
++        if (control_kbps) {
++            av_log(e, AV_LOG_VERBOSE, "control: bitrate %d kbit/s\n", control_kbps);
++            enc->bit_rate       = enc->rc_max_rate = control_kbps * 1000LL;
++            enc->rc_buffer_size = control_kbps * 1000;
++        }
+     }
+ 
+     update_benchmark(NULL);
+ 
+     ret = avcodec_send_frame(enc, frame);
++    if (control_kbps)
++        control_bitrate_done(ret);
+     if (ret < 0 && !(ret == AVERROR_EOF && !frame)) {
+         av_log(e, AV_LOG_ERROR, "Error submitting %s frame to the encoder\n",
+                type_desc);
+diff --git a/fftools/ffmpeg_opt.c b/fftools/ffmpeg_opt.c
+index 2c362c6..838e8b1 100644
+--- a/fftools/ffmpeg_opt.c
++++ b/fftools/ffmpeg_opt.c
+@@ -28,6 +28,7 @@
+ #endif
+ 
+ #include "ffmpeg.h"
++#include "ffmpeg_control.h"
+ #include "ffmpeg_sched.h"
+ #include "cmdutils.h"
+ #include "opt_common.h"
+@@ -1520,6 +1521,11 @@ static int opt_progress(void *optctx, const char *opt, const char *arg)
+     return 0;
+ }
+ 
++static int opt_control(void *optctx, const char *opt, const char *arg)
++{
++    return control_open(arg);
++}
++
+ int opt_timelimit(void *optctx, const char *opt, const char *arg)
+ {
+ #if HAVE_SETRLIMIT
+@@ -1650,6 +1656,9 @@ const OptionDef options[] = {
+     { "progress",               OPT_TYPE_FUNC, OPT_FUNC_ARG | OPT_EXPERT,
+         { .func_arg = opt_progress },
+       "write program-readable progress information", "url" },
++    { "control",                OPT_TYPE_FUNC, OPT_FUNC_ARG | OPT_EXPERT,
++        { .func_arg = opt_control },
++      "read commands for the running encoders from url and reply there", "url" },
+     { "stdin",                  OPT_TYPE_BOOL, OPT_EXPERT,
+         { &stdin_interaction },
+       "enable or disable interaction on standard input" },
+diff --git a/libavcodec/amfenc.c b/libavcodec/amfenc.c
+index 3ffca75..e63be2e 100644
+--- a/libavcodec/amfenc.c
++++ b/libavcodec/amfenc.c
+@@ -389,6 +389,64 @@ static AMF_RESULT amf_release_attached_frame_ref(AMFEncoderContext *ctx, AMFBuff
+     return res;
+ }
+ 
++/*
++ * Follow a bit_rate, rc_max_rate or rc_buffer_size changed while encoding, as
++ * nvenc, qsv and libx264 do. Target and peak bitrate are dynamic properties for
++ * the three codecs; the VBV buffer size is dynamic for H.264 and AV1 but static
++ * for HEVC, which keeps the size it started with.
++ */
++static void amf_update_bitrate(AVCodecContext *avctx)
++{
++    AMFEncoderContext *ctx = avctx->priv_data;
++    int64_t max_rate = avctx->rc_max_rate ? avctx->rc_max_rate : avctx->bit_rate;
++    AMF_RESULT res = AMF_OK;
++
++    if (avctx->bit_rate <= 0)
++        return;
++    if (!ctx->applied_bit_rate) {
++        ctx->applied_bit_rate    = avctx->bit_rate;
++        ctx->applied_max_rate    = max_rate;
++        ctx->applied_buffer_size = avctx->rc_buffer_size;
++        return;
++    }
++    if (avctx->bit_rate == ctx->applied_bit_rate && max_rate == ctx->applied_max_rate &&
++        avctx->rc_buffer_size == ctx->applied_buffer_size)
++        return;
++
++    switch (avctx->codec->id) {
++    case AV_CODEC_ID_H264:
++        AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_TARGET_BITRATE, avctx->bit_rate);
++        if (res == AMF_OK)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_PEAK_BITRATE, max_rate);
++        if (res == AMF_OK && avctx->rc_buffer_size)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, avctx->rc_buffer_size);
++        break;
++    case AV_CODEC_ID_HEVC:
++        AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, avctx->bit_rate);
++        if (res == AMF_OK)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, max_rate);
++        break;
++    case AV_CODEC_ID_AV1:
++        AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, avctx->bit_rate);
++        if (res == AMF_OK)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_AV1_PEAK_BITRATE, max_rate);
++        if (res == AMF_OK && avctx->rc_buffer_size)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_AV1_VBV_BUFFER_SIZE, avctx->rc_buffer_size);
++        break;
++    default:
++        return;
++    }
++    if (res != AMF_OK)
++        av_log(avctx, AV_LOG_WARNING, "failed to change the bitrate, error %d\n", res);
++    else
++        av_log(avctx, AV_LOG_VERBOSE, "bitrate change: %"PRId64" -> %"PRId64"\n",
++               ctx->applied_bit_rate, avctx->bit_rate);
++    // not retried on each frame after a failure, as nvenc does
++    ctx->applied_bit_rate    = avctx->bit_rate;
++    ctx->applied_max_rate    = max_rate;
++    ctx->applied_buffer_size = avctx->rc_buffer_size;
++}
++
+ static int amf_submit_frame(AVCodecContext *avctx, AVFrame    *frame, AMFSurface **surface_resubmit)
+ {
+     AMFEncoderContext      *ctx = avctx->priv_data;
+@@ -526,6 +584,8 @@ static int amf_submit_frame(AVCodecContext *avctx, AVFrame    *frame, AMFSurface
+     default:
+         break;
+     }
++    amf_update_bitrate(avctx);
++
+     // submit surface
+     res = ctx->encoder->pVtbl->SubmitInput(ctx->encoder, (AMFData*)surface);
+     if (res == AMF_INPUT_FULL) { // handle full queue
+diff --git a/libavcodec/amfenc.h b/libavcodec/amfenc.h
+index 1571541..0ab86a0 100644
+--- a/libavcodec/amfenc.h
++++ b/libavcodec/amfenc.h
+@@ -63,6 +63,11 @@ typedef struct AMFEncoderContext {
+     int64_t             encoded_frame;
+     AVFifo             *output_list;
+ 
++    // rate control the encoder runs at, to follow a changed bit_rate
++    int64_t             applied_bit_rate;
++    int64_t             applied_max_rate;
++    int64_t             applied_buffer_size;
++
+     // common encoder options
+ 
+     // Static options, have to be set before Init() call

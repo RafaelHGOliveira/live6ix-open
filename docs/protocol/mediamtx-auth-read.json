@@ -1,0 +1,12 @@
+{
+  "ip": "127.0.0.1",
+  "user": "",
+  "password": "",
+  "token": "",
+  "action": "read",
+  "path": "test",
+  "protocol": "webrtc",
+  "id": "454117fe-8304-46ee-88dc-e86bb6e035eb",
+  "query": "preview=abc",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0"
+}

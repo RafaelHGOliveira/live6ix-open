@@ -1,0 +1,68 @@
+# Spec 2026-10-14-own-ffmpeg-build-design.md section 7: the Windows app's FFmpeg, built on Linux (1x
+# minutes) inside Debian forky and published as a release of this repo. A release is only used once
+# Rafael's PC has checked it and app/ffmpeg/release.txt names it (section 8), so adopting one (that
+# file, ffmpeg.exe.sha256) or changing fetch.ps1 doesn't rebuild, and neither does merging the branch
+# that built it into main.
+name: ffmpeg-windows
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - app/ffmpeg/**
+      - '!app/ffmpeg/release.txt'
+      - '!app/ffmpeg/ffmpeg.exe.sha256'
+      - '!app/ffmpeg/fetch.ps1'
+      - .github/workflows/ffmpeg-windows.yml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # ~360 MB of sources (opus's packed tree is 268 MB), from the URLs in sources.txt. They are
+      # fetched and checked here, outside the build, and cached at once, so a failing build doesn't
+      # download them again.
+      - id: sources-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ffbuild-sources
+          key: ffmpeg-sources-${{ hashFiles('app/ffmpeg/sources.txt') }}
+      - name: Sources
+        run: |
+          mkdir -p ffbuild-sources
+          grep -v '^#' app/ffmpeg/sources.txt | while read -r url sha; do
+            [ -n "$url" ] || continue
+            f="ffbuild-sources/${url##*/}"
+            if [ ! -f "$f" ]; then
+              curl -fsSL -o "$f.part" "$url"
+              mv "$f.part" "$f"
+            fi
+            echo "$sha  $f" | sha256sum -c --quiet -
+          done
+      - if: steps.sources-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ffbuild-sources
+          key: ffmpeg-sources-${{ hashFiles('app/ffmpeg/sources.txt') }}
+      - name: Build in Debian forky
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo -e FFBUILD_SOURCES=/repo/ffbuild-sources
+          debian:forky@sha256:716a7ceeaf1557c357a3c484839176dab750fbda0c5d0530dbbb18f94ccf826b
+          bash app/ffmpeg/build.sh
+      - run: sudo chown -R "$(id -u):$(id -g)" app/ffmpeg/out
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ffmpeg-${GITHUB_SHA::7}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" \
+            --notes "app/ffmpeg at $GITHUB_SHA ($GITHUB_REF_NAME). Not used until app/ffmpeg/release.txt names it." \
+            app/ffmpeg/out/ffmpeg.exe app/ffmpeg/out/LICENSE.txt app/ffmpeg/out/ffmpeg.exe.sha256 app/ffmpeg/out/buildconf.txt
+          echo "release: $tag"

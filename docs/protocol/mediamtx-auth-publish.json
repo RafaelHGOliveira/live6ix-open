@@ -1,0 +1,12 @@
+{
+  "ip": "127.0.0.1",
+  "user": "app",
+  "password": "TOKEN",
+  "token": "TOKEN",
+  "action": "publish",
+  "path": "test",
+  "protocol": "rtsp",
+  "id": "6e9e7ff5-6d66-43da-9d98-bc2f4eb84133",
+  "query": "",
+  "userAgent": "Lavf63.1.102"
+}

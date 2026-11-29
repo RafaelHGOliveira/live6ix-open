@@ -1,0 +1,71 @@
+[package]
+name = "live6ix"
+version = "0.5.3"
+edition = "2024"
+
+# The library keeps the name screen_share: the Mac twin has it too, so paths read the same in both.
+[lib]
+name = "screen_share"
+
+# The exe is Live6ix.exe; copies still called screen-share.exe rename themselves (restart::rename_legacy).
+[[bin]]
+name = "Live6ix"
+path = "src/main.rs"
+
+[dependencies]
+# The shared app (protocol, bitrate, tls_relay, session, config, update, direct, app, encoders, platform, transmitter::policy and the page logic), re-exported in lib.rs and transmitter/mod.rs.
+screen-share-core = { path = "../app-core", features = ["window"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "sync"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "zstd", "rustls-tls-webpki-roots-no-provider"] }
+serde_json = "1"
+wasapi = "0.25"
+sysinfo = "0.37"
+# Software renderer only: Slint's defaults add FemtoVG (OpenGL), a GPU context next to NVENC
+# (spec 2026-10-06-app-window-design.md, 2). Royalty-free licence 2.0, badge on the download page.
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "software-renderer-systemfonts", "raw-window-handle-06"] }
+raw-window-handle = "0.6"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_System_Performance",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_SystemInformation",
+  "Win32_System_Variant",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Devices_Display",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+# Paused time for thumbnail.rs: the stall and the re-send are seconds long.
+tokio = { version = "1", features = ["test-util"] }
+
+# Debug builds: file:line in backtraces, no debugger-grade PDBs (a smaller target/, a faster link).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Proof H3 (spec 2026-10-10-app-host-window 8.4): optimized code that still takes the local stack's
+# SCREEN_SHARE_* (debug assertions on). `cargo build --profile h3` -> target\h3\Live6ix.exe.
+[profile.h3]
+inherits = "release"
+debug-assertions = true

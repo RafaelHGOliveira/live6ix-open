@@ -1,0 +1,36 @@
+{
+  "itemCount": 1,
+  "pageCount": 1,
+  "items": [
+    {
+      "id": "454117fe-8304-46ee-88dc-e86bb6e035eb",
+      "created": "2026-10-03T19:20:43.2391094-03:00",
+      "remoteAddr": "127.0.0.1:55276",
+      "peerConnectionEstablished": true,
+      "localCandidate": "host/udp/192.168.0.150/18189",
+      "remoteCandidate": "prflx/udp/192.168.0.150/52005",
+      "state": "read",
+      "path": "test",
+      "query": "preview=abc",
+      "user": "",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0",
+      "inboundBytes": 2312,
+      "inboundRTPPackets": 0,
+      "inboundRTPPacketsLost": 0,
+      "inboundRTPPacketsJitter": 0,
+      "inboundRTCPPackets": 47,
+      "outboundBytes": 4140341,
+      "outboundRTPPackets": 4013,
+      "outboundRTCPPackets": 16,
+      "outboundFramesDiscarded": 0,
+      "bytesReceived": 2312,
+      "bytesSent": 4140341,
+      "rtpPacketsReceived": 0,
+      "rtpPacketsSent": 4013,
+      "rtpPacketsLost": 0,
+      "rtpPacketsJitter": 0,
+      "rtcpPacketsReceived": 47,
+      "rtcpPacketsSent": 16
+    }
+  ]
+}

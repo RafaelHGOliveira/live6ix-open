@@ -1,0 +1,17 @@
+{
+  "valid": [
+    { "combo": "Ctrl+Alt+R", "event": { "code": "KeyR", "ctrlKey": true, "altKey": true } },
+    { "combo": "Ctrl+Shift+5", "event": { "code": "Digit5", "ctrlKey": true, "shiftKey": true } },
+    { "combo": "Alt+F9", "event": { "code": "F9", "altKey": true } },
+    { "combo": "Meta+F12", "event": { "code": "F12", "metaKey": true } },
+    { "combo": "Ctrl+Alt+Shift+Meta+Z", "event": { "code": "KeyZ", "ctrlKey": true, "altKey": true, "shiftKey": true, "metaKey": true } }
+  ],
+  "invalid": ["", "R", "F9", "Shift+R", "Alt+Ctrl+R", "Ctrl+Ctrl+R", "Ctrl+", "Ctrl+Alt+r", "Ctrl+F0", "Ctrl+F13", "Ctrl+F09", "Ctrl+Alt+RR", "Ctrl+Space"],
+  "notCombos": [
+    { "code": "ControlLeft", "ctrlKey": true },
+    { "code": "KeyR" },
+    { "code": "F9" },
+    { "code": "KeyR", "shiftKey": true },
+    { "code": "Space", "ctrlKey": true }
+  ]
+}

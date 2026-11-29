@@ -1,0 +1,9 @@
+# The app's FFmpeg sources (spec 2026-10-14-own-ffmpeg-build-design.md section 6): URL, then sha256.
+# build.sh downloads and checks each one. The files are those of BtbN/FFmpeg-Builds 9acad4a; the host
+# is a placeholder (`.invalid`, RFC 2606) until this repo publishes them itself (ADR 0004).
+https://ffmpeg-sources.invalid/FFmpeg-46d8f462eeb87ee1f704d8c44a0ee24fca471ad1.tar.gz 56999ad7cdcfbe520e989e38ac763341fab71b367ef8c20434117f8d1b7204a9
+https://ffmpeg-sources.invalid/deps/50-x264_7aee4cf46b7c0eff1a5ad3d23ae43a29562065ef2866a4a883d7ad2db0fb755d.tar.xz 0b6f9de44c8bfb4b9c0ac148a34c84b6444ba81c733239f5f57b466a3ce78a7b
+https://ffmpeg-sources.invalid/deps/50-libopus_a188c018d9bc2b808f76091aaf419e1c910d45c8e477f131ff5c25cd614b4252.tar.xz db718781b89363fee1605936bea45b51fcd00c15c2f1e0f432620885b49ba1b9
+https://ffmpeg-sources.invalid/deps/50-ffnvcodec_ef2a38b483abf36f56dfe74a3ab3909ef01360a01619123b6a4cfac4eece7e28.tar.xz 672d44515808c55fd3f19db2786200ab0a5446c751a5826044ba98a9bc780a82
+https://ffmpeg-sources.invalid/deps/50-amf_7c25b9629d2f3a45b07d6701c869180793da062cf1cedbda5d281768afdb6cf0.tar.xz 0c2cfb8771cdecb7651baa9e61fa011a5459581b3297b80c25e490678a253637
+https://ffmpeg-sources.invalid/deps/50-onevpl_c67accd07bdf24795034753f097eec4331f1a1174ce643cf5bcf94cb26ddd5e4.tar.xz 6af1416aa3464df96b5abe4a368a84822c79c12d14fa193c1273065a3907d219

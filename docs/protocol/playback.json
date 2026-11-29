@@ -1,0 +1,1 @@
+{ "type": "playback", "fps": 88.5, "freezes": 2, "freezeMs": 1400, "lost": 120, "jitterMs": 12, "rttMs": 180, "dropped": 30, "decodeMs": 4.2, "bufferMs": 55, "bufferTargetMs": 62, "bufferMinMs": 48 }

@@ -1,0 +1,8 @@
+{
+  "type": "whep_answer",
+  "rid": "Yk3fQm9TzLwPq2Rs",
+  "status": 201,
+  "sdp": "v=0\r\no=- 3 3 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+  "session": "1d000f8f-3aae-4b7e-9fba-f2d0fe96e0f4",
+  "id": "d173a57c-1f7a-46de-9e44-b77d48bb5be4"
+}

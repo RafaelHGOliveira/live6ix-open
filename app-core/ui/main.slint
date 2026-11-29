@@ -1,0 +1,390 @@
+// The card window (spec 2026-10-06-app-window-design.md, 4), shared by both apps since spec
+// 2026-10-16-macos-app-window 3. Colors are
+// the page's dark palette (server/public/style.css). Software renderer: no drop-shadow, no
+// border-radius together with clip.
+
+global Palette {
+    out property <color> bg: #0b0b0d;
+    out property <color> surface: #141417;
+    out property <color> field: #1c1c20;
+    out property <color> border: #2c2c32;
+    out property <color> text: #f4f4f5;
+    out property <color> muted: #a1a1aa;
+    out property <color> accent: #e11d48;
+    out property <color> accent-hover: #be123c;
+    out property <color> warning: #f5a524;
+    out property <color> ok: #4ade80;
+    out property <color> link: #22d3ee;
+}
+
+component Button inherits Rectangle {
+    in property <string> label;
+    in property <color> label-color: Palette.text;
+    in property <bool> primary;
+    callback clicked;
+    height: 30px;
+    min-width: 76px;
+    border-radius: 8px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: Palette.border;
+    background: root.primary ? (touch.has-hover ? Palette.accent-hover : Palette.accent) : (touch.has-hover ? Palette.border : Palette.field);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.label;
+            color: root.label-color;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// "Copy" that reads "Copied ✓" for 2 s, only when the clipboard took the text.
+component CopyButton {
+    callback copy() -> bool;
+    property <bool> copied;
+    Button {
+        label: root.copied ? "Copied ✓" : "Copy";
+        label-color: root.copied ? Palette.ok : Palette.text;
+        clicked => {
+            if (root.copy()) {
+                root.copied = true;
+                reset.running = true;
+            }
+        }
+    }
+    reset := Timer {
+        interval: 2s;
+        running: false;
+        triggered => {
+            root.copied = false;
+            self.running = false;
+        }
+    }
+}
+
+// "● Live6ix", the terminal's header.
+component Title inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: start;
+    Text {
+        text: "●";
+        color: Palette.accent;
+        font-size: 15px;
+    }
+    Text {
+        text: "Live6ix";
+        color: Palette.text;
+        font-size: 15px;
+        font-weight: 600;
+    }
+}
+
+component LinkRow inherits VerticalLayout {
+    in property <string> label;
+    // Empty for the control page: its URL is secret and never shown.
+    in property <string> value;
+    in property <string> note;
+    in property <bool> openable;
+    callback copy() -> bool;
+    callback open;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Palette.accent;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.value != "" ? root.value : root.note;
+            color: root.value != "" ? Palette.link : Palette.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.openable: Button {
+            label: "Open";
+            clicked => { root.open(); }
+        }
+        CopyButton {
+            copy => { return root.copy(); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <string> window-title: "Live6ix";
+    // Bumped by window.rs when Windows asks for the whole window again (a GPU driver reset, a
+    // display change): the background depends on it, so Slint's partial renderer draws every
+    // pixel, not only what changed since its last frame. Both branches are the same color.
+    in-out property <int> repaint;
+    title: root.window-title;
+    icon: @image-url("../assets/livesix-256.png");
+    width: 360px;
+    height: 320px;
+    background: root.repaint.mod(2) == 0 ? Palette.bg : Palette.bg;
+    // Each OS sets its own: Windows keeps Segoe UI, the Mac sets Helvetica Neue.
+    in property <string> font-family: "Segoe UI";
+    default-font-family: root.font-family;
+    default-font-size: 13px;
+
+    in property <string> screen: "starting"; // starting | update | invite | card | end
+    in property <string> step;
+    in property <float> progress: -1; // 0..1 while the update downloads, -1 otherwise
+    in property <string> summary;
+    in property <string> invite-error;
+    in property <string> update-text;
+    in property <string> status;
+    in property <string> detail;
+    in property <string> tone: "muted"; // muted | live | warning
+    in property <string> viewer;
+    in property <string> warning;
+    in property <string> end-message;
+    in property <bool> confirming;
+    in property <bool> ending;
+
+    callback submit-invite(string);
+    callback answer-update(bool);
+    callback copy-viewer() -> bool;
+    callback copy-host() -> bool;
+    callback open-host();
+    callback keep-streaming();
+    callback end-stream();
+    callback close-end();
+
+    // The pulsing dot: a flip a second, no `animate` (a looping animation asks for a frame at
+    // every vsync).
+    property <bool> dot-on: true;
+    Timer {
+        interval: 1s;
+        running: root.screen == "card" && root.tone == "live";
+        triggered => { root.dot-on = !root.dot-on; }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        if root.screen == "starting": VerticalLayout {
+            spacing: 8px;
+            Title { }
+            Text {
+                text: root.step;
+                color: Palette.muted;
+                wrap: word-wrap;
+            }
+            // The update download. Each percent glides to the next: an animation that ends, not a
+            // looping one.
+            if root.progress >= 0: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.field;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.progress;
+                    border-radius: 3px;
+                    background: Palette.accent;
+                    animate width { duration: 300ms; easing: ease-out; }
+                }
+            }
+            if root.warning != "": Text {
+                text: root.warning;
+                color: Palette.warning;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.screen == "update": VerticalLayout {
+            spacing: 8px;
+            Title { }
+            Text {
+                text: root.update-text;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    label: "Not now";
+                    clicked => { root.answer-update(false); }
+                }
+                Button {
+                    label: "Update";
+                    primary: true;
+                    clicked => { root.answer-update(true); }
+                }
+            }
+        }
+
+        if root.screen == "invite": VerticalLayout {
+            spacing: 8px;
+            Title { }
+            Text {
+                text: "Paste your invite";
+                color: Palette.muted;
+            }
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Palette.field;
+                border-width: 1px;
+                border-color: input.has-focus ? Palette.accent : Palette.border;
+                input := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    single-line: true;
+                    color: Palette.text;
+                    init => { self.focus(); }
+                    accepted => { root.submit-invite(self.text); }
+                }
+            }
+            if root.invite-error != "": Text {
+                text: root.invite-error;
+                color: Palette.warning;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    label: "Continue";
+                    primary: true;
+                    clicked => { root.submit-invite(input.text); }
+                }
+            }
+        }
+
+        if root.screen == "card": VerticalLayout {
+            spacing: 12px;
+            Rectangle {
+                background: Palette.surface;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.tone == "live": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: Palette.accent;
+                                opacity: root.dot-on ? 1 : 0.3;
+                            }
+                        }
+                        Text {
+                            text: root.status;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: root.tone == "live" ? Palette.accent : root.tone == "warning" ? Palette.warning : Palette.muted;
+                        }
+                    }
+                    if root.detail != "": Text {
+                        text: root.detail;
+                        color: Palette.muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            LinkRow {
+                label: "Viewer link";
+                value: root.viewer;
+                copy => { return root.copy-viewer(); }
+            }
+            LinkRow {
+                label: "Control page";
+                note: "Keep it to yourself";
+                openable: true;
+                copy => { return root.copy-host(); }
+                open => { root.open-host(); }
+            }
+            if root.warning != "": Text {
+                text: root.warning;
+                color: Palette.warning;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.screen == "end": VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: root.end-message;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    label: "Close";
+                    primary: true;
+                    clicked => { root.close-end(); }
+                }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        if (root.screen == "starting" || root.screen == "card") && root.summary != "": HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: "✓";
+                color: Palette.ok;
+                font-size: 11px;
+            }
+            Text {
+                text: root.summary;
+                color: Palette.muted;
+                font-size: 11px;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    if root.confirming || root.ending: Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: #0b0b0dee;
+        TouchArea { }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            alignment: center;
+            Text {
+                text: root.ending ? "Ending…" : "End the stream? Your friends will be disconnected.";
+                color: Palette.text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.confirming: HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Button {
+                    label: "Keep streaming";
+                    clicked => { root.keep-streaming(); }
+                }
+                Button {
+                    label: "End stream";
+                    primary: true;
+                    clicked => { root.end-stream(); }
+                }
+            }
+        }
+    }
+}

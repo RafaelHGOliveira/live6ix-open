@@ -1,0 +1,7 @@
+{
+  "type": "bans",
+  "bans": [
+    { "id": "Vh2sY0rQ8m1xL4bT9cN6pW3eK7aZ5dF2gH8jR1uI0oE", "name": "Dalua", "at": 1792008000000 },
+    { "id": "Qm7cX2vB9nL1kJ4hG6fD3sA8pO5iU0yT2rE7wQ1zM4x", "name": "tavinho", "at": 1792008060000, "discord": true }
+  ]
+}

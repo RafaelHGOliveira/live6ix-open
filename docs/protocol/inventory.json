@@ -1,0 +1,19 @@
+{
+  "type": "inventory",
+  "monitors": [{ "index": 0, "name": "DELL S2721DGF", "width": 2560, "height": 1440 }],
+  "windows": [{ "id": "0x000A12F4", "title": "Untitled - Notepad", "exe": "notepad.exe" }],
+  "games": [{ "id": "lol", "name": "League of Legends", "exes": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }],
+  "apps": [{ "exe": "Spotify.exe", "name": "Spotify" }, { "exe": "Discord.exe", "name": "Discord" }],
+  "encoders": [
+    { "codec": "av1", "encoder": "av1_nvenc", "reconfigures": true },
+    { "codec": "h265", "encoder": "hevc_nvenc", "reconfigures": true },
+    { "codec": "h264", "encoder": "h264_nvenc", "reconfigures": true },
+    { "codec": "h264", "encoder": "libx264" }
+  ],
+  "microphone": true,
+  "microphones": [{ "id": "{0.0.1.00000000}.{b3f8fa53-0004-438e-9003-51a46e139bfc}", "name": "Headset Microphone (HyperX Cloud II)" }],
+  "processLoopback": true,
+  "direct": true,
+  "quit": true,
+  "replay": true
+}

@@ -1,0 +1,13 @@
+{
+  "type": "configure",
+  "config": {
+    "source": { "type": "game", "id": "lol" },
+    "codec": "auto",
+    "resolution": 1080,
+    "fps": 60,
+    "bitrateKbps": 10000,
+    "bitrateFromTable": true,
+    "microphone": true,
+    "exclusions": []
+  }
+}

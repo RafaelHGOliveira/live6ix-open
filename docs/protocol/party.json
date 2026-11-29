@@ -1,0 +1,1 @@
+{ "type": "party", "members": [{ "id": "klmnopqrst", "name": "Dalua", "link": "https://live.example/klmnopqrst" }], "sent": null, "received": [{ "id": "uvwxyz2345", "name": "Host", "link": "https://live.example/uvwxyz2345" }], "notice": { "kind": "accepted", "at": 1761580800000 } }
