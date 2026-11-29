@@ -1,0 +1,19 @@
+{
+  "type": "configure",
+  "config": {
+    "source": { "type": "window", "id": "0x000A12F4" },
+    "codec": "h264",
+    "resolution": 1080,
+    "fps": 60,
+    "bitrateKbps": 8500,
+    "bitrateFromTable": false,
+    "lowerBitrate": false,
+    "replay": true,
+    "replayMinutes": 3,
+    "replayHotkey": "Ctrl+Shift+5",
+    "microphone": false,
+    "microphoneDevice": "{0.0.1.00000000}.{b3f8fa53-0004-438e-9003-51a46e139bfc}",
+    "exclusions": ["Spotify.exe"],
+    "advanced": { "preset": "p6", "tune": "ull", "spatialAq": true, "multipass": "qres", "keyframeSec": 4 }
+  }
+}

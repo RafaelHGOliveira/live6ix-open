@@ -1,0 +1,9 @@
+{
+  "status": 201,
+  "headers": {
+    "location": "/r15/whep/1d000f8f-3aae-4b7e-9fba-f2d0fe96e0f4",
+    "id": "d173a57c-1f7a-46de-9e44-b77d48bb5be4",
+    "content-type": "application/sdp"
+  },
+  "body": "v=0\r\no=- 131002283562584678 1791503149 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=msid-semantic:WMS *\r\na=fingerprint:sha-256 20:F3:AE:58:D2:B3:F1:D1:9B:2A:71:29:1A:03:29:F7:AC:59:4B:44:C7:F5:42:DC:E8:9B:C8:50:8B:84:43:C2\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=setup:active\r\na=mid:0\r\na=ice-ufrag:whwOUzUIgAeRRuSq\r\na=ice-pwd:reWEkxgaTZOYlKTkyDYFZuqWwQJhoEQk\r\na=rtcp-mux\r\na=rtcp-rsize\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\na=ssrc:2091071649 cname:mediamtx\r\na=ssrc:2091071649 msid:mediamtx video\r\na=ssrc:2091071649 mslabel:mediamtx\r\na=ssrc:2091071649 label:video\r\na=msid:mediamtx video\r\na=sendonly\r\na=candidate:2878742611 1 udp 2130706431 127.0.0.1 59679 typ host ufrag whwOUzUIgAeRRuSq\r\na=candidate:2878742611 2 udp 2130706431 127.0.0.1 59679 typ host ufrag whwOUzUIgAeRRuSq\r\na=end-of-candidates\r\n"
+}

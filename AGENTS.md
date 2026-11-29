@@ -1,8 +1,17 @@
 # live6ix-local
 
 - `AGENTS.md` holds the project instructions; `CLAUDE.md` is only `@AGENTS.md`. Edit `AGENTS.md` only.
-- Planning phase: there is no code yet. Where the effort stands is the GitHub issue labelled `wayfinder:map` and its sub-issues (decision tickets). Don't build anything before the map reaches its destination (a decided v1 spec), unless Rafael asks.
-- The original product is the private repo `RafaelHGOliveira/live6ix`. Read it for context, but don't copy its code or history here until the license and reuse ticket on the map is closed.
+- The decisions are the GitHub issue labelled `wayfinder:map` and its sub-issues. The v1 spec is issue #22, and its sub-issues are the tickets.
+- The original product is the private repo `RafaelHGOliveira/live6ix`. Its kept parts came here as one snapshot of live6ix `eba96c1` with no history (#23). Read it for context, but copy nothing more of it without a ticket. Nothing of its infrastructure comes along. `bash scripts/scan-live6ix.sh` must stay clean: no live6ix host, key, certificate, invite, token or personal path.
+- Commit messages in English, with no `Co-Authored-By` line of any agent.
+
+## Map
+
+- `app-core/` is the shared core, as in live6ix (crate `screen-share-core`). It builds and tests on Linux: `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` inside `app-core/`. Never run `cargo fmt`: the code isn't rustfmt-formatted.
+- `app/` is the Windows App and `app/ffmpeg/` its FFmpeg build (`.github/workflows/ffmpeg-windows.yml`). It builds only on Windows.
+- `server/public/` holds the Host and Viewer pages, and `server/test/` their tests (`node --test server/test/*.test.js`). live-control itself didn't come along.
+- `docs/protocol/` is the WebSocket contract: fixtures the core and the page tests read.
+- Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`, `ffmpeg-sources.invalid`). The relay pins no certificate, and the update key is a placeholder whose private half is gone.
 - Commit messages in English, with no `Co-Authored-By` line of any agent.
 
 ## Agent skills
@@ -23,6 +32,6 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the root, created lazily. See `do
 
 - `.sandcastle/` is the issue-to-PR agent loop for issues labelled `Sandcastle`, set up as in live6ix and run on the VPS (`main.mts` header: implementer, reviewer and fixer all Opus at effort medium (`SANDCASTLE_EFFORT` in `/etc/vps-agents/sandcastle/live6ix-local.conf`), no separate planning step; the host suite is Linux-only, the PR body names what it cannot test). It never merges or deploys.
 - It runs as the systemd unit `sandcastle@live6ix-local` (vps-agents repo), which runs `.sandcastle/loop.sh` from the VPS clone. Stop it through the unit, never with `pkill`. It needs `.sandcastle/.env` (gitignored; keys in `.sandcastle/.env.example`), `gh` logged in and the npm packages of `main.mts`, installed untracked (`npm install --no-save`; `package.json` is in `.git/info/exclude`). `SANDCASTLE_DRYRUN=1 npx tsx .sandcastle/main.mts` prints the ticket it would pick and stops.
-- The suite (`SUITE` in `main.mts`) is only a docs check while the repo has no code; each build/test step is added there as the code lands, and the Verify steps of the prompts with it. Every suite step, across all Sandcastle loops on the VPS, runs under `/run/lock/sandcastle-suite.lock`.
+- The suite (`SUITE` in `main.mts`): the whitespace check, the live6ix scan, the page tests, and the core's clippy and tests. A new build/test step goes there, with `NOT_ON_LINUX` and the Verify steps of the prompts. Every suite step, across all Sandcastle loops on the VPS, runs under `/run/lock/sandcastle-suite.lock`.
 - `Sandcastle` queues a ticket. Only Rafael applies it, and only on an issue already `ready-for-agent` (`docs/agents/triage-labels.md`). The loop removes it, with a comment on the issue, when the agent made no commit or opening the PR failed; adding it back retries.
 - Resume a branch: `SANDCASTLE_BRANCH=<branch> [SANDCASTLE_BASE=<base>] npx tsx .sandcastle/main.mts`; only rerun the suite: add `SANDCASTLE_RETEST=1`. A stacked PR is merged bottom-up, deleting each branch on merge.

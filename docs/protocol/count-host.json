@@ -1,0 +1,15 @@
+{
+  "type": "count",
+  "watching": 3,
+  "cannotDecode": ["Dalua"],
+  "failed": [],
+  "unreachable": [],
+  "bestCommon": "h264",
+  "blocked": [
+    { "codec": "av1", "names": ["Dalua"] },
+    { "codec": "h265", "names": ["Dalua", "Firefox on Windows"] }
+  ],
+  "ingestMbps": 9.8,
+  "server": { "cpu": 12.5, "discarded": 0 },
+  "upstream": { "kind": "encoder", "fps": 22.8, "target": 90 }
+}

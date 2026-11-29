@@ -1,0 +1,19 @@
+{
+  "type": "state",
+  "state": "streaming",
+  "codec": "av1",
+  "hotkeyTaken": true,
+  "warnings": ["Discord.exe cannot be separated from steam.exe"],
+  "config": {
+    "source": { "type": "monitor", "index": 0 },
+    "codec": "auto",
+    "resolution": 1440,
+    "fps": 60,
+    "bitrateKbps": 10000,
+    "bitrateFromTable": true,
+    "lowerBitrate": true,
+    "microphone": true,
+    "exclusions": ["Spotify.exe", "Discord.exe"],
+    "transport": "direct"
+  }
+}

@@ -1,0 +1,1 @@
+{ "type": "stats", "encoder": "av1_nvenc", "fps": 84.2, "dropped": 212, "speed": 0.93, "sentKbps": 12100, "sendWait": 0.03, "encoderUse": 92.0, "encoderOthers": 35.0, "bitrateKbps": 9000 }

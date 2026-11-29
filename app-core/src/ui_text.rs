@@ -1,0 +1,107 @@
+//! The plain text both apps' `ui.rs` print or show in the window: the stream's status line and the
+//! inventory summary. What differs per OS (the encoder engine's name, colors, the clock) stays there.
+use crate::protocol::{Codec, Inventory, StreamConfig, StreamState};
+
+pub fn codec_label(c: Codec) -> &'static str {
+    match c {
+        Codec::Av1 => "AV1",
+        Codec::H265 => "H.265",
+        Codec::H264 => "H.264",
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Counts and codecs only: window titles never reach the terminal. `engine` names the hardware
+/// encoder the OS found, or the software one.
+pub fn summary(inv: &Inventory, engine: &str) -> String {
+    let mut codecs: Vec<&str> = Vec::new();
+    for e in &inv.encoders {
+        let label = codec_label(e.codec);
+        if !codecs.contains(&label) {
+            codecs.push(label);
+        }
+    }
+    format!(
+        "{} · {} · {} via {engine}",
+        plural(inv.monitors.len(), "monitor"),
+        plural(inv.windows.len(), "window"),
+        codecs.join(", ")
+    )
+}
+
+pub fn mbps(kbps: u32) -> String {
+    let m = kbps as f64 / 1000.0;
+    if m.fract() == 0.0 { format!("{m:.0}") } else { format!("{m:.1}") }
+}
+
+/// The Card's line for `stopped` once the Stream has run in this Live (the Host page's Paused, issue #130).
+pub const PAUSED: &str = "⏸ Paused";
+
+/// The line `Ui::status` shows: the session loop reports only a changed one. `streamed`: the Stream
+/// has been on air in this Live (`Stream::streamed`), so `stopped` is a Pause.
+pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, config: &StreamConfig, message: Option<&str>) -> String {
+    match state {
+        StreamState::Streaming => format!(
+            "● Live  {} · {}p{} · {} Mbit/s",
+            codec.map(codec_label).unwrap_or("?"),
+            config.resolution,
+            config.fps,
+            mbps(config.bitrate_kbps)
+        ),
+        StreamState::Restarting => "↻ Restarting…".into(),
+        StreamState::Stopped if streamed => PAUSED.into(),
+        StreamState::Stopped => "■ Stopped".into(),
+        StreamState::Replay => "◆ Replay active".into(),
+        StreamState::Error => format!("! Error: {}", message.and_then(|m| m.lines().next()).unwrap_or("unknown")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{CodecChoice, Encoder, Source, Transport};
+
+    fn inventory() -> Inventory {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/protocol/inventory.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn config(kbps: u32) -> StreamConfig {
+        StreamConfig { source: Source::Monitor { index: 0 }, codec: CodecChoice::Auto, resolution: 1440, fps: 60, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], transport: Transport::Server, advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
+    }
+
+    #[test]
+    fn summary_counts_and_codecs_without_titles() {
+        assert_eq!(summary(&inventory(), "NVENC"), "1 monitor · 1 window · AV1, H.265, H.264 via NVENC");
+        let mut inv = inventory();
+        inv.monitors.push(inv.monitors[0].clone());
+        inv.windows.clear();
+        inv.encoders = vec![
+            Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false },
+            Encoder { codec: Codec::H264, encoder: "h264_videotoolbox".into(), reconfigures: false },
+        ];
+        assert_eq!(summary(&inv, "x264 (CPU)"), "2 monitors · 0 windows · H.264 via x264 (CPU)", "a codec once");
+    }
+
+    #[test]
+    fn bitrate_in_mbit() {
+        assert_eq!(mbps(10000), "10");
+        assert_eq!(mbps(2500), "2.5");
+    }
+
+    #[test]
+    fn one_line_per_state() {
+        let c = config(10000);
+        assert_eq!(status_text(StreamState::Streaming, false, Some(Codec::Av1), &c, None), "● Live  AV1 · 1440p60 · 10 Mbit/s");
+        assert_eq!(status_text(StreamState::Streaming, true, None, &config(2500), None), "● Live  ? · 1440p60 · 2.5 Mbit/s");
+        assert_eq!(status_text(StreamState::Restarting, true, None, &c, None), "↻ Restarting…");
+        assert_eq!(status_text(StreamState::Stopped, false, None, &c, None), "■ Stopped", "before the first Start");
+        assert_eq!(status_text(StreamState::Stopped, true, None, &c, None), "⏸ Paused", "after a Pause");
+        assert_eq!(status_text(StreamState::Replay, true, None, &c, None), "◆ Replay active");
+        assert_eq!(status_text(StreamState::Error, true, None, &c, Some("FFmpeg exited\nmore")), "! Error: FFmpeg exited");
+        assert_eq!(status_text(StreamState::Error, false, None, &c, None), "! Error: unknown");
+    }
+}

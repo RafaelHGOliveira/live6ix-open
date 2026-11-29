@@ -12,7 +12,7 @@ log=${SANDCASTLE_LOG:-$(dirname "$repo")/sandcastle-loop-$(basename "$repo").log
 waiting=
 while true; do
   git checkout -q main && git pull -q --ff-only
-  # niced: agents and the suite share 2 vCPU with the VPS's live services
+  # niced: agents, cargo and the suite share 2 vCPU with the VPS's live services
   out=$(nice -n 19 npx tsx .sandcastle/main.mts 2>&1); rc=$?
   if [ $rc -ne 0 ]; then
     printf '%s\n' "$out" | grep -v -E '^\s+at |npm notice' | tail -8 >>"$log"

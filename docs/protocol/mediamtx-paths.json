@@ -1,0 +1,52 @@
+{
+  "itemCount": 1,
+  "pageCount": 1,
+  "items": [
+    {
+      "name": "test",
+      "confName": "all_others",
+      "ready": true,
+      "readyTime": "2026-10-03T19:20:25.697592-03:00",
+      "available": true,
+      "availableTime": "2026-10-03T19:20:25.697592-03:00",
+      "online": true,
+      "onlineTime": "2026-10-03T19:20:25.697592-03:00",
+      "source": {
+        "type": "rtspsSession",
+        "id": "6e9e7ff5-6d66-43da-9d98-bc2f4eb84133"
+      },
+      "tracks": [
+        "H264",
+        "Opus"
+      ],
+      "tracks2": [
+        {
+          "codec": "H264",
+          "codecProps": {
+            "width": 1280,
+            "height": 720,
+            "profile": "Baseline",
+            "level": "3.1"
+          }
+        },
+        {
+          "codec": "Opus",
+          "codecProps": {
+            "channelCount": 1
+          }
+        }
+      ],
+      "readers": [
+        {
+          "type": "webRTCSession",
+          "id": "454117fe-8304-46ee-88dc-e86bb6e035eb"
+        }
+      ],
+      "inboundBytes": 14044895,
+      "outboundBytes": 4091177,
+      "inboundFramesInError": 0,
+      "bytesReceived": 14044895,
+      "bytesSent": 4091177
+    }
+  ]
+}

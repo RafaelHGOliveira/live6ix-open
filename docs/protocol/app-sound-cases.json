@@ -1,0 +1,88 @@
+{
+  "about": "App sound (issue #38, GLOSSARY): what the core airs (OnAir::sound, app-core/src/on_air.rs) and what the Host page says (appSound, server/public/form.js) for the same Sources, read by both sides' tests so they can't drift. Each step is a Source on the page's config and the inventory's windows at that moment (a refresh), with the inventory's games the page reads a game's name from (the app derives them from the windows); the other inventory fields come from inventory.json. heard: \"pc\" (the PC minus the Exclusions) or { \"app\": [exes] }; line: the app in \"Only <app>'s sound goes on air\" (a window's executable, a game's name), or null when the page shows none.",
+  "cases": [
+    {
+      "name": "a monitor airs the PC and shows no line",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "monitor", "index": 0 }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": "pc", "line": null }
+      ]
+    },
+    {
+      "name": "a window airs its app",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" }
+      ]
+    },
+    {
+      "name": "a refresh that drops the window keeps its app",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" },
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" }
+      ]
+    },
+    {
+      "name": "a refresh that lists the window under another executable keeps its app",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" },
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "other.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" }
+      ]
+    },
+    {
+      "name": "a Source change forgets the app: the window chosen again resolves anew",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" },
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "other.exe" }, { "id": "0x00B0C0D0", "exe": "chrome.exe" }], "heard": { "app": ["notepad.exe"] }, "line": "notepad.exe" },
+        { "source": { "type": "monitor", "index": 0 }, "windows": [{ "id": "0x000A12F4", "exe": "other.exe" }, { "id": "0x00B0C0D0", "exe": "chrome.exe" }], "heard": "pc", "line": null },
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "other.exe" }, { "id": "0x00B0C0D0", "exe": "chrome.exe" }], "heard": { "app": ["other.exe"] }, "line": "other.exe" },
+        { "source": { "type": "window", "id": "0x00B0C0D0" }, "windows": [{ "id": "0x000A12F4", "exe": "other.exe" }, { "id": "0x00B0C0D0", "exe": "chrome.exe" }], "heard": { "app": ["chrome.exe"] }, "line": "chrome.exe" }
+      ]
+    },
+    {
+      "name": "a game airs all its executables whichever window is open, even with none while it is the Source",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "game", "id": "lol" }, "windows": [{ "id": "0x1", "exe": "LeagueClientUx.exe" }], "games": [{ "id": "lol", "name": "League of Legends" }], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "League of Legends" },
+        { "source": { "type": "game", "id": "lol" }, "windows": [{ "id": "0x1", "exe": "LeagueClientUx.exe" }, { "id": "0x2", "exe": "League of Legends.exe" }], "games": [{ "id": "lol", "name": "League of Legends" }], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "League of Legends" },
+        { "source": { "type": "game", "id": "lol" }, "windows": [], "games": [], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "League of Legends" }
+      ]
+    },
+    {
+      "name": "a game the page hasn't seen open is App sound under no name until it opens; a Source change forgets the name",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "game", "id": "lol" }, "windows": [], "games": [], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "the game" },
+        { "source": { "type": "game", "id": "lol" }, "windows": [{ "id": "0x1", "exe": "LeagueClient.exe" }], "games": [{ "id": "lol", "name": "League of Legends" }], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "League of Legends" },
+        { "source": { "type": "monitor", "index": 0 }, "windows": [{ "id": "0x1", "exe": "LeagueClient.exe" }], "games": [{ "id": "lol", "name": "League of Legends" }], "heard": "pc", "line": null },
+        { "source": { "type": "game", "id": "lol" }, "windows": [], "games": [], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": "the game" }
+      ]
+    },
+    {
+      "name": "a game without process loopback: the core still asks for App sound and the page shows no line",
+      "processLoopback": false,
+      "steps": [
+        { "source": { "type": "game", "id": "lol" }, "windows": [{ "id": "0x1", "exe": "LeagueClientUx.exe" }], "games": [{ "id": "lol", "name": "League of Legends" }], "heard": { "app": ["League of Legends.exe", "LeagueClientUx.exe", "LeagueClient.exe"] }, "line": null }
+      ]
+    },
+    {
+      "name": "a window never resolved airs the PC until a refresh lists it",
+      "processLoopback": true,
+      "steps": [
+        { "source": { "type": "window", "id": "0x00000001" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": "pc", "line": null },
+        { "source": { "type": "window", "id": "0x00000001" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }, { "id": "0x00000001", "exe": "later.exe" }], "heard": { "app": ["later.exe"] }, "line": "later.exe" }
+      ]
+    },
+    {
+      "name": "without process loopback the core still asks for App sound (the transmitter falls back and warns) and the page shows no line",
+      "processLoopback": false,
+      "steps": [
+        { "source": { "type": "window", "id": "0x000A12F4" }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": { "app": ["notepad.exe"] }, "line": null },
+        { "source": { "type": "monitor", "index": 0 }, "windows": [{ "id": "0x000A12F4", "exe": "notepad.exe" }], "heard": "pc", "line": null }
+      ]
+    }
+  ]
+}

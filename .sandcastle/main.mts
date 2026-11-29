@@ -43,20 +43,31 @@ const MAIN = "main";
 // `when`: the step runs only when the branch's diff against its PR base touches one of these paths.
 // `result`: the step's summary line also shows the last line of its output that matches.
 type Step = { name: string; cmd: string; when?: string[]; result?: RegExp };
-// Planning phase: the repo has only docs, so the suite is one docs check that passes on an empty
-// repo. Add each build/test step here, after it, as the code lands (one entry per package or
-// toolchain, with `when` for the slow ones), and update NOT_ON_LINUX and the Verify step of
-// prompt.md (and the checks named in fix-prompt.md) with them.
-// 4b825dc... is git's empty tree: the check covers every tracked file, not only the diff.
+// Add each build/test step here as the code lands (one entry per package or toolchain, with `when`
+// for the slow ones), and update NOT_ON_LINUX and the Verify step of prompt.md (and the checks
+// named in fix-prompt.md and suite-fix-prompt.md) with them.
+// 4b825dc... is git's empty tree: the whitespace check covers every tracked file, not only the diff.
 const SUITE: Step[] = [
-  { name: "docs whitespace", cmd: "git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD" },
+  { name: "whitespace", cmd: "git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD" },
+  { name: "live6ix scan", cmd: "bash scripts/scan-live6ix.sh", result: /^scan: .*$/gm },
+  { name: "pages test", cmd: "node --test server/test/*.test.js" },
+  { name: "app-core clippy", cmd: "cd app-core && cargo clippy --locked --all-targets -- -D warnings" },
+  { name: "app-core test", cmd: "cd app-core && cargo test --locked" },
 ];
 // Said in every PR body: what the suite above cannot cover on this Linux VPS
-const NOT_ON_LINUX = "the suite only checks whitespace and conflict markers in tracked files (the repo has no code or tests yet), and any Windows part (the `.exe`, its build and anything that needs Windows) cannot run on this VPS. If this PR touches them, check them on Windows before merging.";
+const NOT_ON_LINUX = "`app/` (the Windows App: its build, clippy and `cargo test`), the FFmpeg build in `app/ffmpeg/` (a GitHub Actions workflow) and anything else that needs Windows cannot run on this VPS. If this PR touches them, check them on Windows before merging.";
 // One suite step at a time across all Sandcastle loops on this VPS (2 vCPU / 8 GB)
 const SUITE_LOCK = "/run/lock/sandcastle-suite.lock";
+// Shared cargo target (and the sandbox's CARGO_HOME) so no step or agent rebuilds from scratch;
+// CARGO_BUILD_JOBS=1 and loop.sh's nice keep it from starving the VPS's other services.
+const TARGET = join(process.cwd(), "target");
+mkdirSync(join(TARGET, "cargo-home"), { recursive: true });
+const CARGO_ENV = { CARGO_TARGET_DIR: TARGET, CARGO_BUILD_JOBS: "1" };
 // running as root: claude requires IS_SANDBOX=1 to skip permission prompts
-const sandbox = () => bwrap({ env: { IS_SANDBOX: "1" } });
+const sandbox = () => bwrap({
+  env: { IS_SANDBOX: "1", ...CARGO_ENV, CARGO_HOME: join(TARGET, "cargo-home") },
+  mounts: [{ hostPath: TARGET, sandboxPath: TARGET }],
+});
 
 const git = (...args: string[]) =>
   execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -94,6 +105,7 @@ function runSuite(branch: string, base: string): Suite {
     // -o: a daemon a step leaves behind (sccache, a test server) must not keep the lock
     const t = spawnSync("flock", ["-o", SUITE_LOCK, "timeout", "-k", "60", "2700", "bash", "-c", step.cmd], {
       cwd: wt,
+      env: { ...process.env, ...CARGO_ENV },
       encoding: "utf8",
       maxBuffer: 256 * 1024 * 1024,
     });
