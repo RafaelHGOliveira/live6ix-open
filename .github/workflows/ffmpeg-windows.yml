@@ -4,17 +4,9 @@
 # file, ffmpeg.exe.sha256) or changing fetch.ps1 doesn't rebuild, and neither does merging the branch
 # that built it into main.
 name: ffmpeg-windows
+# By hand only until #36 rebuilds it from sources this repo publishes (ADR 0004).
 on:
   workflow_dispatch:
-  push:
-    branches-ignore:
-      - main
-    paths:
-      - app/ffmpeg/**
-      - '!app/ffmpeg/release.txt'
-      - '!app/ffmpeg/ffmpeg.exe.sha256'
-      - '!app/ffmpeg/fetch.ps1'
-      - .github/workflows/ffmpeg-windows.yml
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
