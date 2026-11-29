@@ -182,8 +182,11 @@ func routes() http.Handler {
 		json.NewEncoder(w).Encode(report)
 	}))
 	m.HandleFunc("/probe", local(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		// Only the page itself may ask for a probe: a website open in another
+		// tab can POST here too, so require a same-origin request.
+		if r.Method != http.MethodPost || r.Header.Get("Origin") != "http://"+r.Host ||
+			(r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin") {
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		code, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
@@ -768,8 +771,10 @@ func probe(code string) []probeResult {
 	if c.V4 != "" {
 		targets[c.V4] = "IPv4"
 	}
-	for _, a := range c.V6 {
-		targets[a] = "IPv6"
+	for i, a := range c.V6 {
+		if i < 3 {
+			targets[a] = "IPv6"
+		}
 	}
 	var out []probeResult
 	var omu sync.Mutex
@@ -788,7 +793,7 @@ func probe(code string) []probeResult {
 				conn.Close()
 				p.OK = strings.TrimSpace(line) == "nat-test-ok "+c.T
 				if !p.OK {
-					p.Note = "connected but wrong answer: " + strings.TrimSpace(line)
+					p.Note = "connected, but not a nat-test answer"
 				}
 			}
 			omu.Lock()
