@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>nat-test</title>
+<style>
+body{font:15px/1.45 system-ui,sans-serif;background:#0b0b0d;color:#e8e8ea;max-width:860px;margin:2em auto;padding:0 1em}
+h1{font-size:1.4em}h2{font-size:1.1em;margin-top:2em;border-top:1px solid #333;padding-top:1em}
+.en{color:#9a9aa2}button{background:#e11d48;color:#fff;border:0;padding:.5em 1em;border-radius:6px;font:inherit;cursor:pointer}
+button:disabled{opacity:.4}textarea,input,select{width:100%;box-sizing:border-box;background:#16161a;color:#e8e8ea;border:1px solid #333;border-radius:6px;padding:.5em;font:13px ui-monospace,monospace}
+.ok{color:#4ade80}.bad{color:#f87171}pre{white-space:pre-wrap;background:#16161a;padding:.7em;border-radius:6px;font-size:13px}
+label{display:block;margin:.6em 0 .2em}
+</style>
+</head>
+<body>
+<h1>nat-test</h1>
+<p>Teste descartável da sua conexão para o live6ix-local. Deixe a janela preta aberta até o fim. <span class="en">Throwaway test of your connection for live6ix-local. Keep the black window open until the end.</span></p>
+
+<h2>1. Sua conexão <span class="en">/ Your connection</span></h2>
+<label>Provedor (ex.: Vivo Fibra, Claro, provedor da cidade, TIM 4G) <span class="en">/ ISP</span></label>
+<input id="isp">
+<label>Tipo <span class="en">/ Type</span></label>
+<select id="kind">
+<option value="">escolha / choose</option>
+<option>fibra de provedor grande / big-ISP fiber</option>
+<option>fibra de provedor regional / regional-ISP fiber</option>
+<option>celular 4G/5G (roteado) / mobile 4G/5G (tethered)</option>
+<option>outro (cabo, rádio, satélite) / other</option>
+</select>
+<label>Roteador próprio além do da operadora? <span class="en">/ Your own router behind the ISP's?</span></label>
+<select id="ownrouter"><option value="">não sei / don't know</option><option>não / no</option><option>sim / yes</option></select>
+<label>Velocidade de upload em Mbit/s (opcional, de speedtest.net) <span class="en">/ Upload speed (optional)</span></label>
+<input id="upload">
+
+<h2>2. Checagens do programa <span class="en">/ Checks by the program</span></h2>
+<pre id="exe">rodando, uns 10 segundos... / running, about 10 seconds...</pre>
+
+<h2>3. Checagem do navegador <span class="en">/ Browser check</span></h2>
+<pre id="browser">rodando... / running...</pre>
+
+<h2>4. Teste de conexão com o Rafael <span class="en">/ Connection test with Rafael</span></h2>
+<p>Faça isto em call com o Rafael. Quem começa é o Rafael. <span class="en">Do this on a call with Rafael. Rafael starts.</span></p>
+<p><b>Amigo / friend:</b> cole aqui o código que o Rafael mandou <span class="en">/ paste the code Rafael sent</span></p>
+<textarea id="offerIn" rows="3"></textarea>
+<button id="join">Gerar resposta / make answer</button>
+<label>Mande este código de volta para o Rafael <span class="en">/ send this code back to Rafael</span></label>
+<textarea id="answerOut" rows="3" readonly></textarea>
+<details><summary>Rafael: começar o teste / start the test</summary>
+<button id="start">Gerar código / make code</button>
+<label>Código para mandar ao amigo <span class="en">/ code for the friend</span></label>
+<textarea id="offerOut" rows="3" readonly></textarea>
+<label>Cole a resposta do amigo <span class="en">/ paste the friend's answer</span></label>
+<textarea id="answerIn" rows="3"></textarea>
+<button id="finish">Conectar / connect</button>
+<label>Testar o código de entrada do amigo <span class="en">/ probe the friend's inbound code</span></label>
+<textarea id="probeIn" rows="2"></textarea>
+<button id="probe">Testar / probe</button>
+</details>
+<pre id="pair">ainda não testado / not tested yet</pre>
+
+<h2>5. Seu relatório <span class="en">/ Your report</span></h2>
+<p>Copie e mande para o Rafael. Os IPs aparecem mascarados; o código de entrada no fim é só para o Rafael. <span class="en">Copy it and send it to Rafael. IPs are masked; the inbound code at the end is for Rafael only.</span></p>
+<button id="copy">Copiar relatório / copy report</button>
+<textarea id="report" rows="18" readonly></textarea>
+
+<script>
+const ICE = {iceServers: [{urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478']}]};
+const $ = id => document.getElementById(id);
+let exe = null, browserLines = [], pairLines = [], probeLines = [];
+
+function mask(ip) {
+  if (!ip) return ip;
+  return ip.replace(/\b(\d+)\.\d+\.\d+\.(\d+)\b/g, '$1.x.x.$2')
+           .replace(/\b([0-9a-f]{1,4}:[0-9a-f]{1,4}):[0-9a-f:]*[0-9a-f]{1,4}\b/gi, '$1:...');
+}
+
+async function loadExe() {
+  for (;;) {
+    try {
+      exe = await (await fetch('/report')).json();
+      if (exe.ready) break;
+    } catch (e) {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  const s = exe.stun_ipv4.map(x => `  ${x.server}: ${x.mapped ? mask(x.mapped) : 'ERRO ' + x.error}`).join('\n');
+  $('exe').textContent = exe.verdict.join('\n') +
+    `\n\nSTUN IPv4:\n${s}\nUPnP: ${exe.upnp.device || '-'} ${exe.upnp.error || ''}\nNAT-PMP: ${exe.natpmp.note || 'ok'}  PCP: ${exe.pcp.note || ''}\nIPv6 global: ${exe.global_ipv6.length}`;
+  render();
+}
+
+function gathered(pc, ms) {
+  return new Promise(res => {
+    if (pc.iceGatheringState === 'complete') return res();
+    const t = setTimeout(res, ms);
+    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+  });
+}
+
+async function browserCheck() {
+  try {
+    const pc = new RTCPeerConnection(ICE);
+    pc.createDataChannel('x');
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc, 8000);
+    const c = pc.localDescription.sdp.split('\r\n').filter(l => l.startsWith('a=candidate') && / typ srflx /.test(l));
+    pc.close();
+    const srflx = c.map(l => { const f = l.split(' '); return {ip: f[4], port: f[5], proto: f[2]}; });
+    const v4 = srflx.filter(x => !x.ip.includes(':')), v6 = srflx.filter(x => x.ip.includes(':'));
+    const ports = new Set(v4.map(x => x.port));
+    browserLines = [
+      `browser: ${navigator.userAgent.match(/(Edg|Chrome|Firefox|Safari)\/[\d.]+/g)?.join(' ') || navigator.userAgent}`,
+      `srflx IPv4: ${v4.length} (${v4.map(x => mask(x.ip) + ':' + x.port).join(', ') || 'none'})`,
+      `browser NAT mapping: ${v4.length === 0 ? 'unknown (no srflx)' : ports.size === 1 ? 'one public port for all STUN servers (endpoint-independent likely)' : 'different ports per server (endpoint-dependent, symmetric)'}`,
+      `srflx IPv6: ${v6.length}`,
+    ];
+  } catch (e) { browserLines = ['browser check failed: ' + e]; }
+  $('browser').textContent = browserLines.join('\n');
+  render();
+}
+
+async function pack(s) {
+  const cs = new Blob([s]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const b = new Uint8Array(await new Response(cs).arrayBuffer());
+  return btoa(String.fromCharCode(...b));
+}
+async function unpack(s) {
+  const b = Uint8Array.from(atob(s.trim().replace(/^N[OA]1-/, '')), c => c.charCodeAt(0));
+  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+}
+
+let pc = null;
+function newPc() {
+  pc = new RTCPeerConnection(ICE);
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') { pairLines = ['pair test: FAILED, no direct path between the two lines']; showPair(); }
+  };
+  setTimeout(() => { if (pc && pc.connectionState !== 'connected' && !pairLines.length) { pairLines = ['pair test: FAILED, not connected after 40 s']; showPair(); } }, 40000);
+  return pc;
+}
+
+function runChannel(dc) {
+  const SIZE = 4 * 1024 * 1024, CH = 16 * 1024;
+  let got = 0, t0 = 0;
+  dc.binaryType = 'arraybuffer';
+  dc.onopen = async () => {
+    pairLines = ['pair test: CONNECTED'];
+    await describePath();
+    showPair();
+    const buf = new Uint8Array(CH);
+    dc.bufferedAmountLowThreshold = 1 << 20;
+    dc.send('start');
+    for (let sent = 0; sent < SIZE; sent += CH) {
+      if (dc.bufferedAmount > 4 << 20) await new Promise(r => dc.onbufferedamountlow = r);
+      dc.send(buf);
+    }
+    dc.send('end');
+  };
+  dc.onmessage = e => {
+    if (e.data === 'start') { t0 = performance.now(); got = 0; }
+    else if (e.data === 'end') {
+      const mbit = (got * 8 / 1e6) / ((performance.now() - t0) / 1000);
+      pairLines.push(`received ${(got / 1048576).toFixed(1)} MB from the other side at ${mbit.toFixed(1)} Mbit/s`);
+      showPair();
+    } else got += e.data.byteLength;
+  };
+}
+
+async function describePath() {
+  const st = await pc.getStats();
+  let pair = null;
+  st.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = st.get(r.selectedCandidatePairId); });
+  if (!pair) st.forEach(r => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+  if (!pair) return;
+  const l = st.get(pair.localCandidateId), r = st.get(pair.remoteCandidateId);
+  const fam = c => c && (c.address || c.ip || '').includes(':') ? 'IPv6' : 'IPv4';
+  pairLines.push(`path: local ${l?.candidateType}/${l?.protocol}/${fam(l)}  remote ${r?.candidateType}/${r?.protocol}/${fam(r)}  rtt ${pair.currentRoundTripTime ? Math.round(pair.currentRoundTripTime * 1000) + ' ms' : '?'}`);
+}
+
+function showPair() { $('pair').textContent = [...pairLines, ...probeLines].join('\n') || 'ainda não testado / not tested yet'; render(); }
+
+$('start').onclick = async () => {
+  newPc(); pairLines = [];
+  runChannel(pc.createDataChannel('t'));
+  await pc.setLocalDescription(await pc.createOffer());
+  await gathered(pc, 8000);
+  $('offerOut').value = 'NO1-' + await pack(pc.localDescription.sdp);
+};
+$('finish').onclick = async () => {
+  await pc.setRemoteDescription({type: 'answer', sdp: await unpack($('answerIn').value)});
+};
+$('join').onclick = async () => {
+  newPc(); pairLines = [];
+  pc.ondatachannel = e => runChannel(e.channel);
+  await pc.setRemoteDescription({type: 'offer', sdp: await unpack($('offerIn').value)});
+  await pc.setLocalDescription(await pc.createAnswer());
+  await gathered(pc, 8000);
+  $('answerOut').value = 'NA1-' + await pack(pc.localDescription.sdp);
+};
+$('probe').onclick = async () => {
+  const res = await (await fetch('/probe', {method: 'POST', body: $('probeIn').value})).json();
+  probeLines = res.map(p => `inbound ${p.family || ''} ${mask(p.addr || '')}: ${p.ok ? 'REACHABLE' : 'not reachable (' + p.note + ')'}`);
+  showPair();
+};
+$('copy').onclick = () => { $('report').select(); navigator.clipboard.writeText($('report').value); };
+['isp', 'kind', 'ownrouter', 'upload'].forEach(id => $(id).addEventListener('input', render));
+
+function render() {
+  const lines = [
+    `== nat-test report ${exe ? exe.time : ''}`,
+    `ISP: ${$('isp').value}`, `type: ${$('kind').value}`, `own router: ${$('ownrouter').value}`, `upload Mbit/s: ${$('upload').value}`,
+    '-- program', ...(exe ? exe.verdict : ['(still running)']),
+    exe ? `UPnP device: ${exe.upnp.device || '-'}; mapping: ${exe.upnp.mapping_added ? 'added' : (exe.upnp.mapping_note || exe.upnp.error || '-')}` : '',
+    exe ? `STUN IPv4: ${exe.stun_ipv4.map(x => x.mapped ? mask(x.mapped) : 'error').join(' | ')}` : '',
+    exe ? `router WAN: ${mask(exe.upnp.external_ip || exe.natpmp.external_ip || '?')}  public: ${mask(exe.public_ipv4 || '?')}` : '',
+    '-- browser', ...browserLines,
+    '-- connection test', ...(pairLines.length ? pairLines : ['not done']), ...probeLines,
+    '-- inbound code (for Rafael only)', exe ? exe.inbound_code : '',
+  ];
+  $('report').value = lines.filter(l => l !== '').join('\n');
+}
+
+loadExe();
+browserCheck();
+render();
+</script>
+</body>
+</html>
