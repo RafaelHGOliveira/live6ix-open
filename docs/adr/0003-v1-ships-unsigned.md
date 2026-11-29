@@ -1,0 +1,3 @@
+# v1 ships unsigned
+
+Live6ix Local v1 buys no code-signing certificate (issue #18). Every Broadcaster passes "Windows protected your PC", More info, Run anyway. On PCs with Smart App Control on, Windows blocks the App with no override, and some antivirus warn. The free services are closed to this project: Azure Artifact Signing doesn't take individuals in Brazil, and SignPath needs an OSI license, which PolyForm Noncommercial isn't. Certum's open-source certificate (about EUR 49 a year) or a paid certificate are the options to revisit if the unsigned install loses too many users. The README, the first-run flow and the user docs say this plainly.

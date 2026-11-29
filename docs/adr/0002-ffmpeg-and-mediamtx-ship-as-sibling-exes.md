@@ -1,0 +1,3 @@
+# FFmpeg and MediaMTX ship as sibling exes in the Release zip, not embedded in the App
+
+live6ix embedded `ffmpeg.exe` and `mediamtx.exe` as bytes inside its own exe and unpacked them on first run. Live6ix Local ships them as separate files in the Release zip. The App is under PolyForm Noncommercial 1.0.0, and `ffmpeg.exe` (GPL v3 with `libx264`) is an aggregate only if it stays a separate program. Separate files are the reading of GPLv3 section 5 nobody contests, while embedding the bytes is contested (research #8, issue #4). The cost: three files that Smart App Control and antivirus each judge, two Windows Firewall prompts (the App and MediaMTX), and an updater that swaps more than one exe (issue #19).
