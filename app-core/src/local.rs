@@ -97,12 +97,21 @@ struct Shared {
 #[derive(Default)]
 struct Hub {
     next: u64,
-    pages: Vec<(u64, mpsc::UnboundedSender<Out>)>,
+    pages: Vec<Page>,
+    /// The visibility the session was last told: whether any page shows (`follow_visible`).
+    shown: bool,
     /// The last of each, for a page that connects later (a reload, the Card's button).
     inventory: Option<String>,
     state: Option<String>,
     count: Option<String>,
     viewers: Option<String>,
+}
+
+struct Page {
+    id: u64,
+    out: mpsc::UnboundedSender<Out>,
+    /// Its tab shows: true from its join, then its own `visible`.
+    visible: bool,
 }
 
 enum Out {
@@ -142,8 +151,8 @@ impl Local {
 
     /// End stream: every page gets `ended` (the App closed) and its socket closes, within `END_WAIT`.
     pub async fn end(self) {
-        for (_, page) in &self.shared.hub.lock().unwrap().pages {
-            let _ = page.send(Out::End);
+        for page in &self.shared.hub.lock().unwrap().pages {
+            let _ = page.out.send(Out::End);
         }
         let deadline = tokio::time::Instant::now() + END_WAIT;
         while !self.shared.hub.lock().unwrap().pages.is_empty() && tokio::time::Instant::now() < deadline {
@@ -207,8 +216,8 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
             Some("viewers") => hub.viewers = Some(text.clone()),
             _ => {}
         }
-        for (_, page) in &hub.pages {
-            let _ = page.send(Out::Text(text.clone()));
+        for page in &hub.pages {
+            let _ = page.out.send(Out::Text(text.clone()));
         }
     }
 }
@@ -234,6 +243,9 @@ impl Shared {
 
     /// A page joins: `hello_ok`, then what it missed, then everything as it comes. The App starts
     /// every page as visible (it says otherwise with `visible`).
+    ///
+    /// The session hears one visibility for all pages, as live-control combined them: shown while
+    /// any page shows, so a tab left in the background doesn't stop the preview of the one in front.
     fn join(&self, page: mpsc::UnboundedSender<Out>) -> u64 {
         let mut hub = self.hub.lock().unwrap();
         let _ = page.send(Out::Text(r#"{"type":"hello_ok"}"#.into()));
@@ -242,23 +254,30 @@ impl Shared {
         }
         hub.next += 1;
         let id = hub.next;
-        hub.pages.push((id, page));
-        let _ = self.commands.send(Command::Visible(true));
+        hub.pages.push(Page { id, out: page, visible: true });
+        self.follow_visible(&mut hub);
         id
     }
 
-    /// The last page gone, nobody sees the preview.
+    /// The last shown page gone, nobody sees the preview.
     fn leave(&self, id: u64) {
         let mut hub = self.hub.lock().unwrap();
-        hub.pages.retain(|(page, _)| *page != id);
-        if hub.pages.is_empty() {
-            let _ = self.commands.send(Command::Visible(false));
+        hub.pages.retain(|page| page.id != id);
+        self.follow_visible(&mut hub);
+    }
+
+    /// Tells the session whether any page shows, only when that changed.
+    fn follow_visible(&self, hub: &mut Hub) {
+        let shown = hub.pages.iter().any(|page| page.visible);
+        if shown != hub.shown {
+            hub.shown = shown;
+            let _ = self.commands.send(Command::Visible(shown));
         }
     }
 
     /// A page's message as the session's command. A `configure` that doesn't parse is `rejected`;
     /// anything else the App doesn't take is ignored.
-    fn take(&self, text: &str) -> Result<(), String> {
+    fn take(&self, id: u64, text: &str) -> Result<(), String> {
         let command = match serde_json::from_str::<Incoming>(text) {
             Ok(Incoming::Configure { config }) => Command::Configure(config),
             Ok(Incoming::Start) => Command::Start,
@@ -267,7 +286,14 @@ impl Shared {
             Ok(Incoming::RefreshInventory) => Command::RefreshInventory,
             Ok(Incoming::SaveReplay) => Command::SaveReplay,
             Ok(Incoming::ChooseClipsFolder) => Command::ChooseClipsFolder,
-            Ok(Incoming::Visible { visible }) => Command::Visible(visible),
+            Ok(Incoming::Visible { visible }) => {
+                let mut hub = self.hub.lock().unwrap();
+                if let Some(page) = hub.pages.iter_mut().find(|page| page.id == id) {
+                    page.visible = visible;
+                }
+                self.follow_visible(&mut hub);
+                return Ok(());
+            }
             Ok(Incoming::Other) => return Ok(()),
             Err(e) if serde_json::from_str::<Value>(text).is_ok_and(|m| m["type"] == "configure") => {
                 return Err(serde_json::json!({ "type": "rejected", "message": format!("Settings refused: {e}").chars().take(MAX_REJECTED).collect::<String>() }).to_string());
@@ -354,7 +380,7 @@ async fn run_page(mut ws: WebSocket, shared: Arc<Shared>) {
             },
             message = stream.next() => match message {
                 Some(Ok(Message::Text(text))) => {
-                    if let Err(rejected) = shared.take(&text)
+                    if let Err(rejected) = shared.take(id, &text)
                         && sink.send(Message::Text(rejected.into())).await.is_err()
                     {
                         break;
@@ -535,6 +561,28 @@ mod tests {
         let rejected = next(&mut ws).await;
         assert!(rejected["type"] == "rejected" && rejected["message"].as_str().unwrap().starts_with("Settings refused: "), "{rejected}");
         assert!(commands.try_recv().is_err(), "neither the kick nor the bad configure reached the session");
+    }
+
+    /// Two Host tabs (the Card's button opens a second one): the session hears one visibility, shown
+    /// while any tab shows (review B1 of #43).
+    #[tokio::test]
+    async fn the_preview_stays_while_any_page_shows() {
+        let (local, _events, mut commands) = started().await;
+        let mut front = hello(&local).await;
+        assert_eq!(commands.recv().await, Some(Command::Visible(true)));
+        let mut back = hello(&local).await;
+        send(&mut back, &fixture("visible")).await;
+        send(&mut back, &fixture("start")).await;
+        assert_eq!(commands.recv().await, Some(Command::Start), "neither the second join nor the hidden tab told the session anything");
+        send(&mut front, &fixture("visible")).await;
+        assert_eq!(commands.recv().await, Some(Command::Visible(false)), "no tab shows");
+        send(&mut back, r#"{"type":"visible","visible":true}"#).await;
+        assert_eq!(commands.recv().await, Some(Command::Visible(true)));
+        front.close(None).await.unwrap();
+        send(&mut back, &fixture("stop")).await;
+        assert_eq!(commands.recv().await, Some(Command::Stop), "the hidden tab leaving changes nothing");
+        drop(back);
+        assert_eq!(commands.recv().await, Some(Command::Visible(false)), "the last shown tab left");
     }
 
     #[tokio::test]
