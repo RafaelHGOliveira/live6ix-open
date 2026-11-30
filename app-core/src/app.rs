@@ -10,6 +10,7 @@ use crate::platform::{Media, Platform, Slot, Thumbnails, Transmitter};
 use crate::preview::Still;
 use crate::replay::{self, ClipSource, FfmpegRemux, Folder, Replay};
 use crate::protocol::{HostCount, Inventory, Source, State, StreamConfig, StreamState, Viewer};
+use crate::reports::Reports;
 use crate::room::{self, Declared};
 use crate::stream::{Configure, Stream};
 use crate::transmitter::policy::Stats;
@@ -131,6 +132,8 @@ struct App<'a, P: Platform> {
     /// Every Viewer socket's last `capabilities` (`Command::Room`, issue #27).
     room: Vec<Declared>,
     published_room: Option<(HostCount, Vec<Viewer>)>,
+    /// The watching Viewers' last stats reports (`Command::Report`, issue #29): Auto-lower's signal.
+    reports: Reports,
     /// The Replay buffer. Holds nothing unless the config's `replay` is on; a Restart keeps it.
     replay: Replay,
     /// The native picker is open.
@@ -512,6 +515,7 @@ impl<P: Platform> App<'_, P> {
                 self.room = room;
                 self.act(action).await;
             }
+            Command::Report { socket, report } => self.reports.take(socket, &report, Instant::now()),
             // `run_session` ends for it before it gets here.
             Command::Quit => {}
         }
@@ -546,8 +550,10 @@ impl<P: Platform> App<'_, P> {
                 self.act(action).await;
                 return;
             }
-            Status::Stats { stats, .. } => {
-                let action = self.on_air.stats(stats.send_wait, self.stream.state() == StreamState::Streaming, Instant::now());
+            // Auto-lower steps with the transmitter's samples, from the Viewers' reports.
+            Status::Stats { .. } => {
+                let now = Instant::now();
+                let action = self.on_air.stats(self.reports.saturated(now), self.stream.state() == StreamState::Streaming, now);
                 if self.act(action).await {
                     return;
                 }
@@ -604,6 +610,7 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
         published_state: None,
         room: Vec::new(),
         published_room: None,
+        reports: Reports::default(),
         replay,
         picking: Arc::new(AtomicBool::new(false)),
         hotkey_wanted: None,
@@ -1281,6 +1288,7 @@ mod tests {
             published_state: None,
             room: Vec::new(),
             published_room: None,
+            reports: Reports::default(),
             replay: Replay::new(Duration::from_secs(300)),
             picking: Arc::new(AtomicBool::new(false)),
             hotkey_wanted: None,
@@ -1590,17 +1598,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saturated_upload_lowers_the_bitrate_on_the_air_and_auto_lower_off_puts_it_back() {
+    async fn most_viewers_degrading_lowers_the_bitrate_on_the_air_and_auto_lower_off_puts_it_back() {
         let env = env("auto-lower");
         let (mut s, mut seen) = session_with_events(&env);
         s.command(Command::Configure(StreamConfig { bitrate_kbps: 8000, bitrate_from_table: false, ..s.on_air.config().clone() })).await;
         s.command(Command::Start).await;
         s.on_status(Status::Streaming(Codec::Av1));
-        let sample = |send_wait| Status::Stats { encoder: "av1_nvenc".into(), stats: stats(Some(6000), Some(send_wait)) };
-        s.transmitter_status(sample(0.9)).await;
+        let sample = || Status::Stats { encoder: "av1_nvenc".into(), stats: stats(Some(6000), Some(0.0)) };
+        s.transmitter_status(sample()).await;
+        assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "no Viewer reports: nothing moves");
+        let lossy = crate::reports::Report { lost: Some(60), packets: Some(1500), ..Default::default() };
+        s.command(Command::Report { socket: 1, report: lossy.clone() }).await;
+        s.command(Command::Report { socket: 2, report: crate::reports::Report::default() }).await;
+        s.transmitter_status(sample()).await;
+        assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "one of two degrades: hold");
+        s.command(Command::Report { socket: 2, report: lossy }).await;
+        s.transmitter_status(sample()).await;
         assert_eq!(*s.transmitter.as_ref().unwrap().bitrates.lock().unwrap(), [6000]);
         s.transmitter_status(Status::Bitrate(6000)).await;
-        s.transmitter_status(sample(0.0)).await;
+        s.transmitter_status(sample()).await;
         assert_eq!(stats_bitrate(&mut seen), Some(6000));
         assert_eq!(s.stream.state(), StreamState::Streaming, "no restart");
 

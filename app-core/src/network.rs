@@ -10,6 +10,7 @@ use crate::control::{Command, Event};
 use crate::direct::{self, Reader};
 use crate::local::{base32, close, file, not_found, same_secret, FILES};
 use crate::protocol::{self, StreamState};
+use crate::reports::Report;
 use crate::room::{self, Declared};
 use axum::Router;
 use axum::body::Bytes;
@@ -219,10 +220,18 @@ impl Shared {
         self.changed(&mut hub);
     }
 
-    /// A Viewer's message: its `capabilities`; anything else is ignored (chat, `playback`: #28, #29).
+    /// A Viewer's message: its `capabilities`, or its `playback` report while it declares
+    /// `watching` (issue #29); anything else is ignored (chat: #28).
     fn take(&self, id: u64, text: &str) {
-        let Some(declared) = Declared::parse(text, &format!("c{id}")) else { return };
         let mut hub = self.hub.lock().unwrap();
+        if let Some(report) = Report::parse(text) {
+            let watching = hub.sockets.iter().any(|socket| socket.id == id && socket.declared.as_ref().is_some_and(|d| d.watching));
+            if watching {
+                let _ = self.commands.send(Command::Report { socket: id, report });
+            }
+            return;
+        }
+        let Some(declared) = Declared::parse(text, &format!("c{id}")) else { return };
         if let Some(socket) = hub.sockets.iter_mut().find(|socket| socket.id == id) {
             socket.declared = Some(declared);
         }
@@ -447,6 +456,28 @@ mod tests {
         assert_eq!(next(&mut ws).await, serde_json::from_str::<Value>(&fixture("ended")).unwrap());
         assert_eq!(next(&mut ws).await, serde_json::json!({ "close": 1000 }));
         assert_eq!(commands.recv().await, Some(Command::Room(vec![])), "nobody left");
+    }
+
+    #[tokio::test]
+    async fn a_watching_viewer_s_stats_reports_reach_the_session() {
+        let (network, _events, mut commands) = started().await;
+        let mut ws = viewer(&network).await;
+        send(&mut ws, &fixture("playback")).await;
+        send(&mut ws, &fixture("capabilities").replace(r#""watching": true"#, r#""watching": false"#)).await;
+        assert!(matches!(commands.recv().await, Some(Command::Room(room)) if !room[0].watching), "the report before it was dropped");
+        send(&mut ws, &fixture("playback")).await;
+        send(&mut ws, &fixture("capabilities")).await;
+        assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room[0].watching), "nor one while it doesn't watch");
+        send(&mut ws, &fixture("playback")).await;
+        let report = Report::parse(&fixture("playback")).unwrap();
+        let Some(Command::Report { socket, report: got }) = commands.recv().await else { panic!("the report") };
+        assert_eq!(got, report);
+        let mut other = viewer(&network).await;
+        send(&mut other, &fixture("capabilities").replace("Dalua", "tavinho").replace("1b9d6bcd", "7c0e2f4a")).await;
+        assert!(matches!(commands.recv().await, Some(Command::Room(_))));
+        send(&mut other, &fixture("playback")).await;
+        let Some(Command::Report { socket: second, .. }) = commands.recv().await else { panic!("the second report") };
+        assert_ne!(socket, second, "each socket counts apart");
     }
 
     #[tokio::test]

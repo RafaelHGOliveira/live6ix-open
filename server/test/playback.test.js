@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readStats, readQuality, qualityView, playbackReport, tooSlow } from '../public/playback.js';
 
 const chrome = (o) => new Map([
-  ['IT01V', { type: 'inbound-rtp', kind: 'video', timestamp: o.at, framesPerSecond: o.fps, freezeCount: o.freezes, totalFreezesDuration: o.freezeSec, packetsLost: o.lost, jitter: o.jitter,
+  ['IT01V', { type: 'inbound-rtp', kind: 'video', timestamp: o.at, framesPerSecond: o.fps, freezeCount: o.freezes, totalFreezesDuration: o.freezeSec, packetsLost: o.lost, packetsReceived: o.packets, jitter: o.jitter,
     framesReceived: o.received, framesDropped: o.dropped, framesDecoded: o.decoded, totalDecodeTime: o.decodeSec, jitterBufferDelay: o.bufferSec, jitterBufferEmittedCount: o.emitted,
     jitterBufferTargetDelay: o.targetSec, jitterBufferMinimumDelay: o.minSec }],
   ['IT01A', { type: 'inbound-rtp', kind: 'audio', packetsLost: 999, jitter: 9 }],
@@ -13,8 +13,8 @@ const chrome = (o) => new Map([
 ]);
 
 test('the video receiver and the selected pair, never the audio', () => {
-  assert.deepEqual(readStats(chrome({ at: 5000.5, fps: 88.5, freezes: 3, freezeSec: 2.5, lost: 120, jitter: 0.012, received: 904, dropped: 4, decoded: 900, decodeSec: 3.6, bufferSec: 45, emitted: 900, targetSec: 50, minSec: 40 })),
-    { at: 5000.5, fps: 88.5, freezes: 3, freezeSec: 2.5, lost: 120, jitter: 0.012, rtt: 0.18, received: 904, dropped: 4, decoded: 900, decodeSec: 3.6, bufferSec: 45, emitted: 900, bufferTargetSec: 50, bufferMinSec: 40 });
+  assert.deepEqual(readStats(chrome({ at: 5000.5, fps: 88.5, freezes: 3, freezeSec: 2.5, lost: 120, packets: 9000, jitter: 0.012, received: 904, dropped: 4, decoded: 900, decodeSec: 3.6, bufferSec: 45, emitted: 900, targetSec: 50, minSec: 40 })),
+    { at: 5000.5, fps: 88.5, freezes: 3, freezeSec: 2.5, lost: 120, packets: 9000, jitter: 0.012, rtt: 0.18, received: 904, dropped: 4, decoded: 900, decodeSec: 3.6, bufferSec: 45, emitted: 900, bufferTargetSec: 50, bufferMinSec: 40 });
 });
 
 // A 10 s window (unless `ms` says otherwise) at 90 fps: 900 frames arrive, 11.1 ms apart.
@@ -47,7 +47,7 @@ test('tooSlow: no frames, a missing counter or a new receiver say nothing', () =
   assert.equal(tooSlow(b, a), false, 'counters went backwards');
 });
 
-test('the first snapshot of a connection only anchors; then the last 10 s', () => {
+test('the first snapshot of a connection only anchors; then the last window', () => {
   const a = readStats(chrome({ fps: 90, freezes: 1, freezeSec: 1.1, lost: 0, jitter: 0.01 }));
   const b = readStats(chrome({ fps: 88.5, freezes: 3, freezeSec: 2.5, lost: 120, jitter: 0.012 }));
   assert.equal(playbackReport(null, a), null);
@@ -58,6 +58,12 @@ test('frames the browser dropped, and the mean decode time and jitter buffer del
   const a = readStats(chrome({ fps: 90, lost: 0, jitter: 0.01, dropped: 4, decoded: 1000, decodeSec: 4, bufferSec: 50, emitted: 1000 }));
   const b = readStats(chrome({ fps: 90, lost: 0, jitter: 0.01, dropped: 34, decoded: 1880, decodeSec: 14.56, bufferSec: 94, emitted: 1880 }));
   assert.deepEqual(playbackReport(a, b), { type: 'playback', fps: 90, lost: 0, jitterMs: 10, rttMs: 180, dropped: 30, decodeMs: 12, bufferMs: 50 });
+});
+
+test('the packets and frames received in the window, for the App\'s loss and drop shares (issue #29)', () => {
+  const at = (o) => readStats(new Map([['v', { type: 'inbound-rtp', kind: 'video', framesPerSecond: 90, packetsLost: o.lost, packetsReceived: o.packets, framesReceived: o.frames, jitter: 0.01 }]]));
+  assert.deepEqual(playbackReport(at({ lost: 2, packets: 1000, frames: 500 }), at({ lost: 6, packets: 2496, frames: 677 })), { type: 'playback', fps: 90, lost: 4, packets: 1496, frames: 177, jitterMs: 10 });
+  assert.deepEqual(playbackReport(at({ packets: 2000, frames: 700 }), at({ packets: 10, frames: 5 })), { type: 'playback', fps: 90, jitterMs: 10 }, 'a new receiver: no delta');
 });
 
 test('Chrome\'s own jitter buffer target and minimum, per emitted frame like bufferMs; Firefox leaves them out', () => {
