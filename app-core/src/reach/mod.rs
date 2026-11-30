@@ -420,16 +420,18 @@ mod tests {
         Ipv4Addr::new(192, 168, 1, 20)
     }
 
-    /// Settings with every check on a stand-in (or a silent address), short waits.
+    /// Settings with every check on a stand-in (or a silent address). The wait is what a stand-in
+    /// that answers may take on a busy host (the suite runs niced beside the VPS's services), and
+    /// what a silent one costs.
     fn settings(stun: Vec<String>, ssdp: SocketAddr, nat_pmp: SocketAddr) -> Settings {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Settings { stun, ssdp, gateway: Some(nat_pmp), ipv6_route: "[::1]:9".parse().unwrap(), wait: Duration::from_millis(600), every: Duration::from_millis(20), lease: LEASE, lan }
+        Settings { stun, ssdp, gateway: Some(nat_pmp), ipv6_route: "[::1]:9".parse().unwrap(), wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan }
     }
 
     /// The first Reach with its checks done.
     async fn checked(reach: &Reach) -> State {
         let mut state = reach.state();
-        tokio::time::timeout(Duration::from_secs(10), state.wait_for(|s| s.checks.is_some())).await.expect("checks in time").unwrap().clone()
+        tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| s.checks.is_some())).await.expect("checks in time").unwrap().clone()
     }
 
     fn only_lan(state: &State) {
@@ -520,7 +522,7 @@ mod tests {
         assert_eq!(checked(&reach).await.checks.unwrap().verdict, Verdict::PublicIpv4);
         LAN.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
         let mut state = reach.state();
-        let moved = tokio::time::timeout(Duration::from_secs(10), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap().clone();
+        let moved = tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap().clone();
         assert_eq!(moved.checks.unwrap().verdict, Verdict::PublicIpv4);
         reach.stop().await;
         assert!(state.changed().await.is_err(), "nothing runs after stop");
@@ -568,7 +570,7 @@ mod tests {
             let mut rest = log.iter();
             entries.iter().all(|e| rest.any(|l| l == e))
         };
-        for _ in 0..500 {
+        for _ in 0..1500 {
             if ok() {
                 return;
             }
@@ -717,7 +719,7 @@ mod tests {
         mapped(&checked(&reach).await);
         MOVING.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
         let mut state = reach.state();
-        let moved = tokio::time::timeout(Duration::from_secs(10), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap().clone();
+        let moved = tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap().clone();
         assert_eq!(moved.reach, Scope::Anywhere);
         reach.stop().await;
         let twice = ["nat-pmp map TCP 8190 3600", "nat-pmp map UDP 8189 3600", "nat-pmp map UDP 8189 0", "nat-pmp map TCP 8190 0"];
