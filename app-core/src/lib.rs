@@ -13,6 +13,7 @@ pub mod clock;
 pub mod stats;
 pub mod control;
 pub mod headless;
+pub mod local;
 pub mod direct;
 pub mod update;
 pub mod app;

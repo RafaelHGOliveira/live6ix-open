@@ -11,6 +11,19 @@ invalid `chat_send`, which gets no answer (Live chat, below).
 | One message | 1 MiB (UTF-8 bytes); above it the socket closes with 1009 | `rooms.js` `MAX_PAYLOAD` |
 | `hello` | first message, within 5 s; `secret` ≤ 128 chars; `browser` optional, viewer only, 1–64 chars (kick-ban spec 3) | `rooms.js`, `protocol.js` |
 
+## The App's local listener (issue #26)
+
+The App serves the Host page itself, with no live-control: `app-core/src/local.rs`, on 127.0.0.1 only.
+
+| What | How |
+|---|---|
+| Address | `http://127.0.0.1:<port>/<page>#<key>`: `page` is 10 chars of `[a-z2-7]`, `key` 64 hex chars, both fresh per run; the files are under `/static/`, the control socket is `/api/ws/<page>` |
+| Requests | only with `Host: 127.0.0.1:<port>`, else 404; a WebSocket whose `Origin` is another page's gets 403 |
+| `hello` | the first message, within 5 s, `role: "host"` with the key as `secret`; anything else closes with 4401. Then `hello_ok`, the last `inventory`, `state`, `count` and `viewers`, and every message as it comes |
+| host → App | `configure`, `start`, `stop`, `refresh_inventory`, `save_replay`, `choose_clips_folder`, `visible`, `quit`. A `configure` that doesn't parse gets `rejected`; any other message is ignored. `visible` is combined over every Host page (a page is visible from its `hello`): the session hears visible while any page is, and only when that changes |
+| App → host | `inventory`, `state` (with `connected: true`: the App is the server), `count`, `viewers`, `stats`, `thumbnail`, `replay_result`; at End stream, `ended` with `reason: "app_closed"`, then close 1000 |
+| One message | 1 MiB |
+
 ## `inventory` (app → control)
 
 | Field | Limit | Who keeps it |
@@ -123,7 +136,7 @@ fps). Readers ignore a `kind` they don't know; the app keeps it as sent.
 | `thumbnail.minimized` | `true` only, never with `jpeg` | server checks |
 | Rate | one a second, from a one-image slot (a slow upload skips images, never queues them) | app |
 | Relay | hosts only, while `state` is `stopped` or `error`; a host with more than 256 KiB unsent skips it (`rooms.js` `THUMBNAIL_BACKLOG`); a joining host gets the last one if under 2 s old | server |
-| `visible.visible` | boolean; never forwarded to the app | server checks |
+| `visible.visible` | boolean; never forwarded as is: combined over every Host page (the App's local listener, above) | server checks |
 
 ## `capabilities` (viewer → control)
 

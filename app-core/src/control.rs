@@ -1,5 +1,5 @@
-//! The window (plan 4 of the app-host-window spec) or the headless stdin (spec 6) on one side, the
-//! session loop on the other (spec 2026-10-10-app-host-window 4.3).
+//! The Host page's control socket (`local`), the window or the headless stdin (spec 6) on one side,
+//! the session loop on the other (spec 2026-10-10-app-host-window 4.3).
 use crate::preview::Still;
 use crate::protocol::{HostCount, Inventory, State, StreamConfig, Viewer};
 use serde::Serialize;
@@ -19,6 +19,8 @@ pub enum Command {
     /// The host page's Choose folder: the app's native picker. Never from stdin: a headless run sets
     /// `clips_dir` in `config.json`.
     ChooseClipsFolder,
+    /// The Host page's End stream: the Stream stops and the session returns, which quits the App.
+    Quit,
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the
@@ -52,6 +54,9 @@ pub enum Event {
     ReplayResult { ok: bool, message: String },
     /// Where Clips go now: the headless stdout only, no wire message (issue #51).
     ClipsFolder { path: String },
+    /// Where the Host page is (`local::Local::url`): the headless stdout only, no wire message, so
+    /// a script finds the control socket.
+    HostPage { url: String },
     /// The preview's latest still (spec 5.4). Never printed: a JPEG is no stdout line.
     #[serde(skip)]
     Thumbnail(Still),
@@ -95,6 +100,7 @@ mod tests {
         let old = Event::Stats { encoder: "av1_nvenc".into(), fps: 59.8, dropped: 0, speed: None, sent_kbps: None, send_wait: None, encoder_use: None, encoder_others: None, bitrate_kbps: None };
         assert_eq!(serde_json::to_value(old).unwrap(), serde_json::json!({ "type": "stats", "encoder": "av1_nvenc", "fps": 59.8, "dropped": 0 }), "None fields left out");
         assert_eq!(serde_json::to_value(Event::ReplayResult { ok: true, message: "Clip saved: League of Legends, 5:00".into() }).unwrap(), value("replay_result"));
+        assert_eq!(serde_json::to_value(Event::HostPage { url: "http://127.0.0.1:1/abcdefghij#k".into() }).unwrap(), serde_json::json!({ "type": "host_page", "url": "http://127.0.0.1:1/abcdefghij#k" }));
         assert_eq!(serde_json::to_value(Event::ClipsFolder { path: "C:\\Users\\ana\\Videos\\Live6ix".into() }).unwrap(), serde_json::json!({ "type": "clips_folder", "path": "C:\\Users\\ana\\Videos\\Live6ix" }));
         let still = crate::preview::Still { source: crate::protocol::Source::Monitor { index: 0 }, jpeg: None, at: 0 };
         assert!(serde_json::to_value(Event::Thumbnail(still)).is_err(), "a still is never a stdout line");

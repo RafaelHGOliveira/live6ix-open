@@ -13,6 +13,9 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 pub const STUN: &str = "stun:stun.cloudflare.com:3478";
+/// MediaMTX's one WebRTC UDP port (spec, "Process layout"): fixed, so the Mapped path can map it
+/// and the Firewall rule the Broadcaster allows once keeps holding. MediaMTX's own default.
+pub const WEBRTC_UDP: u16 = 8189;
 /// Under live-control's 10 s wait for the answer.
 const OFFER_TIMEOUT: Duration = Duration::from_secs(8);
 const API_WAIT: Duration = Duration::from_secs(5);
@@ -271,7 +274,7 @@ impl Direct {
     /// Writes a fresh config to `dir` (`mediamtx-<app pid>.yml`, with MediaMTX's pid next to it),
     /// starts MediaMTX and waits for its API (≤ 5 s). The error is for the host page.
     pub async fn start<P: Platform>(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> Result<Direct, String> {
-        Direct::start_with::<P>(binary, dir, token, loopback, job, free_ports).await
+        Direct::start_with::<P>(binary, dir, token, loopback, job, || free_ports(WEBRTC_UDP)).await
     }
 
     /// `start` with the ports from `ports`. A MediaMTX that exits before its API answers (a port
@@ -407,11 +410,13 @@ fn random_secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Four ports at once (held together, so none repeats), released for MediaMTX to bind.
-fn free_ports() -> std::io::Result<Ports> {
+/// Three free loopback TCP ports at once (held together, so none repeats), released for MediaMTX
+/// to bind, and `udp` for WebRTC: `WEBRTC_UDP`, or 0 for a free one (the tests' MediaMTXs, which
+/// run side by side).
+fn free_ports(udp: u16) -> std::io::Result<Ports> {
     let (a, b, c) = (std::net::TcpListener::bind("127.0.0.1:0")?, std::net::TcpListener::bind("127.0.0.1:0")?, std::net::TcpListener::bind("127.0.0.1:0")?);
-    let u = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    Ok(Ports { api: a.local_addr()?.port(), rtsp: b.local_addr()?.port(), webrtc: c.local_addr()?.port(), udp: u.local_addr()?.port() })
+    let udp = if udp == 0 { std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port() } else { udp };
+    Ok(Ports { api: a.local_addr()?.port(), rtsp: b.local_addr()?.port(), webrtc: c.local_addr()?.port(), udp })
 }
 
 /// `(app pid, MediaMTX pid)` of every `mediamtx-<app pid>.yml` in `dir` whose app is gone.
@@ -487,6 +492,41 @@ mod tests {
         ] {
             assert!(c.lines().any(|l| l == line), "missing {line:?} in\n{c}");
         }
+    }
+
+    /// What a start writes (issue #26): FFmpeg's RTSP ingest, the API and WHEP on loopback, and
+    /// the one fixed WebRTC UDP port, the only thing open beyond it.
+    #[test]
+    fn a_start_s_config_keeps_api_whep_and_rtsp_on_loopback_and_the_fixed_udp_port() {
+        let ports = free_ports(WEBRTC_UDP).unwrap();
+        assert_eq!(ports.udp, 8189);
+        let c = local_config(ports, "tok", SECRET, false, None);
+        for line in [
+            format!("apiAddress: 127.0.0.1:{}", ports.api),
+            format!("webrtcAddress: 127.0.0.1:{}", ports.webrtc),
+            format!("rtspAddress: 127.0.0.1:{}", ports.rtsp),
+            "webrtcLocalUDPAddress: :8189".to_string(),
+            "webrtcLocalTCPAddress: ''".to_string(),
+        ] {
+            assert!(c.lines().any(|l| l == line), "missing {line:?} in\n{c}");
+        }
+        let listening: Vec<&str> = c.lines().filter(|l| l.contains("Address: ") && !l.ends_with("''")).collect();
+        assert_eq!(listening.iter().filter(|l| !l.contains("127.0.0.1:")).copied().collect::<Vec<_>>(), ["webrtcLocalUDPAddress: :8189"], "nothing else leaves loopback");
+        assert!(local_config(ports, "tok", SECRET, true, None).lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:8189"), "loopback mode keeps the port");
+    }
+
+    /// The one place the MediaMTX release is pinned (issue #26): the notices, the zip and the
+    /// release read `app/mediamtx.json`.
+    #[test]
+    fn the_mediamtx_pin_names_the_official_windows_asset_and_its_hash() {
+        let pin: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../app/mediamtx.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let version = pin["version"].as_str().unwrap();
+        assert!(version.starts_with('v') && version[1..].split('.').count() == 3 && version[1..].split('.').all(|n| n.parse::<u32>().is_ok()), "{version}");
+        let asset = format!("mediamtx_{version}_windows_amd64.zip");
+        assert_eq!(pin["asset"], asset.as_str());
+        assert_eq!(pin["url"], format!("https://github.com/bluenviron/mediamtx/releases/download/{version}/{asset}").as_str());
+        let hash = pin["sha256"].as_str().unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{hash}");
     }
 
     #[test]
@@ -685,7 +725,7 @@ mod tests {
         let mut calls = 0;
         let ports = || {
             calls += 1;
-            let mut p = free_ports()?;
+            let mut p = free_ports(0)?;
             if calls == 1 {
                 p.api = taken_port;
             }

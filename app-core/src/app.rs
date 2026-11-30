@@ -1,6 +1,5 @@
-//! Session loop (spec 4): commands from the window or the headless stdin (spec
-//! 2026-10-10-app-host-window 4.3), the Stream they drive and the events they tell. The Host page's
-//! connection comes later: until then the window and stdin are its only drivers.
+//! Session loop (spec 4): commands from the Host page's control socket (`local`) or the headless
+//! stdin (spec 2026-10-10-app-host-window 4.3), the Stream they drive and the events they tell.
 //! Generic over the OS: everything OS-side comes through `P: Platform` (shared-core spec 4).
 use crate::config;
 use crate::control::{self, Command, Control};
@@ -490,6 +489,8 @@ impl<P: Platform> App<'_, P> {
             Command::Visible(visible) => self.visible = visible,
             Command::SaveReplay => self.save_replay(),
             Command::ChooseClipsFolder => self.choose_clips_folder(),
+            // `run_session` ends for it before it gets here.
+            Command::Quit => {}
         }
     }
 
@@ -549,8 +550,8 @@ fn stats_event(encoder: String, stats: &Stats, bitrate_kbps: Option<u32>) -> con
     }
 }
 
-/// The session, until `shutdown` (the window's End stream or X, Ctrl+C): the Stream stops and the
-/// call returns, which quits the App.
+/// The session, until `shutdown` (the window's End stream or X, Ctrl+C) or the Host page's End
+/// stream (`Command::Quit`): the Stream stops and the call returns, which quits the App.
 pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: Inventory, config: StreamConfig, shutdown: &mut mpsc::UnboundedReceiver<()>, control: Control) {
     let Control { mut commands, events } = control;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
@@ -594,7 +595,14 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
     loop {
         tokio::select! {
             // The window's or stdin's commands (spec 2026-10-10-app-host-window 4.3).
-            Some(c) = commands.recv() => s.command(c).await,
+            Some(c) = commands.recv() => {
+                if c == Command::Quit {
+                    commands.close();
+                    s.stop_stream().await;
+                    return;
+                }
+                s.command(c).await;
+            }
             Some(()) = s.hotkey_rx.recv() => s.save_replay(),
             Some(st) = s.status_rx.recv() => s.transmitter_status(st).await,
             Ok(()) = s.thumbs_rx.changed() => s.forward_still(),
@@ -1019,6 +1027,60 @@ mod tests {
         };
         let ((), ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(session_loop(&env, job.clone(), control, &mut shutdown), script) }).await.expect("the session ended");
         assert_eq!(config::load(&env.config_path).last.unwrap().source, Source::Window { id: "0x000A12F4".into() }, "saved, as the window's Configure is");
+    }
+
+    /// The App headless, driven the way the Host page drives it (issue #26): over the local
+    /// listener's control socket, Start, Pause, Resume and End stream, which ends the session.
+    #[tokio::test]
+    async fn the_host_page_starts_pauses_resumes_and_ends_the_live_over_the_control_socket() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let env = env("control-socket");
+        let (commands_tx, commands) = mpsc::unbounded_channel();
+        let (events, page_events) = mpsc::unbounded_channel();
+        let local = crate::local::Local::start(0, page_events, commands_tx).await.unwrap();
+        let url = local.url();
+        let (path, key) = url.strip_prefix("http://").unwrap().split_once('#').unwrap();
+        let (_shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+        let job = Arc::new(TestJob::default());
+        let script = async {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}", path.replacen('/', "/api/ws/", 1))).await.unwrap();
+            let send = |m: String| Message::Text(m.into());
+            ws.send(send(fixture("hello-host").replace("HOST_KEY", key))).await.unwrap();
+            // Each state the page sees, until `want`.
+            async fn state(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin), want: &str) -> serde_json::Value {
+                loop {
+                    let Some(Ok(Message::Text(t))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("in time") else { continue };
+                    let m: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if m["type"] == "ended" || (m["type"] == "state" && m["state"] == want) {
+                        return m;
+                    }
+                }
+            }
+            let stopped = state(&mut ws, "stopped").await;
+            assert_eq!(stopped["connected"], true, "the page sees the App connected");
+            ws.send(send(fixture("start"))).await.unwrap();
+            state(&mut ws, "restarting").await;
+            assert_eq!(job.stops.load(Ordering::Relaxed), 0);
+            ws.send(send(fixture("stop"))).await.unwrap();
+            state(&mut ws, "stopped").await;
+            assert_eq!(job.stops.load(Ordering::Relaxed), 1, "Pause stopped the transmitter");
+            ws.send(send(fixture("start"))).await.unwrap();
+            state(&mut ws, "restarting").await;
+            ws.send(send(fixture("quit"))).await.unwrap();
+            ws
+        };
+        let ((), mut ws) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(session_loop(&env, job.clone(), Control { commands, events }, &mut shutdown), script) }).await.expect("End stream ended the session");
+        assert_eq!(job.stops.load(Ordering::Relaxed), 2, "End stream stopped the stream");
+        local.end().await;
+        let ended = loop {
+            let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("the socket closed before ended") };
+            let m: serde_json::Value = serde_json::from_str(&t).unwrap();
+            if m["type"] == "ended" {
+                break m;
+            }
+        };
+        assert_eq!(ended, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the page hears the App closed");
     }
 
     #[tokio::test]

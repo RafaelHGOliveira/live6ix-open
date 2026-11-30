@@ -150,7 +150,7 @@ impl HostView {
             }
             Event::Thumbnail(still) => self.still = Some(still),
             // The result reaches the Card through `Ui::warn`; this screen has no Replay (#33, parked).
-            Event::ReplayResult { .. } | Event::ClipsFolder { .. } => {}
+            Event::ReplayResult { .. } | Event::ClipsFolder { .. } | Event::HostPage { .. } => {}
         }
         None
     }
