@@ -182,7 +182,7 @@ dpkg -S libwinpthread.a | grep -q '^mingw-w64-x86-64-dev:' || { echo "FAIL: libw
   notice 'AMF headers' "$work/build/amf/LICENSE.txt"
   # nv-codec-headers has no license file: each header opens with its notice (two different holders).
   notice 'nv-codec-headers' /dev/null
-  for h in nvEncodeAPI.h dynlink_loader.h; do sed -n '1,/\*\//p' "$work/build/ffnvcodec/ffnvcodec/include/ffnvcodec/$h"; done
+  for h in nvEncodeAPI.h dynlink_loader.h; do sed -n '1,/\*\//p' "$work/build/ffnvcodec/include/ffnvcodec/$h"; done
   notice "mingw-w64 runtime and winpthreads (Debian's copyright file of mingw-w64-x86-64-dev)" \
     /usr/share/doc/mingw-w64-x86-64-dev/copyright
 } >> "$out/LICENSE.txt"
