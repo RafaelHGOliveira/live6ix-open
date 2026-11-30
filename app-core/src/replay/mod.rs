@@ -23,7 +23,7 @@ pub const DEFAULT_MINUTES: u32 = 5;
 pub const MAX_MINUTES: u32 = 10;
 /// The longest folder the app keeps, in UTF-16 units: its own guard, nothing on the wire carries it.
 pub const MAX_FOLDER: usize = 1024;
-/// The longest result line live-control relays, in UTF-16 units (`replay_result`, LIMITS.md).
+/// The longest result line the page takes, in UTF-16 units (`replay_result`, LIMITS.md).
 const MAX_RESULT: usize = 300;
 /// A chosen folder missing at save time (a drive unplugged, the folder deleted).
 const FOLDER_GONE: &str = "the Clips folder is gone";
@@ -35,7 +35,7 @@ const HOLE_MS: i64 = 1000;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClipSource {
     Monitor,
-    /// A window or game Source: the name of the app that owns it.
+    /// A window Source: the name of the app that owns it.
     App(String),
 }
 

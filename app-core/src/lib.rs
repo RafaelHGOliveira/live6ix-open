@@ -1,22 +1,23 @@
-//! The OS-free part of screen-share (spec 2026-10-10-shared-core-design.md). Each app crate
+//! The OS-free part of screen-share (spec 2026-10-10-shared-core-design.md). The App crate
 //! re-exports these modules under its own `screen_share::` names.
 pub mod protocol;
 pub mod bitrate;
 pub mod config;
-pub mod games;
 pub mod encoders;
 pub mod form;
 pub mod advice;
-pub mod announce_line;
 pub mod presence;
 pub mod chime;
 pub mod preview;
 pub mod clock;
 pub mod stats;
-pub mod tls_relay;
-pub mod session;
 pub mod control;
 pub mod headless;
+pub mod local;
+pub mod network;
+pub mod reach;
+pub mod room;
+pub mod reports;
 pub mod direct;
 pub mod update;
 pub mod app;

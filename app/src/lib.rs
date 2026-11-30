@@ -1,8 +1,7 @@
-//! screen-share app (spec 3.1). Modules are listed as tasks add them.
+//! The App (spec 3.1). Modules are listed as tasks add them.
 pub use screen_share_core::protocol;
 pub use screen_share_core::bitrate;
 pub use screen_share_core::config;
-pub use screen_share_core::tls_relay;
 pub mod encoders;
 pub mod transmitter;
 pub mod job;
@@ -12,7 +11,6 @@ pub mod gpu_use;
 pub mod audio;
 pub mod chime;
 pub mod inventory;
-pub use screen_share_core::session;
 pub use screen_share_core::direct;
 pub mod net;
 pub mod thumbnail;
@@ -21,6 +19,10 @@ pub mod restart;
 pub use screen_share_core::app;
 pub use screen_share_core::control;
 pub use screen_share_core::headless;
+pub use screen_share_core::local;
+pub use screen_share_core::network;
+pub use screen_share_core::reach;
+pub use screen_share_core::room;
 pub mod console;
 pub mod bundled;
 pub mod ui;

@@ -39,7 +39,6 @@ thread_local! {
 pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     let app = AppWindow::new().expect("window");
     app.set_window_title("Live6ix".into());
-    let (invite_tx, invite_rx) = std_mpsc::channel::<String>();
     let (update_tx, update_rx) = std_mpsc::channel::<bool>();
 
     let weak = app.as_weak();
@@ -47,7 +46,6 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         send: Box::new(move |event: Event| {
             let _ = weak.upgrade_in_event_loop(move |app| update(&app, |v| v.apply(event)));
         }),
-        invites: Mutex::new(invite_rx),
         updates: Mutex::new(update_rx),
     });
 
@@ -63,15 +61,6 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     }));
 
     let weak = app.as_weak();
-    app.on_submit_invite(move |text| {
-        let app = weak.unwrap();
-        let mut invite = None;
-        update(&app, |v| invite = v.submit_invite(&text));
-        if let Some(invite) = invite {
-            let _ = invite_tx.send(invite);
-        }
-    });
-    let weak = app.as_weak();
     app.on_answer_update(move |yes| {
         update(&weak.unwrap(), View::answer_update);
         let _ = update_tx.send(yes);
@@ -81,7 +70,12 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     app.on_copy_viewer(move || copy(weak.upgrade().and_then(|a| hwnd(&a)), &VIEW.with_borrow(|v| v.viewer.clone())));
     let weak = app.as_weak();
     app.on_copy_host(move || copy(weak.upgrade().and_then(|a| hwnd(&a)), &VIEW.with_borrow(|v| v.host.clone())));
-    app.on_open_host(|| console::open_browser(&VIEW.with_borrow(|v| v.host.clone())));
+    app.on_open_host(|| {
+        let host = VIEW.with_borrow(|v| v.host.clone());
+        if !host.is_empty() {
+            console::open_browser(&host);
+        }
+    });
     let weak = app.as_weak();
     app.on_keep_streaming(move || update(&weak.unwrap(), View::keep_streaming));
     let weak = app.as_weak();
@@ -145,7 +139,7 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut View)) {
     });
 }
 
-/// End stream: `end` to the server through the shutdown channel, as the Ctrl handler does, then
+/// End stream: the session ends through the shutdown channel, as the Ctrl handler does, then
 /// leave. `run()` usually returns first and the event loop quits on its own.
 fn end() {
     std::thread::spawn(|| {
@@ -239,6 +233,10 @@ pub fn copy_text(text: &str) -> bool {
 /// which may hold the control page's secret URL. Another app can hold the clipboard for a moment
 /// (clipboard history, password managers), so opening is retried; the window owns what it sets.
 fn copy(owner: Option<HWND>, text: &str) -> bool {
+    // No link yet: nothing to copy, and "Copied ✓" must not show.
+    if text.is_empty() {
+        return false;
+    }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if !(0..5).any(|i| {

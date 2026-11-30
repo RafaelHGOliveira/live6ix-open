@@ -1,5 +1,5 @@
 //! Swap and restart on Windows (spec 2026-10-07-auto-update-design.md, 4.4). The OS-neutral part
-//! is `update.rs`; app-macos has its own `restart.rs` with the same interface.
+//! is `update.rs`.
 use crate::update::{Failed, UPDATED_FROM, old_path};
 use std::path::{Path, PathBuf};
 use std::process::Command;

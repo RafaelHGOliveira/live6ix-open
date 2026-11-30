@@ -89,6 +89,10 @@ Ending the Live and quitting the App, so Viewers see the End screen rather than 
 Who can get to this Live from where, as the Card and the Host page say it in plain words: "Friends anywhere can watch", "Friends anywhere can try; some networks may not connect", or "Only people on this Wi-Fi can watch".
 _Avoid_: NAT type, connectivity (in the UI)
 
+**Link secret**:
+The 128-bit (130 in practice) random part of every viewer link, new for each Live. Without it the App answers nothing.
+_Avoid_: token, password
+
 **Path**:
 How a Viewer's browser reaches the App. The App tries them in this order:
 - the **Mapped** path: a port mapping on a public IPv4 through UPnP, NAT-PMP or PCP;

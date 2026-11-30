@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encoderLabel, statsLine, statsParts, serverLine, serverParts, freezeNote, upstreamLine, STATS_FRESH_MS } from '../public/stats.js';
+import { encoderLabel, statsLine, statsParts, freezeNote, upstreamLine, uploadEstimate, STATS_FRESH_MS } from '../public/stats.js';
 
 test('encoder labels come from the suffix', () => {
   assert.equal(encoderLabel('av1_nvenc'), 'NVENC');
   assert.equal(encoderLabel('h264_amf'), 'AMF');
   assert.equal(encoderLabel('hevc_qsv'), 'Quick Sync');
-  assert.equal(encoderLabel('hevc_videotoolbox'), 'VideoToolbox');
   assert.equal(encoderLabel('libx264'), 'x264 (CPU)');
   assert.equal(encoderLabel('h264_mf'), 'h264_mf', 'anything else as sent');
 });
@@ -24,8 +23,8 @@ test('the line shows fresh samples while live only', () => {
 test('the line adds the target, speed and upload when they came', () => {
   const m = { type: 'stats', encoder: 'av1_nvenc', fps: 84.24, dropped: 212, speed: 0.93, sentKbps: 12100, sendWait: 0.03 };
   assert.equal(statsLine({ message: m, at: 0 }, true, 0, 90), 'NVENC · 84.2/90 fps · 212 dropped · speed 0.93× · upload 12.1 Mbit/s, blocked 3%');
-  const direct = { ...m, sentKbps: undefined, sendWait: undefined };
-  assert.equal(statsLine({ message: direct, at: 0 }, true, 0, 90), 'NVENC · 84.2/90 fps · 212 dropped · speed 0.93×', 'Direct: no upload part');
+  const noUpload = { ...m, sentKbps: undefined, sendWait: undefined };
+  assert.equal(statsLine({ message: noUpload, at: 0 }, true, 0, 90), 'NVENC · 84.2/90 fps · 212 dropped · speed 0.93×', 'no upload part without one');
   const old = { type: 'stats', encoder: 'av1_nvenc', fps: 60, dropped: 0 };
   assert.equal(statsLine({ message: old, at: 0 }, true, 0, undefined), 'NVENC · 60.0 fps · 0 dropped', 'an app 0.4.5, target unknown');
 });
@@ -47,12 +46,19 @@ test('Auto-lower holding the bitrate down: a yellow part after the upload, nothi
   assert.ok(!statsLine({ message: m, at: 0 }, true, 0, 90, undefined).includes('bitrate'), 'no config known');
 });
 
-test('the server line and the freeze note', () => {
-  assert.equal(serverLine({ cpu: 12, discarded: 0 }, true), 'Server · 0 frames discarded', 'no CPU');
-  assert.equal(serverLine({ cpu: 12, discarded: null }, true), null, 'Direct');
-  assert.equal(serverLine({ cpu: null, discarded: null }, true), null);
-  assert.equal(serverLine(undefined, true), null, 'an older live-control');
-  assert.equal(serverLine({ cpu: 12, discarded: 0 }, false), null, 'not live');
+test('the upload in use: the bitrate on air × 1.46 × the Viewers watching (issue #29)', () => {
+  assert.equal(uploadEstimate(8000, 3), 'upload in use ~35.0 Mbit/s (3 viewers)');
+  assert.equal(uploadEstimate(6000, 1), 'upload in use ~8.8 Mbit/s (1 viewer)');
+  assert.equal(uploadEstimate(8000, 0), null, 'nobody watching');
+  assert.equal(uploadEstimate(undefined, 2), null, 'no bitrate known');
+  const m = { type: 'stats', encoder: 'av1_nvenc', fps: 90, dropped: 0, bitrateKbps: 6000 };
+  assert.equal(statsLine({ message: m, at: 0 }, true, 0, 90, 8000, 2), 'NVENC · 90.0/90 fps · 0 dropped · bitrate 6.0 of 8.0 Mbit/s (auto) · upload in use ~17.5 Mbit/s (2 viewers)', 'while lowered, from the bitrate on air');
+  assert.equal(statsLine({ message: { ...m, bitrateKbps: undefined }, at: 0 }, true, 0, 90, 8000, 2), 'NVENC · 90.0/90 fps · 0 dropped · upload in use ~23.4 Mbit/s (2 viewers)', 'an app without the field: the Ceiling');
+  assert.equal(statsParts({ message: m, at: 0 }, true, 0, 90, 8000, 2).at(-1).level, null, 'no color of its own');
+  assert.ok(!statsLine({ message: m, at: 0 }, true, 0, 90, 8000, 0).includes('upload in use'), 'nobody watching');
+});
+
+test('the freeze note', () => {
   assert.equal(freezeNote({ watching: true, freezes: 2, freezeMs: 1400 }), 'froze 2× (1.4 s) in the last minute');
   assert.equal(freezeNote({ watching: true, freezes: 0, freezeMs: 0 }), null);
   assert.equal(freezeNote({ watching: false, freezes: 2, freezeMs: 1400 }), null, 'only while watching');
@@ -83,9 +89,6 @@ test('levels: yellow and red by the spec limits, the text unchanged', () => {
   assert.equal(level(at({ encoderUse: 89.6 }), 'encoder'), 'bad', 'judged as shown: encoder 90%');
   assert.equal(level(at({ speed: 0.979 }), 'speed'), null, 'judged as shown: speed 0.98×');
   assert.equal(statsLine({ message: { type: 'stats', encoder: 'av1_nvenc', fps: 80, dropped: 0 }, at: 0 }, true, 0, 90), 'NVENC · 80.0/90 fps · 0 dropped', 'the line text is the same');
-  const server = (s) => serverParts(s, true);
-  assert.deepEqual(server({ cpu: 99, discarded: 0 }).map((p) => p.level), [null, null]);
-  assert.equal(server({ cpu: 10, discarded: 3 }).at(-1).level, 'bad');
 });
 
 test('freeze notes name the cause and what helps (freeze-causes spec 5)', () => {
@@ -100,8 +103,6 @@ test('freeze notes name the cause and what helps (freeze-causes spec 5)', () => 
 });
 
 test('the upstream line (freeze-causes spec 5)', () => {
-  assert.equal(upstreamLine({ kind: 'server', discarded: 40 }, true), 'Viewers froze: the server discarded 40 frames on the way to them.');
-  assert.equal(upstreamLine({ kind: 'server', discarded: 1 }, true), 'Viewers froze: the server discarded 1 frame on the way to them.');
   assert.equal(upstreamLine({ kind: 'upload', blocked: 30 }, true), 'Viewers froze: your upload (blocked 30%). Try a lower bitrate.');
   assert.equal(upstreamLine({ kind: 'encoder', fps: 22.8, target: 90 }, true), 'Viewers froze: your PC sent 22.8/90 fps. Try a lower fps or resolution.');
   assert.equal(upstreamLine(null, true), null);

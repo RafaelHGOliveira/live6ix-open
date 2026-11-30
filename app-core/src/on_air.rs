@@ -1,7 +1,7 @@
 //! What goes on air (GLOSSARY "On air"): the config, the Audience, the codec the running
 //! transmitter was started with and Auto's wait to switch up. Each event returns the one `Action`
-//! it takes; the session loop (`app.rs`) carries it out with the transmitter, Direct mode and the
-//! sockets, so nothing here waits, saves or sends.
+//! it takes; the session loop (`app.rs`) carries it out with the transmitter and the local
+//! MediaMTX, so nothing here waits, saves or sends.
 //!
 //! ADR 0001: Auto picks the codec from the Audience, down at once and up only after
 //! `UPGRADE_WAIT`. ADR 0013: a bitrate change becomes a Reconfigure inside the running FFmpeg on an
@@ -11,7 +11,6 @@
 use crate::bitrate;
 use crate::config;
 use crate::encoders;
-use crate::games;
 use crate::protocol::{Codec, CodecChoice, Encoder, Inventory, Source, StreamConfig};
 use crate::transmitter::policy::AutoLower;
 use std::collections::HashSet;
@@ -28,7 +27,7 @@ pub enum Action {
     /// Nothing on the air: at most the config in memory, which the next state shows.
     Keep,
     /// Only the sound (`OnAir::sound`) changed: the running transmitter takes it on the air, and
-    /// one that can't (the Mac's microphone) Restarts instead.
+    /// one that can't Restarts instead.
     SetAudio,
     /// A Restart for a change that needs a new FFmpeg; every Viewer reconnects.
     Restart,
@@ -57,16 +56,14 @@ pub struct Sound {
 pub enum Heard {
     /// The whole PC's sound minus the Exclusions: a monitor Source.
     Pc,
-    /// App sound: every process of these executables, followed by name (a window Source: its
-    /// executable; a game Source: the game's, `games::exes`). The Exclusions don't apply to it.
+    /// App sound: every process of these executables, followed by name (a window Source's
+    /// executable). The Exclusions don't apply to it.
     App { exes: Vec<String> },
 }
 
-/// The warning when App sound can't be isolated and today's sound goes on air instead (spec #38):
-/// `machine` is what airs whole, "PC" on Windows, "Mac" on the Mac.
-pub fn cant_isolate(exes: &[String], machine: &str) -> String {
-    let app = games::name_of(exes).map_or_else(|| exes.join(", "), str::to_string);
-    format!("Couldn't isolate {app}'s sound; the whole {machine}'s sound goes on air")
+/// The warning when App sound can't be isolated and the PC's sound goes on air instead (spec #38).
+pub fn cant_isolate(exes: &[String]) -> String {
+    format!("Couldn't isolate {}'s sound; the whole PC's sound goes on air", exes.join(", "))
 }
 
 impl Sound {
@@ -85,7 +82,7 @@ impl Sound {
 /// stopped nor errored (only the session loop knows).
 pub struct OnAir {
     config: StreamConfig,
-    /// What every viewer declares, from the server's `audience`; `None` with no viewer known.
+    /// What every viewer declares (`audience`); `None` with no viewer known.
     audience: Option<Vec<Codec>>,
     /// The executable resolved for the window Source (its id, its exe), kept while that window is
     /// the Source so that no inventory refresh (the window dropped, or listed under another
@@ -122,9 +119,8 @@ impl OnAir {
     }
 
     /// What the Stream hears with this config: a window Source its app's (the executable first
-    /// resolved for that window from `inventory`, kept while it is the Source), a game Source all of
-    /// the game's executables whichever window is captured, anything else the PC's minus the
-    /// Exclusions.
+    /// resolved for that window from `inventory`, kept while it is the Source), a monitor the PC's
+    /// minus the Exclusions.
     pub fn sound(&mut self, inventory: &Inventory) -> Sound {
         let id = match &self.config.source {
             Source::Window { id } => Some(id),
@@ -133,11 +129,7 @@ impl OnAir {
         if self.window_exe.as_ref().map(|(i, _)| i) != id {
             self.window_exe = id.and_then(|id| inventory.windows.iter().find(|w| w.id == *id)).map(|w| (w.id.clone(), w.exe.clone()));
         }
-        let exes = match &self.config.source {
-            Source::Game { id } => games::exes(id, inventory),
-            _ => self.window_exe.as_ref().map(|(_, exe)| vec![exe.clone()]),
-        };
-        let heard = exes.map_or(Heard::Pc, |exes| Heard::App { exes });
+        let heard = self.window_exe.as_ref().map_or(Heard::Pc, |(_, exe)| Heard::App { exes: vec![exe.clone()] });
         Sound { heard, exclusions: self.config.exclusions.clone(), microphone: self.config.microphone, microphone_device: self.config.microphone_device.clone() }
     }
 
@@ -195,11 +187,12 @@ impl OnAir {
         Action::Reconfigure { kbps, audio }
     }
 
-    /// A transmitter's stats step: Auto-lower's next bitrate, as a Reconfigure. Nothing while the
-    /// stream isn't streaming. A Restart starts over at the Ceiling (`start`); the transmitter's own
-    /// retry keeps the bitrate last set, and so does the controller.
-    pub fn stats(&mut self, send_wait: Option<f64>, streaming: bool, now: Instant) -> Action {
-        match self.auto_lower.as_mut().filter(|_| streaming).and_then(|a| a.update(now.into_std(), send_wait)) {
+    /// A transmitter's stats step: Auto-lower's next bitrate from the Viewers' reports
+    /// (`reports::Reports::saturated`), as a Reconfigure. Nothing while the stream isn't streaming.
+    /// A Restart starts over at the Ceiling (`start`); the transmitter's own retry keeps the
+    /// bitrate last set, and so does the controller.
+    pub fn stats(&mut self, saturated: Option<bool>, streaming: bool, now: Instant) -> Action {
+        match self.auto_lower.as_mut().filter(|_| streaming).and_then(|a| a.update(now.into_std(), saturated)) {
             Some(kbps) => Action::Reconfigure { kbps, audio: false },
             None => Action::Keep,
         }
@@ -293,14 +286,6 @@ impl OnAir {
         self.auto_lower = None;
     }
 
-    /// The control socket connected again: a pending switch up is dropped. Its timer wasn't watched
-    /// during the outage, and on return an expired one would race the `audience` the server resends
-    /// after `hello_ok` (`select!` has no order); that `audience` arms a fresh wait (spec
-    /// 2026-10-08-auto-codec-by-audience 4).
-    pub fn reconnected(&mut self) {
-        self.upgrade_at = None;
-    }
-
     /// The codec a start uses: auto skips what some viewer can't decode (spec
     /// 2026-10-08-auto-codec-by-audience 4).
     fn target(&self, inventory: &Inventory) -> Codec {
@@ -340,6 +325,8 @@ mod tests {
 
     /// The fixture's inventory (AV1, H.265 and H.264 approved) and its default config: Auto, 1080p60,
     /// AV1's 7000 from the table.
+    use crate::reports::Reports;
+
     fn on_air() -> (OnAir, Inventory) {
         let inventory = inventory();
         (OnAir::new(config::default_config(&config::approved(&inventory), &[])), inventory)
@@ -447,26 +434,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnection_drops_the_pending_switch_up() {
-        let (mut p, inv) = on_air();
-        let now = Instant::now();
-        p.audience(h264(), &inv, STOPPED, now);
-        assert_eq!(p.start(&inv).codec, Codec::H264);
-        p.audience(None, &inv, RUNNING, now);
-        assert!(p.upgrade_at().is_some(), "armed before the outage");
-
-        p.reconnected();
-        assert_eq!(p.upgrade_at(), None, "an expired timer can't fire before the resent audience");
-        assert_eq!(p.audience(h264(), &inv, RUNNING, now), Action::Keep, "an H.264 viewer joined meanwhile: no restart");
-        assert_eq!(p.upgrade_at(), None);
-
-        p.reconnected();
-        let later = now + Duration::from_secs(30);
-        assert_eq!(p.audience(av1_and_h264(), &inv, RUNNING, later), Action::Keep);
-        assert_eq!(p.upgrade_at(), Some(later + UPGRADE_WAIT), "a fresh wait, from zero");
-    }
-
-    #[test]
     fn stopped_or_errored_an_audience_only_moves_a_table_bitrate() {
         let (mut p, inv) = on_air();
         let now = Instant::now();
@@ -525,8 +492,6 @@ mod tests {
             for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
                 p.config.source = serde_json::from_value(step["source"].clone()).unwrap();
                 inv.windows = step["windows"].as_array().unwrap().iter().map(|w| Window { id: w["id"].as_str().unwrap().into(), title: String::new(), exe: w["exe"].as_str().unwrap().into() }).collect();
-                let listed: Vec<crate::protocol::Game> = step.get("games").map_or(Vec::new(), |g| serde_json::from_value(g.clone()).unwrap());
-                assert_eq!(games::available(&inv.windows, &[], &[]).iter().map(|g| (&g.id, &g.name)).collect::<Vec<_>>(), listed.iter().map(|g| (&g.id, &g.name)).collect::<Vec<_>>(), "{name}, step {}: the games the page reads", i + 1);
                 let heard = match &step["heard"] {
                     serde_json::Value::String(pc) if pc == "pc" => Heard::Pc,
                     app => Heard::App { exes: serde_json::from_value(app["app"].clone()).unwrap() },
@@ -562,29 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn a_game_this_app_doesn_t_know_hears_the_pc() {
-        let (mut p, inv) = on_air();
-        p.config.source = Source::Game { id: "other".into() };
-        assert_eq!(p.sound(&inv).heard, Heard::Pc);
-    }
-
-    #[test]
-    fn the_warning_names_a_game_by_its_name_and_a_window_by_its_executable() {
-        let (_, inv) = on_air();
-        let lol = games::exes("lol", &inv).unwrap();
-        assert_eq!(cant_isolate(&lol, "PC"), "Couldn't isolate League of Legends's sound; the whole PC's sound goes on air");
-        assert_eq!(cant_isolate(&["notepad.exe".to_string()], "PC"), "Couldn't isolate notepad.exe's sound; the whole PC's sound goes on air");
-    }
-
-    #[test]
-    fn under_a_game_source_the_exclusions_change_nothing_on_air_and_the_microphone_does() {
-        let (mut p, inv) = on_air();
-        p.config.source = Source::Game { id: "lol".into() };
-        p.start(&inv);
-        let excluded = StreamConfig { exclusions: vec!["Discord.exe".into()], ..p.config().clone() };
-        assert_eq!(p.configure(excluded, &inv, RUNNING), Action::Keep, "the list doesn't apply to App sound");
-        let microphone = StreamConfig { microphone: !p.config().microphone, ..p.config().clone() };
-        assert_eq!(p.configure(microphone, &inv, RUNNING), Action::SetAudio);
+    fn the_warning_names_the_window_s_executable() {
+        assert_eq!(cant_isolate(&["notepad.exe".to_string()]), "Couldn't isolate notepad.exe's sound; the whole PC's sound goes on air");
     }
 
     #[test]
@@ -658,7 +602,7 @@ mod tests {
         assert_eq!(p.configure(StreamConfig { bitrate_kbps: 8000, ..p.config().clone() }, &inv, RUNNING), Action::Restart, "a Stop doesn't put it back");
 
         let (mut p, _) = on_air();
-        inv.encoders.iter_mut().for_each(|e| e.reconfigures = false); // an older app, the Mac
+        inv.encoders.iter_mut().for_each(|e| e.reconfigures = false); // an older app
         assert_eq!(p.start(&inv), Encoder { reconfigures: false, ..encoder });
         let typed = StreamConfig { bitrate_kbps: 9000, bitrate_from_table: false, ..p.config().clone() };
         assert_eq!(p.configure(typed, &inv, RUNNING), Action::Restart);
@@ -670,23 +614,23 @@ mod tests {
         let now = Instant::now();
         let at = |s| now + Duration::from_secs(s);
         p.start(&inv); // av1_nvenc at 7000, the box on by default
-        assert_eq!(p.stats(Some(0.9), STOPPED, now), Action::Keep, "not while restarting");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now), Action::Reconfigure { kbps: 5300, audio: false });
-        assert_eq!(p.stats(None, RUNNING, at(10)), Action::Keep, "Direct");
+        assert_eq!(p.stats(Some(true), STOPPED, now), Action::Keep, "not while restarting");
+        assert_eq!(p.stats(Some(true), RUNNING, now), Action::Reconfigure { kbps: 5300, audio: false });
+        assert_eq!(p.stats(None, RUNNING, at(10)), Action::Keep, "nobody reports");
 
         let off = StreamConfig { lower_bitrate: false, ..p.config().clone() };
         assert_eq!(p.configure(off.clone(), &inv, RUNNING), Action::Reconfigure { kbps: 7000, audio: false }, "off puts the Ceiling back at once");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(20)), Action::Keep, "and never steps");
+        assert_eq!(p.stats(Some(true), RUNNING, at(20)), Action::Keep, "and never steps");
         assert_eq!(p.configure(StreamConfig { lower_bitrate: true, ..off }, &inv, RUNNING), Action::Keep, "on again, from the Ceiling");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(30)), Action::Reconfigure { kbps: 5300, audio: false });
+        assert_eq!(p.stats(Some(true), RUNNING, at(30)), Action::Reconfigure { kbps: 5300, audio: false });
 
         let typed = StreamConfig { bitrate_kbps: 8000, bitrate_from_table: false, ..p.config().clone() };
         assert_eq!(p.configure(typed, &inv, RUNNING), Action::Reconfigure { kbps: 8000, audio: false }, "a manual bitrate goes on air at once");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(31)), Action::Reconfigure { kbps: 6000, audio: false }, "from the new Ceiling, without the 4 s wait");
+        assert_eq!(p.stats(Some(true), RUNNING, at(31)), Action::Reconfigure { kbps: 6000, audio: false }, "from the new Ceiling, without the 4 s wait");
 
         p.reconfigure_failed();
         p.start(&inv);
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(60)), Action::Keep, "an encoder off the set never steps");
+        assert_eq!(p.stats(Some(true), RUNNING, at(60)), Action::Keep, "an encoder off the set never steps");
     }
 
     #[test]
@@ -747,6 +691,66 @@ mod tests {
         assert_eq!(p.configure(both, &inv, RUNNING), Action::Restart);
     }
 
+    /// Viewer report sequences (issue #29): every 2 s from `t0`, each step one report per Viewer
+    /// (true: degraded, none: silent), then the transmitter's stats step. What each step put on air.
+    fn fed(p: &mut OnAir, reports: &mut Reports, t0: Instant, from: u64, steps: &[impl AsRef<[Option<bool>]>]) -> Vec<Option<u32>> {
+        use crate::reports::tests::{clean, lossy};
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, viewers)| {
+                let now = t0 + Duration::from_secs(from + 2 * i as u64);
+                for (socket, degraded) in viewers.as_ref().iter().enumerate() {
+                    if let Some(d) = degraded {
+                        reports.take(socket as u64, &if *d { lossy() } else { clean() }, now);
+                    }
+                }
+                match p.stats(reports.saturated(now), RUNNING, now) {
+                    Action::Reconfigure { kbps, audio: false } => Some(kbps),
+                    Action::Keep => None,
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    const D: Option<bool> = Some(true);
+    const C: Option<bool> = Some(false);
+
+    #[test]
+    fn viewer_reports_lower_when_most_degrade_hold_for_one_and_raise_when_clean_up_to_the_ceiling() {
+        let (mut p, inv) = on_air();
+        p.start(&inv); // av1_nvenc at 7000, the Ceiling
+        let t0 = Instant::now();
+        let mut r = Reports::default();
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D, C, C], &[D, C, C], &[D, C, C], &[C, D, C]]), [None; 4], "one of three degrades: hold");
+        assert_eq!(fed(&mut p, &mut r, t0, 8, &[&[D, D, C], &[D, D, C], &[D, D, D]]), [Some(5300), None, Some(4000)], "two of three, then all: down every 4 s");
+        assert_eq!(fed(&mut p, &mut r, t0, 14, &[&[D, D, D]; 3]), [None, Some(3500), None], "down to half the Ceiling, the floor");
+        let clean: Vec<Vec<Option<bool>>> = (0..31).map(|i| vec![C, C, if i % 2 == 0 { D } else { C }]).collect();
+        let raised = fed(&mut p, &mut r, t0, 20, &clean);
+        assert_eq!(raised.iter().flatten().copied().collect::<Vec<_>>(), [4200, 4900], "one lossy Viewer doesn't hold the raise back: +10 % every 30 s");
+        let up = fed(&mut p, &mut r, t0, 82, &[[C, C, C]; 60]);
+        assert_eq!(up.iter().flatten().copied().collect::<Vec<_>>(), [5600, 6300, 7000], "back to the Ceiling and never above it");
+        assert_eq!(p.bitrate_on_air(), Some(7000), "the stats steps don't apply the bitrate: the transmitter's answer does");
+    }
+
+    #[test]
+    fn viewer_reports_move_nothing_with_auto_lower_off_and_a_silent_room_moves_nothing() {
+        let (mut p, inv) = on_air();
+        p.start(&inv);
+        let t0 = Instant::now();
+        let mut r = Reports::default();
+        let off = StreamConfig { lower_bitrate: false, ..p.config().clone() };
+        assert_eq!(p.configure(off, &inv, RUNNING), Action::Keep);
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D, D]; 10]), [None; 10], "the checkbox off");
+
+        let (mut p, _) = on_air();
+        p.start(&inv);
+        let mut r = Reports::default();
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D]]), [Some(5300)], "a single Viewer is its own majority");
+        assert_eq!(fed(&mut p, &mut r, t0, 6, &[&[None]; 40]), [None; 40], "it stops reporting: no signal, the bitrate stays");
+    }
+
     #[test]
     fn replay_only_never_auto_lowers_and_stays_at_the_ceiling() {
         let (mut p, inv) = on_air();
@@ -754,17 +758,17 @@ mod tests {
         p.configure(only, &inv, STOPPED);
         assert!(p.start(&inv).reconfigures, "an encoder that could");
         let now = Instant::now();
-        assert_eq!(p.stats(Some(0.9), RUNNING, now), Action::Keep, "no upload to hold it back");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(30)), Action::Keep);
+        assert_eq!(p.stats(Some(true), RUNNING, now), Action::Keep, "no upload to hold it back");
+        assert_eq!(p.stats(Some(true), RUNNING, now + Duration::from_secs(30)), Action::Keep);
         assert_eq!(p.bitrate_on_air(), Some(7000));
         let typed = StreamConfig { bitrate_kbps: 9000, bitrate_from_table: false, ..p.config().clone() };
         assert_eq!(p.configure(typed, &inv, RUNNING), Action::Reconfigure { kbps: 9000, audio: false }, "a new Ceiling still lands");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(60)), Action::Keep);
+        assert_eq!(p.stats(Some(true), RUNNING, now + Duration::from_secs(60)), Action::Keep);
 
         let back = StreamConfig { transmit: true, ..p.config().clone() };
         assert_eq!(p.configure(back, &inv, RUNNING), Action::Restart);
         p.start(&inv);
-        assert!(matches!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(90)), Action::Reconfigure { .. }), "on air, Auto-lower is back");
+        assert!(matches!(p.stats(Some(true), RUNNING, now + Duration::from_secs(90)), Action::Reconfigure { .. }), "on air, Auto-lower is back");
     }
 
     #[test]

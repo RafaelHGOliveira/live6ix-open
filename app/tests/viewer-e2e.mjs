@@ -1,0 +1,152 @@
+// The Windows e2e of issue #27: the real App, headless, and headless Chromium Viewers on its network
+// listener. Windows only (real capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
+//
+//   npm install --no-save playwright && npx playwright install chromium
+//   node app/tests/viewer-e2e.mjs [path\to\Live6ix.exe]
+//
+// Needs Node 22 or later, a built App (`cargo build` in app/; default
+// app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
+// - the App prints the viewer link, on this PC's LAN address, and nothing answers without the
+//   Link secret or with a wrong one;
+// - a Viewer watches with under a second of delay in its jitter buffer, a proxy for sub-second
+//   latency on a LAN (no clock is shared with the capture);
+// - a Viewer that can't play sound without a gesture plays muted, and a tap on "Turn on sound"
+//   turns it on;
+// - the Host page's count says 2 watching;
+// - a Restart (720p) reconnects the player by itself;
+// - End stream shows the End screen.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.exe', import.meta.url));
+const ON_AIR_MS = 30000;
+const STEP_MS = 10000;
+
+const app = spawn(exe, [], {
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1' },
+  stdio: ['pipe', 'pipe', 'inherit'],
+});
+const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));
+const printed = {};
+const lines = new Map();
+const line = (type) => new Promise((resolve) => (printed[type] ? resolve(printed[type]) : lines.set(type, resolve)));
+createInterface({ input: app.stdout }).on('line', (text) => {
+  if (!text.startsWith('event ')) return;
+  const event = JSON.parse(text.slice('event '.length));
+  if (printed[event.type]) return;
+  printed[event.type] = event.url ?? event;
+  lines.get(event.type)?.(printed[event.type]);
+});
+
+const within = (ms, promise, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`no ${what} in ${ms} ms`)), ms))]);
+
+// The Host page's control socket, as host-page-e2e.mjs drives it.
+async function hostSocket(url) {
+  const ws = new WebSocket(`ws://${url.host}/api/ws/${url.pathname.slice(1)}`);
+  const waiting = [];
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
+  });
+  await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
+  const next = (test, ms, what) => within(ms, new Promise((resolve) => waiting.push({ test, resolve })), what);
+  return { next, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
+}
+
+// Plays: frames decoded and time moving.
+const playing = (page) => page.waitForFunction(() => {
+  const v = document.querySelector('#stage video');
+  return v && v.readyState >= 2 && v.currentTime > 0 && !v.paused;
+}, null, { timeout: ON_AIR_MS });
+
+const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
+try {
+  const host = new URL(await within(STEP_MS * 6, line('host_page'), 'host_page line'));
+  const link = new URL(await within(STEP_MS * 6, line('link'), 'link line'));
+  assert.notEqual(link.hostname, '127.0.0.1', 'the LAN link names this PC on the network');
+  const secret = link.pathname.slice(1);
+  assert.match(secret, /^[a-z2-7]{26}$/, 'a 130-bit Link secret');
+  const wrong = [...secret].reverse().join('');
+  for (const path of ['/', `/${wrong}`, '/static/page.js', `/${wrong}/static/page.js`, `/api/ws/${wrong}`]) {
+    const r = await fetch(new URL(path, link));
+    assert.equal(r.status, 404, path);
+    assert.equal((await r.text()).length, 0, `${path}: nothing in the body`);
+  }
+  const offer = await fetch(new URL(`/${wrong}/direct`, link), { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: 'v=0' });
+  assert.equal(offer.status, 404, 'WHEP without the secret');
+
+  const control = await hostSocket(host);
+  const stopped = control.state('stopped', STEP_MS * 6);
+  const ok = control.next((m) => m.type === 'hello_ok', STEP_MS, 'hello_ok');
+  control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
+  await ok;
+  const first = await stopped;
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, transmit: true };
+  control.send({ type: 'configure', config });
+  control.send({ type: 'start' });
+  await control.state('streaming', ON_AIR_MS);
+  console.log('on air');
+
+  // A Viewer through the gate with a real key press: the gesture lets it play with sound.
+  const viewer = await browser.newPage();
+  // The page's peer connections, for their stats.
+  await viewer.addInitScript(() => {
+    const Native = window.RTCPeerConnection;
+    window.__pcs = [];
+    window.RTCPeerConnection = function (...args) { const pc = new Native(...args); window.__pcs.push(pc); return pc; };
+    window.RTCPeerConnection.prototype = Native.prototype;
+  });
+  await viewer.goto(link.href);
+  await viewer.fill('#gate-name', 'Ana');
+  await viewer.press('#gate-name', 'Enter');
+  await playing(viewer);
+  const delay = await viewer.evaluate(async () => {
+    await new Promise((r) => setTimeout(r, 3000));
+    for (const s of (await window.__pcs.at(-1).getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') return s.jitterBufferDelay / s.jitterBufferEmittedCount;
+    return null;
+  });
+  assert.ok(delay != null && delay < 1, `jitter buffer ${delay} s`);
+  console.log(`Viewer 1 watches, jitter buffer ${(delay * 1000).toFixed(0)} ms`);
+
+  // A second Viewer passes the gate without a gesture: muted autoplay, then a tap for sound.
+  const muted = await browser.newPage();
+  await muted.goto(link.href);
+  // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
+  await muted.evaluate(() => {
+    document.getElementById('gate-name').value = 'Bia';
+    document.getElementById('gate-form').requestSubmit();
+  });
+  await playing(muted);
+  assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), true, 'plays muted');
+  await muted.click('#unmute');
+  assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), false, 'the tap turned the sound on');
+  console.log('Viewer 2: muted autoplay, tap for sound');
+
+  await control.next((m) => m.type === 'count' && m.watching === 2, STEP_MS, 'count 2');
+  await viewer.waitForFunction(() => document.getElementById('count').textContent === '2', null, { timeout: STEP_MS });
+  console.log('2 watching');
+
+  // A Restart: the player reconnects by itself.
+  control.send({ type: 'configure', config: { ...config, resolution: 720 } });
+  await control.state('restarting', STEP_MS);
+  await control.state('streaming', ON_AIR_MS);
+  await viewer.waitForFunction(() => document.querySelector('#stage video').videoHeight === 720, null, { timeout: ON_AIR_MS });
+  await playing(viewer);
+  console.log('Restart: Viewer 1 reconnected on its own');
+
+  control.send({ type: 'quit' });
+  await viewer.waitForSelector('#end-screen:not([hidden])', { timeout: STEP_MS });
+  assert.equal(await within(STEP_MS, exited, 'exit'), 0, 'End stream quits the App');
+  console.log('End stream: the End screen');
+  console.log('ok');
+} catch (e) {
+  app.kill();
+  console.error(e);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}

@@ -1,5 +1,4 @@
-//! Where the app keeps its files on Windows (spec 3.1): %APPDATA%\screen-share. app-macos's
-//! `paths.rs` has the same `config_path`.
+//! Where the app keeps its files on Windows (spec 3.1): %APPDATA%\screen-share.
 use std::path::PathBuf;
 
 /// %APPDATA%\screen-share\config.json; `SCREEN_SHARE_CONFIG` overrides it (development and tests).

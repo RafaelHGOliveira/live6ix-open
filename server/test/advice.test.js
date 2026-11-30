@@ -87,11 +87,10 @@ test('held back never lists a codec worse than the current one', () => {
   assert.deepEqual(texts(none, 'av1', true), [], 'no common codec, on AV1: H.265 and H.264 are not held back');
 });
 
-test('Direct: unreachable viewers are told to switch to Server; Server mode keeps one sentence for both', () => {
+test('failed and unreachable viewers share one sentence, only while streaming', () => {
   const a = advice({ failed: ['Bia'], unreachable: ['Ana'], bestCommon: 'h264' });
-  assert.deepEqual(texts(a, 'h264', true, null, 'direct'), ['Bia couldn\'t connect.', 'Ana couldn\'t connect directly. Switch to Server so they can watch.']);
   assert.deepEqual(texts(a, 'h264', true), ['Bia, Ana couldn\'t connect.']);
-  assert.deepEqual(texts(a, 'h264', false, null, 'direct'), [], 'only while streaming');
+  assert.deepEqual(texts(a, 'h264', false), [], 'only while streaming');
 });
 
 test('auto: what it picks from leaves out what some viewer lacks', () => {

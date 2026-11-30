@@ -1,0 +1,15 @@
+{
+  "type": "reach",
+  "reach": "lan",
+  "text": "Only people on this Wi-Fi can watch",
+  "tried": [],
+  "links": [{ "path": "lan", "url": "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz" }],
+  "checks": {
+    "stun": "203.0.113.7",
+    "mapping": "endpoint_independent",
+    "router": "upnp",
+    "wan": "100.72.1.9",
+    "verdict": "cgnat",
+    "ipv6": "2804:14c:5b80::1a2b"
+  }
+}

@@ -1,7 +1,0 @@
-{
-  "sessions": { "abcdefghij": "live", "klmnopqrst": "paused" },
-  "info": {
-    "abcdefghij": { "since": 1760000000000, "viewers": 3 },
-    "klmnopqrst": { "since": 1760000300000, "viewers": 0 }
-  }
-}

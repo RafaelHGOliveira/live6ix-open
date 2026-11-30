@@ -1,66 +1,40 @@
 // The host page's model (no DOM, for test/host-model.test.js): the app's state and lists, the form's
-// config with Bitrate from table, the Effective codec, the Discord link, the Party and
-// the room: what each message changes, what rings the Chime, which line is news and which cards to
-// draw again. page.js keeps the DOM, the sockets and the timers, and draws from the state read here.
+// config with Bitrate from table, the Effective codec and the room: what each message changes, what
+// rings the Chime, which line is news and which cards to draw again. page.js keeps the DOM, the sockets and the timers, and draws from the state read here.
 import { effectiveCodec, autoBitrate, nextBitrate, nextFromTable, validateBitrate } from './bitrate.js';
 import { sameConfig, advancedProblem, hotkeyLabel, startBlocker, canSaveReplay, lockedBox, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES } from './form.js';
 import { adviceLines, allowedCodecs } from './advice.js';
 import { inventoryCodecs, CODEC_NAMES } from './codecs.js';
 import { initialPresence, settle, offAir, appendLog, removed, MAX_LOG } from './presence.js';
-import { newRequests } from './party.js';
 import { REASONS } from './ended.js';
 
 const NOTHING = { chime: null, news: null, draw: [] };
 // Every card a `draw` list may name: page.js's `apply` has a drawer for each (test/host-page.test.js).
-export const DRAWS = ['announce', 'party', 'room', 'bans', 'form', 'formAgain', 'start', 'encoder', 'status', 'replay', 'replayResult', 'previewToggle', 'groups', 'ended', 'preview', 'stats', 'thumb', 'warnings', 'count', 'codecs'];
-// What the page's end draws: the line and badge, the stats and preview gone, Discord's buttons off.
-const ENDED = ['ended', 'stats', 'preview', 'announce'];
+export const DRAWS = ['room', 'bans', 'form', 'formAgain', 'start', 'encoder', 'status', 'replay', 'replayResult', 'previewToggle', 'groups', 'ended', 'preview', 'stats', 'thumb', 'warnings', 'count', 'codecs'];
+// What the page's end draws: the line and badge, the stats and preview gone.
+const ENDED = ['ended', 'stats', 'preview'];
 const RECONNECTING = { badge: 'reconnecting', label: 'Reconnecting', log: null };
 
-// The folded Discord card's heading (issue #88), as parts: text, or { name, kind } for the call's
-// channel and server in their Discord look (as callLine). Nothing while the card is hidden.
-export function discordStatus(announce, call) {
-  if (!announce?.configured) return [];
-  if (!announce.available) return [announce.login ? 'Not linked' : 'Login isn\'t set up'];
-  const parts = ['Linked'];
-  if (call?.status === 'in') parts.push(' · in ', { name: `#${call.channel}`, kind: 'channel' }, ' on ', { name: call.guild, kind: 'guild' });
-  if (announce.mode === 'chat') {
-    const chosen = call?.status === 'in' && call.chosen ? call.channels?.find((c) => c.id === call.chosen) : null;
-    parts.push(` · announcing in ${chosen ? `#${chosen.name}` : 'Call chat'}`);
-  }
-  return parts;
+// The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31): who can watch,
+// and the LAN link under the link field once the field holds an internet one (the first link is
+// the one to send), so people in the house keep theirs.
+export function reachLines(reach) {
+  const lan = reach.links?.find((l) => l.path === 'lan')?.url ?? '';
+  return { text: reach.text, lan: reach.links?.[0]?.path === 'lan' ? '' : lan };
 }
-
-// "Add the bot to a server" (the button beside Unlink, the line under the card): it needs the client
-// ID, and once the bot sees the broadcaster in a call it is already in that server, so it is offered
-// only while it sees them in none (not linked, no call, the bot unreachable), or while "Change" shows
-// the login (the call is the old account's).
-export const botInviteShown = (announce, changing = false) => !!announce?.login && (changing || announce.call?.status !== 'in');
-
-// What the Discord card's fold does on a drawing (issue #88): `before` and `now` are { linked, failed }
-// as drawn (before: null on the first), `chosen` whether the host ever clicked its heading. A failure
-// (the bot couldn't announce, or Discord refused it) opens it once; until the host chooses, it is open
-// while not linked and folds once linked, only when that changes. 'open', 'fold' or null.
-export function discordFoldMove(before, now, chosen) {
-  if (now.failed && !before?.failed) return 'open';
-  if (chosen || before?.linked === now.linked) return null;
-  return now.linked ? 'fold' : 'open';
-}
-export const announceFailed = (announce) => announce?.status === 'failed' || (announce?.status === 'sent' && !!announce.chat?.error);
 
 // The folded Replay settings' heading (issue #87): "Off", or the minutes kept and the Save hotkey.
-export function replayStatus(config, mac) {
+export function replayStatus(config) {
   if (config?.replay !== true) return 'Off';
-  return `${config.replayMinutes ?? DEFAULT_REPLAY_MINUTES} min · ${hotkeyLabel(config.replayHotkey ?? DEFAULT_HOTKEY, mac)}`;
+  return `${config.replayMinutes ?? DEFAULT_REPLAY_MINUTES} min · ${hotkeyLabel(config.replayHotkey ?? DEFAULT_HOTKEY)}`;
 }
 
-// The folded Video and Audio groups' headings before Start (issue #91): "1440p60 AV1 · 8 Mbit/s · Server",
+// The folded Video and Audio groups' headings before Start (issue #91): "1440p60 AV1 · 8 Mbit/s",
 // "Mic off · 2 apps left out".
 export function videoStatus(config) {
   if (!config) return '';
   const codec = config.codec === 'auto' ? '' : ` ${CODEC_NAMES[config.codec] ?? ''}`;
-  return [`${config.resolution}p${config.fps}${codec}`.trimEnd(), `${Number((config.bitrateKbps / 1000).toFixed(1))} Mbit/s`,
-    config.transport === 'direct' ? 'P2P' : 'Server'].join(' · ');
+  return [`${config.resolution}p${config.fps}${codec}`.trimEnd(), `${Number((config.bitrateKbps / 1000).toFixed(1))} Mbit/s`].join(' · ');
 }
 
 export function audioStatus(config) {
@@ -85,32 +59,7 @@ export function errorView(message) {
   return { text: 'FFmpeg stopped with an error. See the FFmpeg log below.', log };
 }
 
-// The chip next to Source (issue #94): the Game the app lists first (`games[0]`, the one started
-// last), as { id, name, text }; null when there is none, anything is on air or restarting, or the
-// Source already is that game or one of its windows. It only offers: the click is the host's.
-const CHIP_CHARS = 24;
-export function gameSuggestion(inventory, config, state) {
-  const game = inventory?.games?.[0];
-  if (!game || !config || !['stopped', 'error'].includes(state?.state)) return null;
-  const source = config.source;
-  if (source?.type === 'game' && source.id === game.id) return null;
-  if (source?.type === 'window') {
-    const exe = inventory.windows?.find((w) => w.id === source.id)?.exe?.toLowerCase();
-    if (exe && (game.exes ?? []).some((x) => x.toLowerCase() === exe)) return null;
-  }
-  const name = [...game.name];
-  const shown = name.length > CHIP_CHARS ? `${name.slice(0, CHIP_CHARS - 1).join('')}…` : game.name;
-  return { id: game.id, name: game.name, text: `Stream ${shown}?` };
-}
-
 export function createHostModel() {
-  let announce = null; // the last announce_state (discord-announce spec 3.4)
-  const link = {
-    changing: false, // "Change" pressed: the link form shows although an ID is linked
-    loggingIn: false, // a Discord login tab was sent to Discord and hasn't answered yet
-    note: null, // a local problem with the link form, shown instead of the server's line
-  };
-  let party = null; // the last `party` (Party spec #12, 4); kept across reconnections, so a resent one rings nothing
   let room = null; // the last viewers list, drawn as it is; kept across reconnections
   let bans = []; // this live's bans (kick-ban spec 3), as the server sends them
   let presence = initialPresence(); // what the log believes; changes become lines once they last
@@ -125,7 +74,6 @@ export function createHostModel() {
   let rejected = null;
   let advice = null; // the last host count
   let ingest = null; // the host count's ingest as its line
-  let serverInfo = null; // the host count's server part (live-diagnostics spec 5.3)
   let upstream = null; // the host count's upstream (freeze-causes spec 5); the room's notes defer to it
   let replay = null; // the last replay_result, { message, ok }
   const replayLine = (r) => ({ message: r.message, ok: r.ok === true });
@@ -133,8 +81,8 @@ export function createHostModel() {
   let stats = null; // the last stats message with its arrival time; forgotten off air and with the socket
   let thumb = null; // the last thumbnail with its arrival time (spec 2026-10-09-host-thumbnail 6); forgotten with the socket
 
-  // The cards whose buttons send (Kick, Ban, Unban; Accept, Decline once a party arrived), drawn again when the socket opens or closes.
-  const rows = () => ['room', 'bans', ...(party ? ['party'] : [])];
+  // The cards whose buttons send (Kick, Ban, Unban), drawn again when the socket opens or closes.
+  const rows = () => ['room', 'bans'];
   // The page is over: never live again, whatever arrives.
   function finish(label, text, closeTab = false) {
     ended = true;
@@ -160,7 +108,7 @@ export function createHostModel() {
     if (!config) {
       config = {
         source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, fps: 60,
-        bitrateKbps: autoBitrate(autoCodec(), 1080, 60), bitrateFromTable: true, lowerBitrate: true, microphone: false, exclusions: [], transport: 'server',
+        bitrateKbps: autoBitrate(autoCodec(), 1080, 60), bitrateFromTable: true, lowerBitrate: true, microphone: false, exclusions: [],
       };
     }
     if (!['auto', ...inventoryCodecs(inventory)].includes(config.codec)) {
@@ -187,7 +135,6 @@ export function createHostModel() {
 
   function receiveCount(m) {
     ingest = m.ingestMbps == null ? '—' : `${m.ingestMbps.toFixed(1)} Mbit/s`;
-    serverInfo = m.server;
     const blamed = !!upstream; // the room's notes only depend on whether one is set
     upstream = m.upstream ?? null; // an older live-control sends none
     advice = m;
@@ -207,24 +154,7 @@ export function createHostModel() {
     return { chime, news: `${newest.name} ${newest.action}`, draw: ['room'] }; // the log itself is rebuilt, not announced
   }
 
-  function receiveAnnounce(m) {
-    // A message that differs only in `call` is no link event: it must not close "Change" or wipe a note.
-    // One identical to the last still is (a login again with the same account).
-    const callOnly = !!announce && JSON.stringify(m.call) !== JSON.stringify(announce.call)
-      && JSON.stringify({ ...m, call: null }) === JSON.stringify({ ...announce, call: null });
-    if (!callOnly) {
-      if (m.link?.status === 'linked') link.note = null;
-      // After "Change", a login's `linked` follows the old one.
-      if (m.link?.status === 'linked' && (announce?.link?.status !== 'linked' || link.loggingIn)) link.changing = link.loggingIn = false;
-      if (m.link?.status === 'failed') link.loggingIn = false;
-    }
-    announce = m;
-  }
-
   return {
-    get announce() { return announce; },
-    link,
-    get party() { return party; },
     get room() { return room; },
     get bans() { return bans; },
     get log() { return log; },
@@ -238,13 +168,12 @@ export function createHostModel() {
     get advice() { return advice; },
     get watching() { return advice?.watching; },
     get ingest() { return ingest; },
-    get serverInfo() { return serverInfo; },
     get upstream() { return upstream; },
     get replay() { return replay; },
     get live() { return isLive(); }, // streaming with the app connected
     get stats() { return stats; },
     get thumb() { return thumb; },
-    get closesTab() { return endedBy?.closeTab === true; }, // the app closed, or opened a new tab for its new live
+    get closesTab() { return endedBy?.closeTab === true; }, // the app closed
     autoCodec,
     currentCodec,
 
@@ -254,7 +183,7 @@ export function createHostModel() {
       return [
         ...(rejected ? [[rejected]] : []),
         ...warnings.map((w) => [w]),
-        ...adviceLines(heard(), currentCodec(), streaming, config?.codec === 'auto' ? autoCodec() : null, state?.config?.transport ?? 'server'),
+        ...adviceLines(heard(), currentCodec(), streaming, config?.codec === 'auto' ? autoCodec() : null),
       ];
     },
 
@@ -295,7 +224,7 @@ export function createHostModel() {
         clipsFolder: connected,
         transmit: locked !== 'transmit', // the Transmit and Replay boxes: the only one on stays on while FFmpeg runs
         replay: locked !== 'replay',
-        rowActions: online, // Kick, Ban, Unban, Accept and Decline (kick-ban spec 5.2)
+        rowActions: online, // Kick, Ban and Unban (kick-ban spec 5.2)
       };
     },
 
@@ -319,16 +248,6 @@ export function createHostModel() {
         settleConfig();
         return { ...NOTHING, draw: ['formAgain', 'warnings'] };
       }
-      if (m.type === 'announce_state') {
-        receiveAnnounce(m);
-        return { ...NOTHING, draw: ['announce'] };
-      }
-      if (m.type === 'party') {
-        // A request that wasn't there before rings the Chime (Party spec #12, Q16).
-        const ring = newRequests(party, m).length > 0;
-        party = m;
-        return { ...NOTHING, chime: ring ? 'joined' : null, draw: ['party'] };
-      }
       if (m.type === 'viewers') {
         room = m.viewers;
         return { ...settleRoom(now), draw: ['room'] };
@@ -351,7 +270,7 @@ export function createHostModel() {
       }
       if (m.type === 'ended') {
         if (ended) return NOTHING;
-        const closeTab = m.reason === 'app_closed' || m.reason === 'replaced';
+        const closeTab = m.reason === 'app_closed';
         finish('Ended', closeTab ? `${REASONS[m.reason]} You can close this tab.` : REASONS[m.reason] ?? 'Stream ended.', closeTab);
         return { ...NOTHING, draw: ENDED };
       }
@@ -408,17 +327,6 @@ export function createHostModel() {
       if (typeof saved?.replay?.message === 'string') replay = replayLine(saved.replay);
       const ids = (list) => new Set(Array.isArray(list) ? list.filter((id) => typeof id === 'string') : []);
       presence = { ...presence, back: ids(saved?.back), removed: ids(saved?.removed) };
-    },
-
-    changeLink() {
-      link.changing = true;
-    },
-    loginOpened() {
-      link.note = null;
-      link.loggingIn = true;
-    },
-    linkProblem(note) {
-      link.note = note;
     },
   };
 }

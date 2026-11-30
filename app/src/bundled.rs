@@ -1,19 +1,12 @@
 //! The FFmpeg is our own build (tools/ffmpeg-app, app/ffmpeg/fetch.ps1).
-//! Release builds carry ffmpeg.exe (and, built for Direct mode, mediamtx.exe) inside screen-share.exe and write each out once: a one-file app.
+//! Release builds carry ffmpeg.exe inside the exe and write it out once. MediaMTX is a sibling
+//! `mediamtx.exe` (ADR 0002), never embedded.
 use std::path::{Path, PathBuf};
 
 #[cfg(not(debug_assertions))]
 pub static FFMPEG: Option<&[u8]> = Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/ffmpeg-app/ffmpeg.exe")));
 #[cfg(debug_assertions)]
 pub static FFMPEG: Option<&[u8]> = None;
-
-/// Direct mode's MediaMTX v1.21.1 (spec 2026-10-08-direct-mode 3.1), the VPS version: only in a build
-/// made with `MEDIAMTX_EMBED=<path>` (build.rs; publish-app.ps1 unless -NoDirect).
-/// Without it there is no Direct in the inventory; development uses SCREEN_SHARE_MEDIAMTX.
-#[cfg(embed_mediamtx)]
-pub static MEDIAMTX: Option<&[u8]> = Some(include_bytes!(env!("MEDIAMTX_EMBED")));
-#[cfg(not(embed_mediamtx))]
-pub static MEDIAMTX: Option<&[u8]> = None;
 
 /// Same content as `bytes`, compared in chunks (no need to hold a copy of the file).
 fn same(path: &Path, bytes: &[u8]) -> bool {

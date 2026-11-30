@@ -14,18 +14,30 @@ const above = (v, [warn, bad]) => (v >= bad ? 'bad' : v >= warn ? 'warn' : null)
 const part = (text, level = null, lead = '', tail = '') => ({ text, level, lead, tail });
 const whole = (p) => `${p.lead}${p.text}${p.tail}`;
 
-const SUFFIXES = [['nvenc', 'NVENC'], ['amf', 'AMF'], ['qsv', 'Quick Sync'], ['videotoolbox', 'VideoToolbox']];
+const SUFFIXES = [['nvenc', 'NVENC'], ['amf', 'AMF'], ['qsv', 'Quick Sync']];
 
 export function encoderLabel(encoder) {
   if (encoder === 'libx264') return 'x264 (CPU)';
   return SUFFIXES.find(([suffix]) => encoder.endsWith(`_${suffix}`))?.[1] ?? encoder;
 }
 
+// What the upload carries per Viewer for each bit of video (issue #29): every Viewer gets its own
+// copy of the Stream, with audio, RTP and retransmissions on top.
+export const UPLOAD_FACTOR = 1.46;
+
+// The upload the Live uses: bitrate × 1.46 × Viewers, null with nobody watching or no bitrate known.
+export function uploadEstimate(kbps, watching) {
+  if (!(kbps > 0) || !(watching > 0)) return null;
+  const mbit = ((kbps * UPLOAD_FACTOR * watching) / 1000).toFixed(1);
+  return `upload in use ~${mbit} Mbit/s (${watching} viewer${watching === 1 ? '' : 's'})`;
+}
+
 // stats: the last `stats` message with its arrival time ({ message, at }), null when forgotten.
 // targetFps and configKbps: the state's config.fps and config.bitrateKbps, undefined when unknown.
+// watching: the host count's, for the upload estimate (after the bitrate, from the one on air).
 // null: nothing current, the line hides. Parts are { text, level, lead, tail }: level null, 'warn'
 // or 'bad' (LIMITS), judged on the value as shown (rounded), so the color and the number never disagree.
-export function statsParts(stats, live, now, targetFps, configKbps) {
+export function statsParts(stats, live, now, targetFps, configKbps, watching) {
   if (!live || !stats || now - stats.at >= STATS_FRESH_MS) return null;
   const { encoder, fps, dropped, speed, sentKbps, sendWait, encoderUse, encoderOthers, bitrateKbps } = stats.message;
   const parts = [
@@ -43,6 +55,8 @@ export function statsParts(stats, live, now, targetFps, configKbps) {
   if (bitrateKbps !== undefined && configKbps !== undefined && bitrateKbps !== configKbps) {
     parts.push(part(`bitrate ${(bitrateKbps / 1000).toFixed(1)} of ${(configKbps / 1000).toFixed(1)} Mbit/s (auto)`, 'warn'));
   }
+  const estimate = uploadEstimate(bitrateKbps ?? configKbps, watching);
+  if (estimate) parts.push(part(estimate));
   if (encoderUse !== undefined) {
     const use = Math.round(encoderUse);
     parts.push(part(`encoder ${use}%`, above(use, LIMITS.encoder), '', encoderOthers !== undefined ? ` (others ${Math.round(encoderOthers)}%)` : ''));
@@ -50,19 +64,8 @@ export function statsParts(stats, live, now, targetFps, configKbps) {
   return parts;
 }
 
-export function statsLine(stats, live, now, targetFps, configKbps) {
-  return statsParts(stats, live, now, targetFps, configKbps)?.map(whole).join(' · ') ?? null;
-}
-
-// The VPS side, from the host count's `server` (live-diagnostics spec 5.3); null with nothing to say.
-// Its `cpu` stays off the page (Rafael, 2026-10-12).
-export function serverParts(server, live) {
-  if (!live || server?.discarded == null) return null;
-  return [part('Server'), part(`${server.discarded} frames discarded`, server.discarded > 0 ? 'bad' : null)];
-}
-
-export function serverLine(server, live) {
-  return serverParts(server, live)?.map(whole).join(' · ') ?? null;
+export function statsLine(stats, live, now, targetFps, configKbps, watching) {
+  return statsParts(stats, live, now, targetFps, configKbps, watching)?.map(whole).join(' · ') ?? null;
 }
 
 // The room card's note for a watching viewer who froze in the last minute; null otherwise. Their
@@ -80,7 +83,6 @@ export function freezeNote(v, upstream = null) {
 // null with nothing to say.
 export function upstreamLine(upstream, live) {
   if (!live || !upstream) return null;
-  if (upstream.kind === 'server') return `Viewers froze: the server discarded ${upstream.discarded} frame${upstream.discarded === 1 ? '' : 's'} on the way to them.`;
   if (upstream.kind === 'upload') return `Viewers froze: your upload (blocked ${upstream.blocked}%). Try a lower bitrate.`;
   if (upstream.kind === 'encoder') return `Viewers froze: your PC sent ${upstream.fps.toFixed(1)}/${upstream.target} fps. Try a lower fps or resolution.`;
   return null;

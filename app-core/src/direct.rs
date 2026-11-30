@@ -1,7 +1,7 @@
-//! Direct mode (spec 2026-10-08-direct-mode-design.md 3.1): a MediaMTX on this PC that FFmpeg
-//! publishes to on loopback and viewers read over WebRTC, its WHEP relayed by live-control.
-//! Process flags, the Job, orphans and the adapter list come from `P: Platform` (shared-core spec 4).
-use crate::platform::{Job, Platform};
+//! The local MediaMTX (spec 2026-10-08-direct-mode-design.md 3.1): FFmpeg publishes to it on
+//! loopback and viewers read it over WebRTC. Process flags, the Job, orphans and the adapter list
+//! come from `P: Platform` (shared-core spec 4).
+use crate::platform::{Job, Media, Platform};
 use crate::transmitter::policy::StderrTail;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 pub const STUN: &str = "stun:stun.cloudflare.com:3478";
+/// MediaMTX's one WebRTC UDP port (spec, "Process layout"): fixed, so the Mapped path can map it
+/// and the Firewall rule the Broadcaster allows once keeps holding. MediaMTX's own default.
+pub const WEBRTC_UDP: u16 = 8189;
 /// Under live-control's 10 s wait for the answer.
 const OFFER_TIMEOUT: Duration = Duration::from_secs(8);
 const API_WAIT: Duration = Duration::from_secs(5);
@@ -31,8 +34,10 @@ pub struct Ports {
 /// reading and the API take `secret` (fresh per start), and no CORS origin is allowed, so neither
 /// another local process nor a web page in the browser can use them. Host candidates come only
 /// from the adapters `interfaces` names (Platform::lan_interfaces; `None` = unknown, every interface;
-/// `Some([])` = none, STUN only); `loopback` ignores it, as its one address is 127.0.0.1.
-pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>) -> String {
+/// `Some([])` = none, STUN only); `loopback` ignores it, as its one address is 127.0.0.1. `public`,
+/// the Mapped path's address (`reach::advertised`, issue #31), is offered too, on the UDP port the
+/// router maps.
+pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>, public: Option<std::net::Ipv4Addr>) -> String {
     let udp = if loopback { format!("127.0.0.1:{}", p.udp) } else { format!(":{}", p.udp) };
     let ips = match interfaces {
         Some([]) if !loopback => "webrtcIPsFromInterfaces: no\n".to_string(),
@@ -41,6 +46,10 @@ pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfa
             format!("webrtcIPsFromInterfaces: yes\nwebrtcIPsFromInterfacesList: [{}]\n", quoted.join(", "))
         }
         _ => "webrtcIPsFromInterfaces: yes\n".to_string(),
+    };
+    let hosts = match public {
+        Some(ip) if !loopback => format!("webrtcAdditionalHosts: [\"{ip}\"]\n"),
+        _ => String::new(),
     };
     let ice = if loopback { "webrtcICEServers2: []\n".to_string() } else { format!("webrtcICEServers2:\n  - url: {STUN}\n") };
     format!(
@@ -76,7 +85,7 @@ webrtcEncryption: no
 webrtcAllowOrigins: []
 webrtcLocalUDPAddress: {udp}
 webrtcLocalTCPAddress: ''
-{ips}{ice}paths:
+{ips}{hosts}{ice}paths:
   all_others:
 ",
         api = p.api,
@@ -163,6 +172,27 @@ pub struct Endpoint {
     api: u16,
     webrtc: u16,
     secret: Arc<str>,
+}
+
+/// Ports only: the secret never goes into a log line.
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint").field("api", &self.api).field("webrtc", &self.webrtc).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Endpoint {
+    fn eq(&self, other: &Endpoint) -> bool {
+        (self.api, self.webrtc, &self.secret) == (other.api, other.webrtc, &other.secret)
+    }
+}
+
+/// Where the network listener sends a Viewer's WHEP (issue #27): the running MediaMTX and the
+/// Live's path in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reader {
+    pub endpoint: Endpoint,
+    pub path: String,
 }
 
 impl Endpoint {
@@ -271,7 +301,7 @@ impl Direct {
     /// Writes a fresh config to `dir` (`mediamtx-<app pid>.yml`, with MediaMTX's pid next to it),
     /// starts MediaMTX and waits for its API (≤ 5 s). The error is for the host page.
     pub async fn start<P: Platform>(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> Result<Direct, String> {
-        Direct::start_with::<P>(binary, dir, token, loopback, job, free_ports).await
+        Direct::start_with::<P>(binary, dir, token, loopback, job, || free_ports(WEBRTC_UDP)).await
     }
 
     /// `start` with the ports from `ports`. A MediaMTX that exits before its API answers (a port
@@ -295,16 +325,15 @@ impl Direct {
         // From here on, every way out removes the files.
         let files = Files(vec![config.clone(), pid_file.clone()]);
         // Read when MediaMTX starts: once per live (`ensure_direct` in app.rs reuses the running MediaMTX until
-        // stop_stream or a switch to Server) or after it dies, not per viewer; `local_config` ignores it in loopback.
+        // stop_stream or a switch to Replay only) or after it dies, not per viewer; `local_config` ignores it in loopback.
         let interfaces = P::lan_interfaces();
-        std::fs::write(&config, local_config(ports, token, &secret, loopback, interfaces.as_deref())).map_err(|e| Failure::Other(e.to_string()))?;
+        std::fs::write(&config, local_config(ports, token, &secret, loopback, interfaces.as_deref(), crate::reach::advertised())).map_err(|e| Failure::Other(e.to_string()))?;
         let mut command = Command::new(binary);
         command.arg(&config).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        // Windows: no console window; macOS: its own process group (each app's `platform.rs`).
+        // Windows: no console window (`app/src/platform.rs`).
         <P::Job as Job>::prepare(&mut command);
         let mut child = command.spawn().map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
-        // Windows: into the Job Object, which kills it with the app; macOS: no Job, orphans are
-        // cleaned at the next start.
+        // Windows: into the Job Object, which kills it with the app.
         job.assign(&child).map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
         if let Some(pid) = child.id() {
             let _ = std::fs::write(&pid_file, pid.to_string());
@@ -364,6 +393,28 @@ impl Direct {
     }
 }
 
+impl<P: Platform> Media<P> for Direct {
+    fn start(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> impl Future<Output = Result<Direct, String>> + Send {
+        Direct::start::<P>(binary, dir, token, loopback, job)
+    }
+
+    fn rtsp_port(&self) -> u16 {
+        Direct::rtsp_port(self)
+    }
+
+    fn endpoint(&self) -> Endpoint {
+        Direct::endpoint(self)
+    }
+
+    fn exited(&mut self) -> impl Future<Output = String> + Send {
+        Direct::exited(self)
+    }
+
+    fn stop(self) -> impl Future<Output = ()> + Send {
+        Direct::stop(self)
+    }
+}
+
 impl Drop for Direct {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
@@ -390,11 +441,13 @@ fn random_secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Four ports at once (held together, so none repeats), released for MediaMTX to bind.
-fn free_ports() -> std::io::Result<Ports> {
+/// Three free loopback TCP ports at once (held together, so none repeats), released for MediaMTX
+/// to bind, and `udp` for WebRTC: `WEBRTC_UDP`, or 0 for a free one (the tests' MediaMTXs, which
+/// run side by side).
+fn free_ports(udp: u16) -> std::io::Result<Ports> {
     let (a, b, c) = (std::net::TcpListener::bind("127.0.0.1:0")?, std::net::TcpListener::bind("127.0.0.1:0")?, std::net::TcpListener::bind("127.0.0.1:0")?);
-    let u = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    Ok(Ports { api: a.local_addr()?.port(), rtsp: b.local_addr()?.port(), webrtc: c.local_addr()?.port(), udp: u.local_addr()?.port() })
+    let udp = if udp == 0 { std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port() } else { udp };
+    Ok(Ports { api: a.local_addr()?.port(), rtsp: b.local_addr()?.port(), webrtc: c.local_addr()?.port(), udp })
 }
 
 /// `(app pid, MediaMTX pid)` of every `mediamtx-<app pid>.yml` in `dir` whose app is gone.
@@ -415,23 +468,11 @@ pub fn orphans(dir: &Path, alive: impl Fn(u32) -> bool) -> Vec<(u32, Option<u32>
         .collect()
 }
 
-/// Whether a process's command line is our MediaMTX run with this config: the executable's file
-/// name starts with `mediamtx` and the .yml is its argument (`start` passes it as the only one;
-/// the executable's own path may hold spaces, so the split is made at the end). A recorded pid
-/// may belong to anything after a reboot.
-pub fn command_is_ours(command: &str, yml: &Path) -> bool {
-    let Some(exe) = command.trim_end().strip_suffix(&*yml.to_string_lossy()).and_then(|rest| rest.strip_suffix(' ')) else { return false };
-    exe.rsplit('/').next().is_some_and(|name| name.starts_with("mediamtx"))
-}
-
-/// What a dead app left: its config (it holds the publish token) and, on the Mac, its MediaMTX.
+/// What a dead app left: its config (it holds the publish token) and its pid file. Its MediaMTX
+/// ended with it: the Job Object kills it with the app.
 pub fn clean_orphans<J: Job>(dir: &Path) {
-    for (app, child) in orphans(dir, J::alive) {
-        let yml = dir.join(format!("mediamtx-{app}.yml"));
-        if let Some(pid) = child {
-            J::kill_if_ours(pid, &yml);
-        }
-        let _ = std::fs::remove_file(&yml);
+    for (app, _) in orphans(dir, J::alive) {
+        let _ = std::fs::remove_file(dir.join(format!("mediamtx-{app}.yml")));
         let _ = std::fs::remove_file(dir.join(format!("mediamtx-{app}.pid")));
     }
 }
@@ -464,7 +505,7 @@ mod tests {
 
     #[test]
     fn config_has_the_ports_the_token_and_stun() {
-        let c = local_config(PORTS, "TOK-en_1", SECRET, false, None);
+        let c = local_config(PORTS, "TOK-en_1", SECRET, false, None, None);
         for line in [
             "apiAddress: 127.0.0.1:41001",
             "rtspAddress: 127.0.0.1:41002",
@@ -484,16 +525,60 @@ mod tests {
         }
     }
 
+    /// What a start writes (issue #26): FFmpeg's RTSP ingest, the API and WHEP on loopback, and
+    /// the one fixed WebRTC UDP port, the only thing open beyond it.
+    #[test]
+    fn a_start_s_config_keeps_api_whep_and_rtsp_on_loopback_and_the_fixed_udp_port() {
+        let ports = free_ports(WEBRTC_UDP).unwrap();
+        assert_eq!(ports.udp, 8189);
+        let c = local_config(ports, "tok", SECRET, false, None, None);
+        for line in [
+            format!("apiAddress: 127.0.0.1:{}", ports.api),
+            format!("webrtcAddress: 127.0.0.1:{}", ports.webrtc),
+            format!("rtspAddress: 127.0.0.1:{}", ports.rtsp),
+            "webrtcLocalUDPAddress: :8189".to_string(),
+            "webrtcLocalTCPAddress: ''".to_string(),
+        ] {
+            assert!(c.lines().any(|l| l == line), "missing {line:?} in\n{c}");
+        }
+        let listening: Vec<&str> = c.lines().filter(|l| l.contains("Address: ") && !l.ends_with("''")).collect();
+        assert_eq!(listening.iter().filter(|l| !l.contains("127.0.0.1:")).copied().collect::<Vec<_>>(), ["webrtcLocalUDPAddress: :8189"], "nothing else leaves loopback");
+        assert!(local_config(ports, "tok", SECRET, true, None, None).lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:8189"), "loopback mode keeps the port");
+    }
+
+    /// The one place the MediaMTX release is pinned (issue #26): the notices, the zip and the
+    /// release read `app/mediamtx.json`.
+    #[test]
+    fn the_mediamtx_pin_names_the_official_windows_asset_and_its_hash() {
+        let pin: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../app/mediamtx.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let version = pin["version"].as_str().unwrap();
+        assert!(version.starts_with('v') && version[1..].split('.').count() == 3 && version[1..].split('.').all(|n| n.parse::<u32>().is_ok()), "{version}");
+        let asset = format!("mediamtx_{version}_windows_amd64.zip");
+        assert_eq!(pin["asset"], asset.as_str());
+        assert_eq!(pin["url"], format!("https://github.com/bluenviron/mediamtx/releases/download/{version}/{asset}").as_str());
+        let hash = pin["sha256"].as_str().unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{hash}");
+    }
+
     #[test]
     fn nobody_is_anonymous() {
-        let c = local_config(PORTS, "t", SECRET, false, None);
+        let c = local_config(PORTS, "t", SECRET, false, None, None);
         assert!(!c.contains("user: any"), "no anonymous user:\n{c}");
         assert_eq!(c.matches("- user:").count(), 2, "only app (publish) and local (read, api):\n{c}");
     }
 
     #[test]
+    fn the_mapped_path_s_address_is_offered_outside_loopback_mode() {
+        let public = Some(std::net::Ipv4Addr::new(203, 0, 113, 7));
+        let c = local_config(PORTS, "t", SECRET, false, None, public);
+        assert!(c.lines().any(|l| l == "webrtcAdditionalHosts: [\"203.0.113.7\"]"), "{c}");
+        assert!(!local_config(PORTS, "t", SECRET, false, None, None).contains("webrtcAdditionalHosts"));
+        assert!(!local_config(PORTS, "t", SECRET, true, None, public).contains("webrtcAdditionalHosts"), "loopback mode has no outside");
+    }
+
+    #[test]
     fn loopback_mode_keeps_udp_on_loopback_without_stun() {
-        let c = local_config(PORTS, "t", SECRET, true, None);
+        let c = local_config(PORTS, "t", SECRET, true, None, None);
         assert!(c.lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:41004"));
         assert!(c.lines().any(|l| l == "webrtcICEServers2: []"));
         assert!(!c.contains("stun:"));
@@ -501,7 +586,7 @@ mod tests {
 
     #[test]
     fn config_names_the_lan_adapters() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&["Ethernet".into(), "Wi-Fi".into()]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&["Ethernet".into(), "Wi-Fi".into()]), None);
         for line in ["webrtcIPsFromInterfaces: yes", "webrtcIPsFromInterfacesList: [\"Ethernet\", \"Wi-Fi\"]"] {
             assert!(c.lines().any(|l| l == line), "missing {line:?} in\n{c}");
         }
@@ -509,28 +594,28 @@ mod tests {
 
     #[test]
     fn no_lan_adapter_offers_no_host_candidate() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&[]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&[]), None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: no"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn unknown_adapters_keep_every_interface() {
-        let c = local_config(PORTS, "t", SECRET, false, None);
+        let c = local_config(PORTS, "t", SECRET, false, None, None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: yes"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn loopback_mode_ignores_the_adapter_list() {
-        let c = local_config(PORTS, "t", SECRET, true, Some(&["Ethernet".into()]));
+        let c = local_config(PORTS, "t", SECRET, true, Some(&["Ethernet".into()]), None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: yes"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn adapter_names_are_quoted() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&["a\"b\\c".into()]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&["a\"b\\c".into()]), None);
         assert!(c.lines().any(|l| l == r#"webrtcIPsFromInterfacesList: ["a\"b\\c"]"#), "{c}");
     }
 
@@ -619,16 +704,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_reused_pid_is_not_ours() {
-        let yml = Path::new("/Users/ana/Library/Application Support/screen-share/mediamtx-4242.yml");
-        assert!(command_is_ours(&format!("/Users/ana/Library/Application Support/screen-share/mediamtx-55555 {}", yml.display()), yml));
-        assert!(!command_is_ours("/usr/libexec/some-daemon --flag", yml));
-        assert!(!command_is_ours("/x/mediamtx-55555 /x/mediamtx-9.yml", yml), "another app's MediaMTX");
-        assert!(!command_is_ours(&format!("/usr/bin/vim {}", yml.display()), yml), "another executable that names our .yml");
-        assert!(!command_is_ours(&format!("/usr/bin/vim -c mediamtx {}", yml.display()), yml), "mediamtx only as an argument");
-    }
-
     #[tokio::test]
     async fn a_failed_spawn_leaves_no_files() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -690,7 +765,7 @@ mod tests {
         let mut calls = 0;
         let ports = || {
             calls += 1;
-            let mut p = free_ports()?;
+            let mut p = free_ports(0)?;
             if calls == 1 {
                 p.api = taken_port;
             }

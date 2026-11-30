@@ -1,4 +1,4 @@
-//! Transmitter (spec 3.1, 5): relay (Server mode) + FFmpeg + audio, supervised and restarted.
+//! Transmitter (spec 3.1, 5): FFmpeg + audio, supervised and restarted.
 pub mod args;
 pub mod control;
 pub use screen_share_core::transmitter::{CAPTURE_GONE, Publish, Settings, Status, policy};
@@ -8,10 +8,9 @@ use crate::audio::engine;
 use crate::job::Job;
 use crate::on_air::Sound;
 use crate::protocol::{Encoder, StreamConfig};
-use crate::tls_relay::{self, RelayError, Side};
 use policy::{Action, Bottleneck, Ended, RestartPolicy, StatsMeter, UploadWatch, classify};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
 
@@ -57,21 +56,13 @@ impl Transmitter {
     }
 }
 
-/// The relay task waits in `accept()` until FFmpeg connects; dropping a JoinHandle only detaches
-/// it, so every early return would leave a loopback listener behind.
+/// The control and Replay tasks wait in `accept()` until FFmpeg connects; dropping a JoinHandle
+/// only detaches it, so every early return would leave a loopback listener behind.
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
-    }
-}
-
-/// The relay's result once it ends; never, without a relay (Direct mode).
-async fn relay_end(relay: &mut Option<AbortOnDrop<Result<Side, RelayError>>>) -> Result<Side, RelayError> {
-    match relay {
-        Some(r) => (&mut r.0).await.unwrap_or_else(|e| Err(RelayError::Network(std::io::Error::other(e)))),
-        None => std::future::pending().await,
     }
 }
 
@@ -92,15 +83,12 @@ async fn run(
 ) {
     let mut policy = RestartPolicy::default();
     loop {
-        let started = Instant::now();
         let ended = once(&settings, &job, &config, &encoder, &choice, &mut bitrate, &status, &mut stop).await.unwrap_or_else(|e| Ended::Failed(e.to_string()));
-        match policy.on_end(&ended, started.elapsed(), Instant::now()) {
+        match policy.on_end(&ended, Instant::now()) {
             Action::Stop => {
                 let _ = status.send(match ended {
                     Ended::Requested => Status::Stopped,
                     Ended::WindowClosed => Status::Error(CAPTURE_GONE.into()),
-                    Ended::CertificateMismatch => Status::Error("VPS presented a different certificate than expected; update the app".into()),
-                    Ended::NetworkDown => Status::Error("Network down.".into()),
                     Ended::Failed(tail) => Status::Error(truncate(&format!("FFmpeg failed: {tail}"), 1500)),
                 });
                 return;
@@ -120,7 +108,7 @@ async fn run(
     }
 }
 
-/// One FFmpeg run, from relay to exit.
+/// One FFmpeg run, from spawn to exit.
 #[allow(clippy::too_many_arguments)]
 async fn once(
     s: &Settings,
@@ -139,17 +127,9 @@ async fn once(
     let kbps = *bitrate.borrow_and_update();
     let config = &StreamConfig { bitrate_kbps: kbps, ..config.clone() };
     let control = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    // Direct mode publishes to the local MediaMTX on loopback: no relay (spec 2026-10-08-direct-mode 3.1).
-    // Replay only (issue #49) publishes nowhere: no relay, no connection to the VPS.
-    let (stream, mut relay, relay_meter) = match s.stream {
-        Some(Publish::Direct { rtsp }) => (Some(rtsp), None, None),
-        None => (None, None, None),
-        Some(Publish::Relay) => {
-            let meter = Arc::new(tls_relay::RelayMeter::default());
-            let (port, relay) = tls_relay::start_metered(s.rtsps_host.clone(), s.rtsps_port, s.pinned.clone(), tls_relay::Timeouts::default(), meter.clone()).await?;
-            (Some(port), Some(AbortOnDrop(relay)), Some(meter))
-        }
-    };
+    // The local MediaMTX on loopback (spec 2026-10-08-direct-mode 3.1); Replay only (issue #49)
+    // publishes nowhere.
+    let stream = s.stream.map(|Publish { rtsp }| rtsp);
     // The Replay buffer's pipe: a loopback socket, as `-control` (the channel RB1 left open for Windows).
     let replay = match &s.replay {
         Some(output) => Some((tokio::net::TcpListener::bind("127.0.0.1:0").await?, output)),
@@ -212,7 +192,6 @@ async fn once(
     // What holds the stream back while UploadWatch sees it struggle (live-diagnostics spec 3.3).
     let mut struggling: Option<Bottleneck> = None;
     let mut send_wait: Option<f64> = None;
-    let mut relay_result: Option<Result<Side, RelayError>> = None;
     let exit = loop {
         tokio::select! {
             r = child.wait() => break r?,
@@ -230,7 +209,7 @@ async fn once(
                         Err(e) => eprintln!("priority: the GPU class was refused ({e})"),
                     }
                 }
-                if let Some(mut st) = meter.update(Instant::now(), &p, relay_meter.as_ref().map(|m| m.sample())) {
+                if let Some(mut st) = meter.update(Instant::now(), &p) {
                     send_wait = st.send_wait;
                     if let Some(u) = gpu.as_ref().and_then(|g| g.latest()) {
                         st.encoder_use = Some(u.total);
@@ -247,29 +226,19 @@ async fn once(
             Ok(()) = audio_warnings.changed() => {
                 let _ = status.send(Status::Warnings(warnings(&audio_warnings.borrow_and_update(), struggling)));
             }
-            r = relay_end(&mut relay), if relay_result.is_none() => {
-                // The VPS side ended: FFmpeg's side is already closed and it exits by itself.
-                relay_result = Some(r);
-            }
             _ = stop.changed() => {
                 requested = true;
                 audio.take();
                 // Closing stdin does not end FFmpeg while gfxcapture keeps feeding video, so it is
-                // killed; the relay then closes and MediaMTX drops the publisher at once.
+                // killed; MediaMTX then drops the publisher at once.
                 child.kill().await?;
                 break child.wait().await?;
             }
         }
     };
-    if relay_result.is_none()
-        && let Some(r) = relay.as_mut()
-        && let Ok(r) = tokio::time::timeout(Duration::from_secs(1), &mut r.0).await
-    {
-        relay_result = Some(r.unwrap_or_else(|e| Err(RelayError::Network(std::io::Error::other(e)))));
-    }
     drop(audio);
     writer.abort();
     // The error tail reaches the host page: never with the publish token in it.
     let tail = tail.lock().unwrap().text().replace(&s.token, "***");
-    Ok(classify(exit.code(), requested, &tail, relay_result.as_ref()))
+    Ok(classify(exit.code(), requested, &tail))
 }

@@ -1,6 +1,5 @@
 //! What the transmitter decides from FFmpeg's output and exit (spec 5).
 use super::{CPU_WARNING, ENCODER_WARNING, UPLOAD_WARNING};
-use crate::tls_relay::{RelayError, RelaySample, Side};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -42,7 +41,7 @@ impl ProgressParser {
 
 /// A struggling stream: FFmpeg drops frames or falls behind real time. The upload or the encoder; `bottleneck` says which.
 ///
-/// A still picture is not judged. Both apps' captures repeat their last frame (the Windows app's `dup_frames`, the Mac); where a capture doesn't (the retired Windows beta), `gfxcapture` sends no frame while the picture doesn't change, FFmpeg
+/// A still picture is not judged. The App's capture repeats its last frame (`dup_frames`); where a capture doesn't (the retired Windows beta), `gfxcapture` sends no frame while the picture doesn't change, FFmpeg
 /// then holds the audio too and `out_time_us` stops; when the screen moves again the `fps` filter fills
 /// the gap and it jumps to wall time. So the speed is read only up to the latest sample where `frame`
 /// advanced, and a window with less than 4 s of that is not judged. Accepted limits: a total FFmpeg stop
@@ -89,7 +88,7 @@ impl UploadWatch {
 }
 
 /// Output frame rate for the host page (spec 2026-10-07-host-stats-presence 3.2), with FFmpeg's
-/// recent speed and what the relay sent (spec 2026-10-11-live-diagnostics 3.2).
+/// recent speed (spec 2026-10-11-live-diagnostics 3.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stats {
     pub fps: f64,
@@ -99,9 +98,10 @@ pub struct Stats {
     /// catching up. None when FFmpeg had no out_time at either end, and for a still picture (a step
     /// with no new frame, and the one after it).
     pub speed: Option<f64>,
-    /// What the relay sent in the window; None without a relay (Direct).
+    /// What the upload sent in the window; None while nothing measures it (the meter doesn't).
     pub sent_kbps: Option<u32>,
-    /// Share of the window the relay's writes to the VPS were blocked, 0-1; None without a relay.
+    /// Share of the window the upload was blocked, 0-1, Auto-lower's signal; None while nothing
+    /// measures it (the meter doesn't).
     pub send_wait: Option<f64>,
     /// The GPU video encoder's busiest engine, 0-100 (Windows; spec 3.4); the transmitter fills it.
     pub encoder_use: Option<f64>,
@@ -112,7 +112,7 @@ pub struct Stats {
 /// One per FFmpeg run: `frame` starts at 0 again on every restart.
 #[derive(Default)]
 pub struct StatsMeter {
-    last: Option<(Instant, u64, Option<RelaySample>, Option<u64>)>,
+    last: Option<(Instant, u64, Option<u64>)>,
     /// `frame` of the previous progress block (blocks come every ~0.5 s, steps every ~2 s).
     prev_frame: Option<u64>,
     /// Some block of the current step brought no new frame (a still picture, however short).
@@ -126,12 +126,12 @@ impl StatsMeter {
 
     /// A snapshot once at least 2 s passed since the last one. Samples before the first frame are
     /// ignored: FFmpeg waits for audio before the capture starts, and that wait isn't frame rate.
-    /// `relay`: the relay meter's sample taken now, None in Direct. Where a capture doesn't repeat frames (none today; the retired Windows beta), a still picture sends no frames
+    /// Where a capture doesn't repeat frames (none today; the retired Windows beta), a still picture sends no frames
     /// and FFmpeg's out_time stops with them, so `speed` is None for a step in which a progress
     /// block brought no new frame (it may start or end mid-step), and for the step after it (the
     /// `fps` filter filling the gap is not catching up). Call it on every progress block: a slow
     /// encoder still advances in every block and keeps its speed.
-    pub fn update(&mut self, now: Instant, p: &Progress, relay: Option<RelaySample>) -> Option<Stats> {
+    pub fn update(&mut self, now: Instant, p: &Progress) -> Option<Stats> {
         if p.frame == 0 {
             return None;
         }
@@ -139,34 +139,26 @@ impl StatsMeter {
             self.still_in_step = true;
         }
         self.prev_frame = Some(p.frame);
-        let Some((t, frame, before, out_before)) = self.last else {
-            self.last = Some((now, p.frame, relay, p.out_time_us));
+        let Some((t, frame, out_before)) = self.last else {
+            self.last = Some((now, p.frame, p.out_time_us));
             return None;
         };
         let dt = now.duration_since(t);
         if dt < Self::STEP {
             return None;
         }
-        self.last = Some((now, p.frame, relay, p.out_time_us));
+        self.last = Some((now, p.frame, p.out_time_us));
         let speed = match (out_before, p.out_time_us) {
             (Some(a), Some(b)) if !self.still_in_step && !self.after_idle => Some(b.saturating_sub(a) as f64 / 1e6 / dt.as_secs_f64()).filter(|s| (0.0..=100.0).contains(s)),
             _ => None,
         };
         self.after_idle = self.still_in_step;
         self.still_in_step = false;
-        let (sent_kbps, send_wait) = match (before, relay) {
-            (Some(a), Some(b)) => (
-                Some((b.bytes.saturating_sub(a.bytes) as f64 * 8.0 / dt.as_secs_f64() / 1000.0).round().min(1_000_000.0) as u32),
-                Some((b.blocked_ns.saturating_sub(a.blocked_ns) as f64 / dt.as_nanos() as f64).clamp(0.0, 1.0)),
-            ),
-            _ => (None, None),
-        };
-        Some(Stats { fps: p.frame.saturating_sub(frame) as f64 / dt.as_secs_f64(), dropped: p.drop_frames, speed, sent_kbps, send_wait, encoder_use: None, encoder_others: None })
+        Some(Stats { fps: p.frame.saturating_sub(frame) as f64 / dt.as_secs_f64(), dropped: p.drop_frames, speed, sent_kbps: None, send_wait: None, encoder_use: None, encoder_others: None })
     }
 }
 
-/// From this share of blocked writes on, a struggling stream is the upload's fault (spec 3.3). A
-/// first value: the journal's `wait=` shows whether it needs moving.
+/// From this share of blocked upload on, a struggling stream is the upload's fault (spec 3.3).
 pub const UPLOAD_WAIT: f64 = 0.25;
 
 /// What holds a struggling stream back.
@@ -176,7 +168,7 @@ pub enum Bottleneck {
     Encoder,
 }
 
-/// None (Direct, or no stats window yet) is the encoder: without a relay nothing waits on the network.
+/// None (nothing measures the upload, or no stats window yet) is the encoder.
 pub fn bottleneck(send_wait: Option<f64>) -> Bottleneck {
     match send_wait {
         Some(w) if w >= UPLOAD_WAIT => Bottleneck::Upload,
@@ -184,22 +176,19 @@ pub fn bottleneck(send_wait: Option<f64>) -> Bottleneck {
     }
 }
 
-/// Auto-lower steps down when a 2 s step reads this much blocked writes (live-bitrate spec 2).
-pub const LOWER_WAIT: f64 = UPLOAD_WAIT;
 /// Each step down keeps this share of the current bitrate.
 pub const LOWER_FACTOR: f64 = 0.75;
-/// At most one step down this often: the relay's wait lags the bitrate by a few seconds (B1 G6).
+/// At most one step down this often: the Viewers' reports lag the bitrate by a report or two.
 pub const LOWER_MIN_INTERVAL: Duration = Duration::from_secs(4);
 /// Never under this share of the Ceiling (nor under `MIN_KBPS`).
 pub const FLOOR_SHARE: f64 = 0.5;
 /// Each step up adds this share of the Ceiling.
 pub const RAISE_SHARE: f64 = 0.10;
-/// A step up waits this long of steps reading under `RAISE_BELOW`.
+/// A step up waits this long of clean steps.
 pub const RAISE_AFTER: Duration = Duration::from_secs(30);
-pub const RAISE_BELOW: f64 = 0.05;
 
 /// Auto-lower (live-bitrate spec 2): fast down when the Broadcaster's upload saturates, slow back
-/// up to the Ceiling, from `send_wait` alone. Values land on 100 kbit/s, as the page's field shows them.
+/// up to the Ceiling, from the Viewers' reports alone (`reports::Reports::saturated`, issue #29). Values land on 100 kbit/s, as the page's field shows them.
 pub struct AutoLower {
     ceiling: u32,
     current: u32,
@@ -222,10 +211,10 @@ impl AutoLower {
         self.current
     }
 
-    /// One stats step; `Some` is the bitrate to put on air. `None` send_wait (Direct) never steps.
-    pub fn update(&mut self, now: Instant, send_wait: Option<f64>) -> Option<u32> {
-        let wait = send_wait?;
-        if wait < RAISE_BELOW {
+    /// One stats step; `Some` is the bitrate to put on air. `saturated`: most Viewers degrade
+    /// (`Some(true)`), they don't (`Some(false)`), nobody reports (None, which never steps).
+    pub fn update(&mut self, now: Instant, saturated: Option<bool>) -> Option<u32> {
+        if !saturated? {
             let since = *self.clean_since.get_or_insert(now);
             if self.current >= self.ceiling || now.duration_since(since) < RAISE_AFTER {
                 return None;
@@ -237,7 +226,7 @@ impl AutoLower {
         self.clean_since = None;
         let floor = round_100((self.ceiling as f64 * FLOOR_SHARE).max(crate::bitrate::MIN_KBPS as f64));
         let too_soon = self.lowered_at.is_some_and(|t| now.duration_since(t) < LOWER_MIN_INTERVAL);
-        if wait < LOWER_WAIT || too_soon || self.current <= floor {
+        if too_soon || self.current <= floor {
             return None;
         }
         self.lowered_at = Some(now);
@@ -268,23 +257,15 @@ pub fn warnings(audio: &[String], cpu: bool, struggling: Option<Bottleneck>) -> 
 pub enum Ended {
     Requested,
     WindowClosed,
-    CertificateMismatch,
-    NetworkDown,
     Failed(String),
 }
 
 /// `gfxcapture`'s line for a window id that no longer exists (`app/AGENTS.md`).
 const WINDOW_ID_GONE: &str = "Failed to setup graphics capture for window";
 
-/// `relay` is the relay task's result if it already finished.
-pub fn classify(exit_code: Option<i32>, requested: bool, stderr_tail: &str, relay: Option<&Result<Side, RelayError>>) -> Ended {
+pub fn classify(exit_code: Option<i32>, requested: bool, stderr_tail: &str) -> Ended {
     if requested {
         return Ended::Requested;
-    }
-    match relay {
-        Some(Err(RelayError::CertificateMismatch)) => return Ended::CertificateMismatch,
-        Some(Err(RelayError::Network(_))) | Some(Ok(Side::Server)) => return Ended::NetworkDown,
-        _ => {}
     }
     // A live capture only exits 0 on its own when the window or monitor is gone (R2). The
     // `Capture item closed` line exists only at -loglevel info, so exit 0 alone is enough.
@@ -306,31 +287,16 @@ pub enum Action {
     Stop,
 }
 
+#[derive(Default)]
 pub struct RestartPolicy {
     failures: VecDeque<Instant>,
-    wait: Duration,
-}
-
-impl Default for RestartPolicy {
-    fn default() -> Self {
-        RestartPolicy { failures: VecDeque::new(), wait: Duration::from_secs(1) }
-    }
 }
 
 impl RestartPolicy {
-    /// Network down: 1, 2, 4… 30 s, no limit (a run of 60 s resets it). Encoder or capture
-    /// failure: up to 3 restarts in 60 s. Requested, window closed and wrong certificate: stop.
-    pub fn on_end(&mut self, ended: &Ended, ran_for: Duration, now: Instant) -> Action {
+    /// Encoder or capture failure: up to 3 restarts in 60 s. Requested and window closed: stop.
+    pub fn on_end(&mut self, ended: &Ended, now: Instant) -> Action {
         match ended {
-            Ended::Requested | Ended::WindowClosed | Ended::CertificateMismatch => Action::Stop,
-            Ended::NetworkDown => {
-                if ran_for >= Duration::from_secs(60) {
-                    self.wait = Duration::from_secs(1);
-                }
-                let wait = self.wait;
-                self.wait = (self.wait * 2).min(Duration::from_secs(30));
-                Action::Restart(wait)
-            }
+            Ended::Requested | Ended::WindowClosed => Action::Stop,
             Ended::Failed(_) => {
                 while self.failures.front().is_some_and(|&t| now.duration_since(t) > Duration::from_secs(60)) {
                     self.failures.pop_front();
@@ -369,7 +335,6 @@ impl StderrTail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io;
 
     #[test]
     fn progress_blocks_are_parsed() {
@@ -484,32 +449,24 @@ mod tests {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let mut m = StatsMeter::default();
-        assert_eq!(m.update(ms(0), &at(0, 0), None), None, "before the first frame");
-        assert_eq!(m.update(ms(3000), &at(0, 0), None), None, "FFmpeg still waiting for audio");
-        assert_eq!(m.update(ms(3500), &at(30, 0), None), None, "the first frame only anchors");
-        assert_eq!(m.update(ms(5000), &at(120, 0), None), None, "1.5 s is not enough");
-        assert_eq!(m.update(ms(5500), &at(150, 2), None), Some(stats(60.0, 2)));
-        assert_eq!(m.update(ms(7500), &at(250, 2), None), Some(stats(50.0, 2)));
-        assert_eq!(m.update(ms(9500), &at(250, 2), None), Some(stats(0.0, 2)), "a stall shows as 0 fps");
+        assert_eq!(m.update(ms(0), &at(0, 0)), None, "before the first frame");
+        assert_eq!(m.update(ms(3000), &at(0, 0)), None, "FFmpeg still waiting for audio");
+        assert_eq!(m.update(ms(3500), &at(30, 0)), None, "the first frame only anchors");
+        assert_eq!(m.update(ms(5000), &at(120, 0)), None, "1.5 s is not enough");
+        assert_eq!(m.update(ms(5500), &at(150, 2)), Some(stats(60.0, 2)));
+        assert_eq!(m.update(ms(7500), &at(250, 2)), Some(stats(50.0, 2)));
+        assert_eq!(m.update(ms(9500), &at(250, 2)), Some(stats(0.0, 2)), "a stall shows as 0 fps");
     }
 
     #[test]
-    fn the_relay_s_samples_give_upload_rate_and_blocked_share() {
+    fn the_meter_measures_neither_the_upload_nor_the_gpu() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let relay = |bytes, blocked_ms: u64| Some(RelaySample { bytes, blocked_ns: blocked_ms * 1_000_000 });
         let mut m = StatsMeter::default();
-        assert_eq!(m.update(ms(0), &at(1, 0), relay(0, 0)), None);
-        let s = m.update(ms(2000), &at(121, 0), relay(3_000_000, 500)).unwrap();
-        assert_eq!(s.sent_kbps, Some(12_000), "3 MB in 2 s");
-        assert_eq!(s.send_wait, Some(0.25), "500 ms blocked out of 2 s");
-        let s = m.update(ms(4000), &at(241, 0), relay(3_000_000, 4_500)).unwrap();
-        assert_eq!(s.send_wait, Some(1.0), "clamped to the window");
-        let mut direct = StatsMeter::default();
-        direct.update(ms(0), &at(1, 0), None);
-        let s = direct.update(ms(2000), &at(121, 0), None).unwrap();
-        assert_eq!((s.sent_kbps, s.send_wait), (None, None), "no relay in Direct");
-        assert_eq!((s.encoder_use, s.encoder_others), (None, None), "the meter never reads the GPU: the transmitter fills those");
+        m.update(ms(0), &at(1, 0));
+        let s = m.update(ms(2000), &at(121, 0)).unwrap();
+        assert_eq!((s.sent_kbps, s.send_wait), (None, None));
+        assert_eq!((s.encoder_use, s.encoder_others), (None, None), "the transmitter fills those");
     }
 
     #[test]
@@ -519,13 +476,13 @@ mod tests {
         let timed = |frame, out_s: f64| Progress { frame, drop_frames: 0, out_time_us: Some((out_s * 1e6) as u64), end: false };
         let mut m = StatsMeter::default();
         // The ten minutes before don't matter: this step wrote 1 s of stream in 2 s.
-        m.update(ms(0), &timed(1, 600.0), None);
-        assert_eq!(m.update(ms(2000), &timed(31, 601.0), None).unwrap().speed, Some(0.5));
-        assert_eq!(m.update(ms(4000), &timed(121, 604.0), None).unwrap().speed, Some(1.5), "catching up");
+        m.update(ms(0), &timed(1, 600.0));
+        assert_eq!(m.update(ms(2000), &timed(31, 601.0)).unwrap().speed, Some(0.5));
+        assert_eq!(m.update(ms(4000), &timed(121, 604.0)).unwrap().speed, Some(1.5), "catching up");
         let mut gap = StatsMeter::default();
-        gap.update(ms(0), &at(1, 0), None);
-        assert_eq!(gap.update(ms(2000), &timed(61, 2.0), None).unwrap().speed, None, "no out_time at the start of the step");
-        assert_eq!(gap.update(ms(4000), &at(121, 0), None).unwrap().speed, None, "none at the end either");
+        gap.update(ms(0), &at(1, 0));
+        assert_eq!(gap.update(ms(2000), &timed(61, 2.0)).unwrap().speed, None, "no out_time at the start of the step");
+        assert_eq!(gap.update(ms(4000), &at(121, 0)).unwrap().speed, None, "none at the end either");
     }
 
     #[test]
@@ -534,14 +491,14 @@ mod tests {
         let ms = |n| t0 + Duration::from_millis(n);
         let timed = |frame, out_s: f64| Progress { frame, drop_frames: 0, out_time_us: Some((out_s * 1e6) as u64), end: false };
         let mut m = StatsMeter::default();
-        m.update(ms(0), &timed(1, 10.0), None);
-        assert_eq!(m.update(ms(2000), &timed(121, 12.0), None).unwrap().speed, Some(1.0));
+        m.update(ms(0), &timed(1, 10.0));
+        assert_eq!(m.update(ms(2000), &timed(121, 12.0)).unwrap().speed, Some(1.0));
         // Frames and out_time flat for 4 s: no 0.0 speed.
-        assert_eq!(m.update(ms(4000), &timed(121, 12.0), None).unwrap().speed, None);
-        assert_eq!(m.update(ms(6000), &timed(121, 12.0), None).unwrap().speed, None);
+        assert_eq!(m.update(ms(4000), &timed(121, 12.0)).unwrap().speed, None);
+        assert_eq!(m.update(ms(6000), &timed(121, 12.0)).unwrap().speed, None);
         // The screen moves: out_time jumps to wall time, which is the fps filter's gap fill, not catching up.
-        assert_eq!(m.update(ms(8000), &timed(241, 18.0), None).unwrap().speed, None);
-        assert_eq!(m.update(ms(10000), &timed(361, 20.0), None).unwrap().speed, Some(1.0));
+        assert_eq!(m.update(ms(8000), &timed(241, 18.0)).unwrap().speed, None);
+        assert_eq!(m.update(ms(10000), &timed(361, 20.0)).unwrap().speed, Some(1.0));
     }
 
     #[test]
@@ -550,20 +507,20 @@ mod tests {
         let ms = |n| t0 + Duration::from_millis(n);
         let timed = |frame, out_s: f64| Progress { frame, drop_frames: 0, out_time_us: Some((out_s * 1e6) as u64), end: false };
         let mut m = StatsMeter::default();
-        m.update(ms(0), &timed(1, 10.0), None);
-        assert_eq!(m.update(ms(500), &timed(31, 10.5), None), None);
-        assert_eq!(m.update(ms(1000), &timed(61, 11.0), None), None);
+        m.update(ms(0), &timed(1, 10.0));
+        assert_eq!(m.update(ms(500), &timed(31, 10.5)), None);
+        assert_eq!(m.update(ms(1000), &timed(61, 11.0)), None);
         // Frozen from 1.0 s: the step still advanced frames and wrote 1 s of stream (0.5 before).
-        assert_eq!(m.update(ms(1500), &timed(61, 11.0), None), None);
-        assert_eq!(m.update(ms(2000), &timed(61, 11.0), None).unwrap().speed, None);
+        assert_eq!(m.update(ms(1500), &timed(61, 11.0)), None);
+        assert_eq!(m.update(ms(2000), &timed(61, 11.0)).unwrap().speed, None);
         for (t, frame, out) in [(2500, 91, 11.5), (3000, 121, 12.0), (3500, 151, 12.5)] {
-            assert_eq!(m.update(ms(t), &timed(frame, out), None), None);
+            assert_eq!(m.update(ms(t), &timed(frame, out)), None);
         }
-        assert_eq!(m.update(ms(4000), &timed(181, 13.0), None).unwrap().speed, None, "the step after it");
+        assert_eq!(m.update(ms(4000), &timed(181, 13.0)).unwrap().speed, None, "the step after it");
         for (t, frame, out) in [(4500, 211, 13.5), (5000, 241, 14.0), (5500, 271, 14.5)] {
-            assert_eq!(m.update(ms(t), &timed(frame, out), None), None);
+            assert_eq!(m.update(ms(t), &timed(frame, out)), None);
         }
-        assert_eq!(m.update(ms(6000), &timed(301, 15.0), None).unwrap().speed, Some(1.0));
+        assert_eq!(m.update(ms(6000), &timed(301, 15.0)).unwrap().speed, Some(1.0));
     }
 
     #[test]
@@ -597,7 +554,7 @@ mod tests {
             (9500, 481, 19.5),
             (10000, 511, 20.0),
         ];
-        let speeds: Vec<Option<f64>> = blocks.iter().filter_map(|&(t, frame, out)| m.update(ms(t), &timed(frame, out), None).map(|s| s.speed)).collect();
+        let speeds: Vec<Option<f64>> = blocks.iter().filter_map(|&(t, frame, out)| m.update(ms(t), &timed(frame, out)).map(|s| s.speed)).collect();
         // Steps close at 2, 4, 6, 8 and 10 s: a plain one, the one with the freeze (old: 0.25), the one with
         // the resume (old: 1.75), the one after it (old: 1.0), then a plain one again.
         assert_eq!(speeds, vec![Some(1.0), None, None, None, Some(1.0)]);
@@ -610,33 +567,31 @@ mod tests {
         let timed = |frame, out_s: f64| Progress { frame, drop_frames: 0, out_time_us: Some((out_s * 1e6) as u64), end: false };
         let mut m = StatsMeter::default();
         // 15 frames and 0.25 s of stream per 0.5 s block: half real time.
-        let speeds: Vec<Option<f64>> = (0..=8u64).filter_map(|i| m.update(ms(500 * i), &timed(1 + 15 * i, 10.0 + 0.25 * i as f64), None).map(|s| s.speed)).collect();
+        let speeds: Vec<Option<f64>> = (0..=8u64).filter_map(|i| m.update(ms(500 * i), &timed(1 + 15 * i, 10.0 + 0.25 * i as f64)).map(|s| s.speed)).collect();
         assert_eq!(speeds, vec![Some(0.5), Some(0.5)]);
     }
 
     #[test]
-    fn absurd_speed_and_upload_rate_are_bounded() {
+    fn absurd_speed_is_bounded() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let mut m = StatsMeter::default();
-        let relay = |bytes| Some(RelaySample { bytes, blocked_ns: 0 });
         let at_us = |frame, out_time_us| Progress { frame, drop_frames: 0, out_time_us: Some(out_time_us), end: false };
-        m.update(ms(0), &at_us(1, 0), relay(0));
-        let s = m.update(ms(2000), &at_us(2, u64::MAX), relay(u64::MAX / 8)).unwrap();
+        m.update(ms(0), &at_us(1, 0));
+        let s = m.update(ms(2000), &at_us(2, u64::MAX)).unwrap();
         assert_eq!(s.speed, None, "outside 0-100");
-        assert_eq!(s.sent_kbps, Some(1_000_000), "capped");
-        let s = m.update(ms(4000), &at_us(3, 0), relay(0)).unwrap();
+        let s = m.update(ms(4000), &at_us(3, 0)).unwrap();
         assert_eq!(s.speed, Some(0.0), "an out_time that went back is a stall, not a negative speed");
-        let s = m.update(ms(6000), &at_us(4, 200_000_000), relay(0)).unwrap();
+        let s = m.update(ms(6000), &at_us(4, 200_000_000)).unwrap();
         assert_eq!(s.speed, Some(100.0));
     }
 
     #[test]
-    fn a_struggling_stream_is_the_upload_s_fault_only_while_the_relay_waits() {
+    fn a_struggling_stream_is_the_upload_s_fault_only_while_the_upload_waits() {
         assert_eq!(bottleneck(Some(0.25)), Bottleneck::Upload);
         assert_eq!(bottleneck(Some(0.9)), Bottleneck::Upload);
         assert_eq!(bottleneck(Some(0.24)), Bottleneck::Encoder);
-        assert_eq!(bottleneck(None), Bottleneck::Encoder, "Direct, or no stats yet");
+        assert_eq!(bottleneck(None), Bottleneck::Encoder, "nothing measured");
         let audio = vec!["Discord.exe cannot be separated from steam.exe".to_string()];
         assert_eq!(warnings(&audio, false, None), audio);
         assert_eq!(warnings(&[], true, Some(Bottleneck::Upload)), vec![CPU_WARNING.to_string(), UPLOAD_WARNING.to_string()]);
@@ -644,103 +599,80 @@ mod tests {
     }
 
     /// `AutoLower` fed one step every 2 s from `t0`: what each step put on air.
-    fn steps(a: &mut AutoLower, t0: Instant, from: u64, waits: &[f64]) -> Vec<Option<u32>> {
-        waits.iter().enumerate().map(|(i, &w)| a.update(t0 + Duration::from_secs(from + 2 * i as u64), Some(w))).collect()
+    fn steps(a: &mut AutoLower, t0: Instant, from: u64, saturated: &[bool]) -> Vec<Option<u32>> {
+        saturated.iter().enumerate().map(|(i, &w)| a.update(t0 + Duration::from_secs(from + 2 * i as u64), Some(w))).collect()
     }
 
     #[test]
-    fn auto_lower_steps_down_from_0_25_at_most_every_4_s_to_the_floor() {
+    fn auto_lower_steps_down_while_saturated_at_most_every_4_s_to_the_floor() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        assert_eq!(a.update(t0, Some(0.24)), None, "under 0.25");
-        assert_eq!(a.update(t0, Some(0.25)), Some(6000), "0.25 exactly steps");
-        assert_eq!(steps(&mut a, t0, 2, &[0.9, 0.9, 0.9, 0.9, 0.9, 0.9]), [None, Some(4500), None, Some(4000), None, None], "every 4 s, down to half the Ceiling");
+        assert_eq!(a.update(t0, Some(false)), None, "clean");
+        assert_eq!(a.update(t0, Some(true)), Some(6000));
+        assert_eq!(steps(&mut a, t0, 2, &[true; 6]), [None, Some(4500), None, Some(4000), None, None], "every 4 s, down to half the Ceiling");
         assert_eq!(a.current(), 4000);
 
         let mut a = AutoLower::new(1000);
-        assert_eq!(a.update(t0, Some(1.0)), None, "the floor of a 1000 Ceiling is 1000");
+        assert_eq!(a.update(t0, Some(true)), None, "the floor of a 1000 Ceiling is 1000");
         let mut a = AutoLower::new(1500);
-        assert_eq!(a.update(t0, Some(1.0)), Some(1100), "1125 lands on 100");
-        assert_eq!(a.update(t0 + LOWER_MIN_INTERVAL, Some(1.0)), Some(1000), "never under MIN_KBPS");
+        assert_eq!(a.update(t0, Some(true)), Some(1100), "1125 lands on 100");
+        assert_eq!(a.update(t0 + LOWER_MIN_INTERVAL, Some(true)), Some(1000), "never under MIN_KBPS");
     }
 
     #[test]
     fn auto_lower_raises_after_30_s_clean_up_to_the_ceiling() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.5));
-        a.update(t0 + Duration::from_secs(4), Some(0.5));
+        a.update(t0, Some(true));
+        a.update(t0 + Duration::from_secs(4), Some(true));
         assert_eq!(a.current(), 4500);
-        let clean = steps(&mut a, t0, 6, &[0.0; 16]);
+        let clean = steps(&mut a, t0, 6, &[false; 16]);
         assert_eq!(clean[..15], [None; 15], "under 30 s");
         assert_eq!(clean[15], Some(5300), "30 s after the first clean step: +10 % of the Ceiling");
-        assert_eq!(a.update(t0 + Duration::from_secs(38), Some(0.0)), None, "the next one waits 30 s again");
-        assert_eq!(a.update(t0 + Duration::from_secs(40), Some(0.05)), None, "0.05 isn't clean");
-        let clean = steps(&mut a, t0, 42, &[0.04; 16]);
-        assert_eq!(clean[15], Some(6100), "the clock started over at the reading");
+        assert_eq!(a.update(t0 + Duration::from_secs(38), Some(false)), None, "the next one waits 30 s again");
+        assert_eq!(a.update(t0 + Duration::from_secs(40), None), None, "nobody reporting changes nothing");
         a.ceiling_changed(8000);
         a.current = 7500;
-        assert_eq!(a.update(t0 + Duration::from_secs(100), Some(0.0)), None);
-        assert_eq!(a.update(t0 + Duration::from_secs(130), Some(0.0)), Some(8000), "lands exactly on the Ceiling");
-        assert_eq!(a.update(t0 + Duration::from_secs(160), Some(0.0)), None, "and stays");
+        assert_eq!(a.update(t0 + Duration::from_secs(100), Some(false)), None);
+        assert_eq!(a.update(t0 + Duration::from_secs(130), Some(false)), Some(8000), "lands exactly on the Ceiling");
+        assert_eq!(a.update(t0 + Duration::from_secs(160), Some(false)), None, "and stays");
     }
 
     #[test]
     fn a_step_down_resets_the_raise_clock() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.3));
-        assert_eq!(a.update(t0 + Duration::from_secs(2), Some(0.0)), None);
-        assert_eq!(a.update(t0 + Duration::from_secs(28), Some(0.3)), Some(4500));
-        assert_eq!(a.update(t0 + Duration::from_secs(32), Some(0.0)), None, "the 30 s of the first clean step don't count");
-        assert_eq!(a.update(t0 + Duration::from_secs(62), Some(0.0)), Some(5300));
+        a.update(t0, Some(true));
+        assert_eq!(a.update(t0 + Duration::from_secs(2), Some(false)), None);
+        assert_eq!(a.update(t0 + Duration::from_secs(28), Some(true)), Some(4500));
+        assert_eq!(a.update(t0 + Duration::from_secs(32), Some(false)), None, "the 30 s of the first clean step don't count");
+        assert_eq!(a.update(t0 + Duration::from_secs(62), Some(false)), Some(5300));
     }
 
     #[test]
-    fn a_manual_bitrate_starts_auto_lower_over_and_direct_never_steps() {
+    fn a_manual_bitrate_starts_auto_lower_over_and_no_signal_never_steps() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.5));
+        a.update(t0, Some(true));
         a.ceiling_changed(10000);
         assert_eq!(a.current(), 10000);
-        assert_eq!(a.update(t0 + Duration::from_secs(1), Some(0.5)), Some(7500), "no 4 s wait from the earlier step");
-        let mut direct = AutoLower::new(8000);
-        assert!((0..30).all(|i| direct.update(t0 + Duration::from_secs(2 * i), None).is_none()));
-        assert_eq!(direct.current(), 8000);
+        assert_eq!(a.update(t0 + Duration::from_secs(1), Some(true)), Some(7500), "no 4 s wait from the earlier step");
+        let mut unmeasured = AutoLower::new(8000);
+        assert!((0..30).all(|i| unmeasured.update(t0 + Duration::from_secs(2 * i), None).is_none()));
+        assert_eq!(unmeasured.current(), 8000);
     }
 
     #[test]
     fn exits_are_classified() {
-        let mismatch: Result<Side, RelayError> = Err(RelayError::CertificateMismatch);
-        let reset: Result<Side, RelayError> = Err(RelayError::Network(io::Error::from(io::ErrorKind::ConnectionReset)));
-        let server_closed: Result<Side, RelayError> = Ok(Side::Server);
-        let ffmpeg_closed: Result<Side, RelayError> = Ok(Side::Ffmpeg);
-        assert_eq!(classify(Some(1), true, "", Some(&reset)), Ended::Requested);
-        assert_eq!(classify(Some(1), false, "", Some(&mismatch)), Ended::CertificateMismatch);
-        assert_eq!(classify(Some(1), false, "", Some(&reset)), Ended::NetworkDown);
-        assert_eq!(classify(Some(1), false, "", Some(&server_closed)), Ended::NetworkDown);
+        assert_eq!(classify(Some(1), true, ""), Ended::Requested);
         // At -loglevel error the window closing leaves stderr empty: exit 0 unasked is enough.
-        assert_eq!(classify(Some(0), false, "", Some(&ffmpeg_closed)), Ended::WindowClosed);
-        assert_eq!(classify(Some(0), false, "[Parsed_gfxcapture_0 @ 1] Capture item closed", None), Ended::WindowClosed);
+        assert_eq!(classify(Some(0), false, ""), Ended::WindowClosed);
+        assert_eq!(classify(Some(0), false, "[Parsed_gfxcapture_0 @ 1] Capture item closed"), Ended::WindowClosed);
         // A Start or restart on a window that closed since the list: FFmpeg's whole setup fails.
         let stale = "[Parsed_gfxcapture_0 @ 0000021d] Failed to setup graphics capture for window (0x80070057)\n[Parsed_gfxcapture_0 @ 0000021d] Failed to start WGC thread\n[enc:av1_nvenc @ 0000021e] Could not open encoder before EOF";
-        assert_eq!(classify(Some(-22), false, stale, Some(&ffmpeg_closed)), Ended::WindowClosed);
-        assert_eq!(classify(Some(1), false, "Error while opening encoder", Some(&ffmpeg_closed)), Ended::Failed("Error while opening encoder".into()));
-        assert_eq!(classify(None, false, "", None), Ended::Failed("FFmpeg exited with None".into()));
-    }
-
-    #[test]
-    fn network_down_retries_forever_with_growing_waits() {
-        let mut p = RestartPolicy::default();
-        let now = Instant::now();
-        let waits: Vec<u64> = (0..8)
-            .map(|_| match p.on_end(&Ended::NetworkDown, Duration::from_secs(1), now) {
-                Action::Restart(d) => d.as_secs(),
-                Action::Stop => panic!("never stops while the network is down"),
-            })
-            .collect();
-        assert_eq!(waits, vec![1, 2, 4, 8, 16, 30, 30, 30]);
-        assert_eq!(p.on_end(&Ended::NetworkDown, Duration::from_secs(120), now), Action::Restart(Duration::from_secs(1)), "a long run resets the wait");
+        assert_eq!(classify(Some(-22), false, stale), Ended::WindowClosed);
+        assert_eq!(classify(Some(1), false, "Error while opening encoder"), Ended::Failed("Error while opening encoder".into()));
+        assert_eq!(classify(None, false, ""), Ended::Failed("FFmpeg exited with None".into()));
     }
 
     #[test]
@@ -749,21 +681,21 @@ mod tests {
         let t0 = Instant::now();
         let fail = Ended::Failed("x".into());
         for i in 0..3 {
-            assert_eq!(p.on_end(&fail, Duration::from_secs(1), t0 + Duration::from_secs(i)), Action::Restart(Duration::from_secs(1)));
+            assert_eq!(p.on_end(&fail, t0 + Duration::from_secs(i)), Action::Restart(Duration::from_secs(1)));
         }
-        assert_eq!(p.on_end(&fail, Duration::from_secs(1), t0 + Duration::from_secs(4)), Action::Stop);
+        assert_eq!(p.on_end(&fail, t0 + Duration::from_secs(4)), Action::Stop);
         let mut later = RestartPolicy::default();
         for i in 0..3 {
-            later.on_end(&fail, Duration::from_secs(1), t0 + Duration::from_secs(i));
+            later.on_end(&fail, t0 + Duration::from_secs(i));
         }
-        assert_eq!(later.on_end(&fail, Duration::from_secs(1), t0 + Duration::from_secs(70)), Action::Restart(Duration::from_secs(1)), "old failures expire");
+        assert_eq!(later.on_end(&fail, t0 + Duration::from_secs(70)), Action::Restart(Duration::from_secs(1)), "old failures expire");
     }
 
     #[test]
     fn final_exits_stop() {
         let mut p = RestartPolicy::default();
-        for e in [Ended::Requested, Ended::WindowClosed, Ended::CertificateMismatch] {
-            assert_eq!(p.on_end(&e, Duration::from_secs(1), Instant::now()), Action::Stop, "{e:?}");
+        for e in [Ended::Requested, Ended::WindowClosed] {
+            assert_eq!(p.on_end(&e, Instant::now()), Action::Stop, "{e:?}");
         }
     }
 
@@ -780,9 +712,8 @@ mod tests {
     }
 
     #[test]
-    fn without_a_relay_a_refused_publish_is_ffmpeg_s_failure() {
-        // Direct mode has no relay: FFmpeg failing to reach the local MediaMTX is its own error,
-        // never "Network down" (spec 2026-10-08-direct-mode 3.1).
-        assert_eq!(classify(Some(1), false, "Connection refused", None), Ended::Failed("Connection refused".into()));
+    fn a_refused_publish_is_ffmpeg_s_failure() {
+        // FFmpeg failing to reach the local MediaMTX is its own error (spec 2026-10-08-direct-mode 3.1).
+        assert_eq!(classify(Some(1), false, "Connection refused"), Ended::Failed("Connection refused".into()));
     }
 }

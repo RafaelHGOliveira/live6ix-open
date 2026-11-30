@@ -1,5 +1,4 @@
-//! Console: Ctrl handler (spec 3.1), invite prompt and opening the browser.
-use crate::config::normalize_invite;
+//! Console: Ctrl handler (spec 3.1) and opening the browser.
 use std::sync::{Mutex, OnceLock, mpsc as std_mpsc};
 use std::time::Duration;
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler};
@@ -70,19 +69,6 @@ pub const ATTACH_CONSOLE: &str = "SCREEN_SHARE_ATTACH_CONSOLE";
 
 fn wants_console(has_stdout: bool, asked: bool) -> bool {
     !has_stdout || asked
-}
-
-/// Blocking: call through spawn_blocking. The line comes from the one stdin reader (spec
-/// 2026-10-10-app-host-window 6), which also feeds the session's commands.
-pub fn prompt_invite() -> String {
-    loop {
-        crate::ui::prompt("Invite:");
-        let Some(line) = crate::headless::stdin().next_line() else { std::process::exit(1) };
-        if let Some(invite) = normalize_invite(&line) {
-            return invite;
-        }
-        crate::ui::warn("That doesn't look like an invite (26 letters and digits 2-7).");
-    }
 }
 
 pub fn open_browser(url: &str) {

@@ -21,7 +21,7 @@ export function foldCard(button, body, key, { open: initial = true, onChange } =
     button.setAttribute('aria-expanded', String(open));
     onChange?.(open);
   }
-  // `remember`: false for a fold an event did (a party request, a failed announce), not the host.
+  // `remember`: false for a fold an event did (a Replay warning), not the host.
   function set(next, remember = true) {
     open = next;
     if (remember) {
@@ -37,7 +37,7 @@ export function foldCard(button, body, key, { open: initial = true, onChange } =
     get open() { return open; },
     get chosen() { return chosen; },
     set,
-    // A text, or a list of texts and nodes (Discord's channel and server in their own look).
+    // A text, or a list of texts and nodes.
     status(content) {
       if (!statusEl) {
         statusEl = Object.assign(document.createElement('span'), { className: 'fold-status' });

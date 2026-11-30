@@ -1,6 +1,6 @@
-//! The host window's encoder line, server line, upstream warning and freeze notes (server/public/stats.js),
+//! The host window's encoder line, upstream warning and freeze notes (server/public/stats.js),
 //! from the transmitter's local samples and the host `count`.
-use crate::protocol::{ServerHealth, Viewer};
+use crate::protocol::Viewer;
 use serde_json::Value;
 
 /// Three missed samples (the transmitter reports every 2 s).
@@ -22,7 +22,7 @@ pub struct Sample {
     pub at: u64,
 }
 
-const SUFFIXES: [(&str, &str); 4] = [("nvenc", "NVENC"), ("amf", "AMF"), ("qsv", "Quick Sync"), ("videotoolbox", "VideoToolbox")];
+const SUFFIXES: [(&str, &str); 3] = [("nvenc", "NVENC"), ("amf", "AMF"), ("qsv", "Quick Sync")];
 
 pub fn encoder_label(encoder: &str) -> String {
     if encoder == "libx264" {
@@ -54,7 +54,7 @@ fn above(v: f64, [warn, bad]: [f64; 2]) -> Option<Level> {
     if v >= bad { Some(Level::Bad) } else if v >= warn { Some(Level::Warn) } else { None }
 }
 
-/// A piece of the stats or server line: `text` is what `level` colors; `lead` and `tail` go around
+/// A piece of the stats line: `text` is what `level` colors; `lead` and `tail` go around
 /// it uncolored (`others` and the upload rate have no color of their own).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatsPart {
@@ -123,14 +123,6 @@ pub fn stats_line(stats: Option<&Sample>, live: bool, now: u64, target_fps: Opti
     stats_parts(stats, live, now, target_fps, config_kbps).map(|p| parts_line(&p))
 }
 
-/// The VPS side, from the host count's `server`; None with nothing to say. Its `cpu` stays off the
-/// window, as off the page.
-pub fn server_parts(server: Option<&ServerHealth>, live: bool) -> Option<Vec<StatsPart>> {
-    let discarded = server.filter(|_| live)?.discarded?;
-    let level = (discarded > 0).then_some(Level::Bad);
-    Some(vec![plain("Server".into()), part(format!("{discarded} frames discarded"), level, String::new(), String::new())])
-}
-
 /// The parts in rows of at most `max_chars` characters (and one part at least per row): the window
 /// has no flowing layout, so the line breaks between parts where the narrowest column ends.
 pub fn wrap_parts(parts: Vec<StatsPart>, max_chars: usize) -> Vec<Vec<StatsPart>> {
@@ -185,10 +177,6 @@ pub fn freeze_note(viewer: &Viewer, upstream: Option<&Value>) -> Option<String> 
 pub fn upstream_line(upstream: Option<&Value>, live: bool) -> Option<String> {
     let u = upstream.filter(|_| live)?;
     match u["kind"].as_str()? {
-        "server" => {
-            let n = number(&u["discarded"])?;
-            Some(format!("Viewers froze: the server discarded {n} frame{} on the way to them.", if n == "1" { "" } else { "s" }))
-        }
         "upload" => Some(format!("Viewers froze: your upload (blocked {}%). Try a lower bitrate.", number(&u["blocked"])?)),
         "encoder" => Some(format!("Viewers froze: your PC sent {:.1}/{} fps. Try a lower fps or resolution.", u["fps"].as_f64()?, number(&u["target"])?)),
         _ => None,
@@ -204,7 +192,6 @@ mod tests {
         assert_eq!(encoder_label("av1_nvenc"), "NVENC");
         assert_eq!(encoder_label("h264_amf"), "AMF");
         assert_eq!(encoder_label("hevc_qsv"), "Quick Sync");
-        assert_eq!(encoder_label("hevc_videotoolbox"), "VideoToolbox");
         assert_eq!(encoder_label("libx264"), "x264 (CPU)");
         assert_eq!(encoder_label("h264_mf"), "h264_mf", "anything else as sent");
     }
@@ -213,8 +200,8 @@ mod tests {
     fn the_line_adds_the_target_speed_and_upload_when_they_came() {
         let s = Sample { encoder: "av1_nvenc".into(), fps: 84.24, dropped: 212, speed: Some(0.93), sent_kbps: Some(12100), send_wait: Some(0.03), encoder_use: None, encoder_others: None, bitrate_kbps: None, at: 0 };
         assert_eq!(stats_line(Some(&s), true, 0, Some(90), None).as_deref(), Some("NVENC · 84.2/90 fps · 212 dropped · speed 0.93× · upload 12.1 Mbit/s, blocked 3%"));
-        let direct = Sample { sent_kbps: None, send_wait: None, ..s.clone() };
-        assert_eq!(stats_line(Some(&direct), true, 0, Some(90), None).as_deref(), Some("NVENC · 84.2/90 fps · 212 dropped · speed 0.93×"));
+        let unmeasured = Sample { sent_kbps: None, send_wait: None, ..s.clone() };
+        assert_eq!(stats_line(Some(&unmeasured), true, 0, Some(90), None).as_deref(), Some("NVENC · 84.2/90 fps · 212 dropped · speed 0.93×"));
     }
 
     #[test]
@@ -298,25 +285,8 @@ mod tests {
         assert_eq!(wrap_parts(vec![long.clone(), long], 60).len(), 2, "a part wider than a row still gets one");
     }
 
-    fn server(cpu: Option<f64>, discarded: Option<u64>) -> ServerHealth {
-        ServerHealth { cpu, discarded }
-    }
-
-    #[test]
-    fn the_server_line_hides_without_a_count_of_discards() {
-        let server_line = |s: Option<&ServerHealth>, live| server_parts(s, live).map(|p| parts_line(&p));
-        assert_eq!(server_line(Some(&server(Some(12.0), Some(0))), true).as_deref(), Some("Server · 0 frames discarded"), "no CPU");
-        assert_eq!(server_line(Some(&server(Some(12.0), None)), true), None, "Direct");
-        assert_eq!(server_line(Some(&server(None, None)), true), None);
-        assert_eq!(server_line(None, true), None, "an older live-control");
-        assert_eq!(server_line(Some(&server(Some(12.0), Some(0))), false), None, "not live");
-        let levels = |s: ServerHealth| server_parts(Some(&s), true).unwrap().iter().map(|p| p.level).collect::<Vec<_>>();
-        assert_eq!(levels(server(Some(99.0), Some(0))), [None, None]);
-        assert_eq!(levels(server(Some(10.0), Some(3))), [None, Some(Level::Bad)]);
-    }
-
     fn viewer(watching: bool, freezes: Option<u32>, freeze_ms: Option<u64>, cause: Option<Value>) -> Viewer {
-        Viewer { id: "v".into(), name: "V".into(), watching, discord: false, freezes, freeze_ms, cause }
+        Viewer { id: "v".into(), name: "V".into(), watching, freezes, freeze_ms, cause }
     }
 
     #[test]
@@ -346,8 +316,6 @@ mod tests {
     fn the_upstream_line_names_the_hosts_side() {
         use serde_json::json;
         let line = |u: Value, live: bool| upstream_line(Some(&u), live);
-        assert_eq!(line(json!({ "kind": "server", "discarded": 40 }), true).as_deref(), Some("Viewers froze: the server discarded 40 frames on the way to them."));
-        assert_eq!(line(json!({ "kind": "server", "discarded": 1 }), true).as_deref(), Some("Viewers froze: the server discarded 1 frame on the way to them."));
         assert_eq!(line(json!({ "kind": "upload", "blocked": 30 }), true).as_deref(), Some("Viewers froze: your upload (blocked 30%). Try a lower bitrate."));
         assert_eq!(line(json!({ "kind": "encoder", "fps": 22.8, "target": 90 }), true).as_deref(), Some("Viewers froze: your PC sent 22.8/90 fps. Try a lower fps or resolution."));
         assert_eq!(upstream_line(None, true), None, "an older live-control");

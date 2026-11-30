@@ -2,6 +2,6 @@
   "type": "chat_history",
   "messages": [
     { "id": 16, "at": 1760449990000, "name": "Rafael", "text": "bora", "host": true },
-    { "id": 17, "at": 1760450000000, "name": "Dalua", "text": "que jogada", "discord": true }
+    { "id": 17, "at": 1760450000000, "name": "Dalua", "text": "que jogada" }
   ]
 }

@@ -2,11 +2,10 @@
 use crate::encoders::{video_filter, video_flags};
 use crate::protocol::{Codec, Encoder, Source, StreamConfig};
 
-/// Where FFmpeg publishes: the Stream's RTSP port (relay or Direct) or none, the session path and
-/// its token, the Replay buffer's port; and the loopback
+/// Where FFmpeg publishes: the Stream's RTSP port or none, the MediaMTX path and its token, the Replay buffer's port; and the loopback
 /// port FFmpeg's control channel connects to at start (live-bitrate spec 2).
 pub struct Target {
-    /// The RTSP port the Stream goes to (the relay's, or Direct's MediaMTX); None: Replay only.
+    /// The RTSP port of the local MediaMTX the Stream goes to; None: Replay only.
     pub stream: Option<u16>,
     pub id: String,
     pub token: String,
@@ -44,8 +43,6 @@ pub fn selector(source: &Source) -> String {
             let hwnd = u64::from_str_radix(id.trim_start_matches("0x"), 16).unwrap_or(0);
             format!("hwnd={hwnd}")
         }
-        // The session hands FFmpeg a game's window, never the game (app-core `games`): no window.
-        Source::Game { .. } => "hwnd=0".into(),
     }
 }
 
@@ -102,7 +99,7 @@ pub fn args(config: &StreamConfig, encoder: &Encoder, target: &Target, t0_wall_u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{Advanced, CodecChoice, Transport};
+    use crate::protocol::{Advanced, CodecChoice};
 
     fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
         let i = a.iter().position(|x| x == flag).unwrap_or_else(|| panic!("{flag} missing in {a:?}"));
@@ -110,7 +107,7 @@ mod tests {
     }
 
     fn config(source: Source, resolution: u32, fps: u32, kbps: u32) -> StreamConfig {
-        StreamConfig { source, codec: CodecChoice::Auto, resolution, fps, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], transport: Transport::Server, advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
+        StreamConfig { source, codec: CodecChoice::Auto, resolution, fps, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
     }
 
     #[test]

@@ -1,1 +1,1 @@
-{ "type": "playback", "fps": 88.5, "freezes": 2, "freezeMs": 1400, "lost": 120, "jitterMs": 12, "rttMs": 180, "dropped": 30, "decodeMs": 4.2, "bufferMs": 55, "bufferTargetMs": 62, "bufferMinMs": 48 }
+{ "type": "playback", "fps": 88.5, "freezes": 2, "freezeMs": 1400, "lost": 4, "packets": 1496, "jitterMs": 12, "rttMs": 180, "dropped": 1, "frames": 177, "decodeMs": 4.2, "bufferMs": 55, "bufferTargetMs": 62, "bufferMinMs": 48 }

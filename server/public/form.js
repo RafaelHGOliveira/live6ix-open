@@ -23,12 +23,11 @@ export function lockedBox(config, state) {
   return config?.replay === true ? null : 'transmit';
 }
 
-// Why Auto-lower can't run (live-bitrate spec 8), '' when it can. It reads the relay's wait and changes the
+// Why Auto-lower can't run (live-bitrate spec 8), '' when it can. It reads the upload's wait and changes the
 // bitrate inside the running encoder (on air, or the one Auto picks). Transmit off counts only with Replay on:
 // both off is no mode, and the page says so beside its boxes.
 export function lowerBitrateBlock(config, encoder) {
   if (config?.transmit === false && config.replay) return 'Nothing is uploaded in Replay only: the bitrate stays.';
-  if (config?.transport === 'direct') return 'No relay in P2P: nothing to measure.';
   return encoder && !encoder.reconfigures ? 'This encoder restarts to change the bitrate.' : '';
 }
 
@@ -44,29 +43,26 @@ export function hotkeyFromEvent(e) {
   return validHotkey(combo) ? combo : null;
 }
 
-// How the page shows it: `⌃⌥R` on the Mac, `Win` for Meta elsewhere.
-export function hotkeyLabel(combo, mac) {
-  if (!mac) return combo.replace('Meta+', 'Win+');
-  return combo.replace('Ctrl+', '⌃').replace('Alt+', '⌥').replace('Shift+', '⇧').replace('Meta+', '⌘');
+// How the page shows it: `Win` for Meta.
+export function hotkeyLabel(combo) {
+  return combo.replace('Meta+', 'Win+');
 }
 
 export const sourceValue = (source) => (source.type === 'monitor' ? `monitor:${source.index}` : `${source.type}:${source.id}`);
 
-// "monitor:1", "window:0x…" or "game:lol" back to a source; anything else (the "pick a source" placeholder) is null.
+// "monitor:1" or "window:0x…" back to a source; anything else (the "pick a source" placeholder) is null.
 export function parseSource(value) {
   const i = value.indexOf(':');
   const type = value.slice(0, i);
   const rest = value.slice(i + 1);
   if (type === 'monitor' && /^\d+$/.test(rest)) return { type: 'monitor', index: Number(rest) };
-  if ((type === 'window' || type === 'game') && rest) return { type, id: rest };
+  if (type === 'window' && rest) return { type, id: rest };
   return null;
 }
 
 export function sourceAvailable(source, inventory) {
   if (!source || !inventory) return false;
   if (source.type === 'monitor') return inventory.monitors.some((m) => m.index === source.index);
-  // A game is listed while one of its windows is open (issue #35); an older app sends no `games`.
-  if (source.type === 'game') return (inventory.games ?? []).some((g) => g.id === source.id);
   return inventory.windows.some((w) => w.id === source.id);
 }
 
@@ -95,7 +91,7 @@ export function micDeviceOptions(microphones, device) {
   return options;
 }
 // What the page draws: the select shows while the microphone goes to the stream, for an app that
-// lists microphones (not the Mac, not an older app).
+// lists microphones (not an older app).
 export function micDeviceView(inventory, config) {
   const microphones = inventory?.microphones;
   return {
@@ -110,25 +106,17 @@ export function micDeviceField(inventory, value) {
   return value || null;
 }
 
-// App sound (spec #38): a window or game Source airs only that app's sound, and the exclusion list
-// doesn't apply (disabled, kept saved). The app as { id, line }, named by the window's executable
-// or the game's name, or null when the list applies, or isn't shown (no process loopback).
+// App sound (spec #38): a window Source airs only that app's sound, and the exclusion list
+// doesn't apply (disabled, kept saved). The app as { id, line }, named by the window's executable,
+// or null when the list applies, or isn't shown (no process loopback).
 // `previous` is the last result: the app resolved for a Source stays while it is the Source, as the
-// app keeps it on air (`OnAir::sound`), so a refresh that drops the window or closes the game, or
-// lists the window under another executable, changes nothing.
+// app keeps it on air (`OnAir::sound`), so a refresh that drops the window, or lists it under
+// another executable, changes nothing.
 export function appSound(source, inventory, previous = null) {
-  if ((source?.type !== 'window' && source?.type !== 'game') || !inventory?.processLoopback) return null;
-  const line = (app) => ({ id: source.id, line: `Only ${app}'s sound goes on air` });
-  if (source.type === 'game') {
-    // `games` lists open games only; a closed one is App sound too, unnamed until the page sees it
-    // open (a reload while it is closed). The app keeps only games it knows as the Source.
-    const name = (inventory.games ?? []).find((g) => g.id === source.id)?.name;
-    if (name) return line(name);
-    return previous?.id === source.id ? previous : line('the game');
-  }
+  if (source?.type !== 'window' || !inventory?.processLoopback) return null;
   if (previous?.id === source.id) return previous;
   const exe = inventory.windows.find((w) => w.id === source.id)?.exe;
-  return exe ? line(exe) : null;
+  return exe ? { id: source.id, line: `Only ${exe}'s sound goes on air` } : null;
 }
 
 // The exclusions the form sends: the list's checked rows while it applies, else null, and
@@ -155,7 +143,6 @@ export function formConfig(fields, current) {
     microphone: fields.microphone,
     ...(device ? { microphoneDevice: device } : {}),
     exclusions: (fields.exclusions ?? current.exclusions).slice(0, MAX_EXCLUSIONS),
-    transport: fields.transport === 'direct' ? 'direct' : 'server',
     ...(advanced ? { advanced } : {}),
     // Off and 5 minutes aren't written, as the app doesn't: an app without Replay never hears of them.
     ...(fields.replay ? { replay: true } : {}),
@@ -172,14 +159,12 @@ export function startBlocker(config, inventory) {
   if (!config || !inventory) return 'Waiting for the app\'s lists.';
   if (bothOff(config)) return BOTH_OFF;
   if (sourceAvailable(config.source, inventory)) return null;
-  return {
-    window: 'The selected window is no longer open. Pick a screen or window.',
-    game: 'The selected game is not open. Open it, or pick a screen or window.',
-  }[config.source.type] ?? 'The selected screen is not connected. Pick a screen or window.';
+  return config.source.type === 'window' ? 'The selected window is no longer open. Pick a screen or window.'
+    : 'The selected screen is not connected. Pick a screen or window.';
 }
 
 const canonical = (c) => JSON.stringify([
-  c.source.type, c.source.index ?? c.source.id, c.codec, c.resolution, c.fps, c.bitrateKbps, c.bitrateFromTable === true, c.microphone, c.exclusions, c.transport ?? 'server', advancedFromFields(advancedFields(c.advanced)) ?? null,
+  c.source.type, c.source.index ?? c.source.id, c.codec, c.resolution, c.fps, c.bitrateKbps, c.bitrateFromTable === true, c.microphone, c.exclusions, advancedFromFields(advancedFields(c.advanced)) ?? null,
   c.lowerBitrate !== false, // missing (an older app or saved config) is on
   c.replay === true, c.replayMinutes ?? DEFAULT_REPLAY_MINUTES, c.replayHotkey ?? DEFAULT_HOTKEY, // missing: off, 5 minutes, the default
   c.transmit !== false, // missing is on

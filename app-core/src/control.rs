@@ -1,25 +1,20 @@
-//! The window (plan 4 of the app-host-window spec) or the headless stdin (spec 6) on one side, the
-//! session loop on the other (spec 2026-10-10-app-host-window 4.3).
+//! The Host page's control socket (`local`), the window or the headless stdin (spec 6) on one side,
+//! the session loop on the other (spec 2026-10-10-app-host-window 4.3).
+use crate::direct::Reader;
 use crate::preview::Still;
-use crate::protocol::{AnnounceMode, AnnounceState, HostCount, Inventory, State, StreamConfig, Viewer};
+use crate::reports::Report;
+use crate::room::Declared;
+use crate::protocol::{HostCount, Inventory, State, StreamConfig, Viewer};
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-/// What the broadcaster asks of the session. Works whenever the session exists, connected or not.
+/// What the broadcaster asks of the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Configure(StreamConfig),
     Start,
     Stop,
     RefreshInventory,
-    /// live-control's own (its announcer): sent as is while connected, dropped with a warning offline.
-    Announce { mode: AnnounceMode, remembered: bool },
-    DiscordChannel { guild: String, channel: Option<String> },
-    /// Unlink (spec 5.6): `discord_link` with no username, for live-control's announcer.
-    DiscordUnlink,
-    /// Log in with Discord (spec 3.5): the session asks live-control for a `/discord/start` link and
-    /// opens it in the browser; `Event::DiscordLogin` tells whether it did.
-    DiscordLogin,
     /// Whether the window shows (Windows: not minimized): the preview's capture runs only then (spec 5.4).
     Visible(bool),
     /// Saves the Replay buffer; `Event::ReplayResult` says how it went.
@@ -27,10 +22,17 @@ pub enum Command {
     /// The host page's Choose folder: the app's native picker. Never from stdin: a headless run sets
     /// `clips_dir` in `config.json`.
     ChooseClipsFolder,
+    /// The Host page's End stream: the Stream stops and the session returns, which quits the App.
+    Quit,
+    /// Every Viewer socket's last `capabilities`, in the order they joined (`network`, issue #27):
+    /// Auto's Audience and the host `count` and `viewers`.
+    Room(Vec<Declared>),
+    /// A watching Viewer socket's stats report (`network`, issue #29): Auto-lower's signal.
+    Report { socket: u64, report: Report },
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the
-/// wire message of the same name, so an `event` line reads like what the host page received.
+/// wire message of the same name, so an `event` line reads like what the host page receives.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -38,7 +40,6 @@ pub enum Event {
     State(State),
     Count(HostCount),
     Viewers { viewers: Vec<Viewer> },
-    AnnounceState(AnnounceState),
     /// The encoder line's sample, about every 2 s while FFmpeg makes frames (stats.json's shape).
     Stats {
         encoder: String,
@@ -57,16 +58,23 @@ pub enum Event {
         #[serde(rename = "bitrateKbps", skip_serializing_if = "Option::is_none")]
         bitrate_kbps: Option<u32>,
     },
-    /// The control socket came up or went down (spec 5.2: "Server connection lost. Reconnecting…").
-    Online { online: bool },
-    /// live-control ended the session (ended.json's shape); the app makes a new one or stops.
-    Ended { reason: String },
-    /// The Discord login link opened in the browser, or none could be had (spec 3.5).
-    DiscordLogin { ok: bool },
     /// How a save went (replay_result.json's shape).
     ReplayResult { ok: bool, message: String },
     /// Where Clips go now: the headless stdout only, no wire message (issue #51).
     ClipsFolder { path: String },
+    /// Where the Host page is (`local::Local::url`): the headless stdout only, no wire message, so
+    /// a script finds the control socket.
+    HostPage { url: String },
+    /// The viewer link (`network::Network::link`, issue #27): the Host page shows it with Copy, and
+    /// headless prints it.
+    Link { url: String },
+    /// Who can watch, the Paths tried and the links (`reach::State`, reach.json, issue #30): the
+    /// Host page shows its text by the link.
+    Reach(crate::reach::State),
+    /// Where a Viewer's WHEP goes: the running MediaMTX, or none while nothing runs (`network`).
+    /// Never printed nor sent: it holds MediaMTX's read secret.
+    #[serde(skip)]
+    Reader(Option<Reader>),
     /// The preview's latest still (spec 5.4). Never printed: a JPEG is no stdout line.
     #[serde(skip)]
     Thumbnail(Still),
@@ -76,6 +84,16 @@ pub enum Event {
 pub struct Control {
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub events: mpsc::UnboundedSender<Event>,
+}
+
+/// Every event to each of `outs` (the Host pages' listener and the network listener), until the
+/// session's senders are gone.
+pub async fn fan_out(mut events: mpsc::UnboundedReceiver<Event>, outs: Vec<mpsc::UnboundedSender<Event>>) {
+    while let Some(event) = events.recv().await {
+        for out in &outs {
+            let _ = out.send(event.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -93,9 +111,7 @@ mod tests {
         let count: HostCount = serde_json::from_value(value("count-host")).unwrap();
         assert_eq!(serde_json::to_value(Event::Count(count)).unwrap(), value("count-host"));
         let viewers: Vec<Viewer> = serde_json::from_value(value("viewers")["viewers"].clone()).unwrap();
-        assert_eq!(serde_json::to_value(Event::Viewers { viewers }).unwrap(), value("viewers"), "discord only when true");
-        let announce: AnnounceState = serde_json::from_value(value("announce_state")).unwrap();
-        assert_eq!(serde_json::to_value(Event::AnnounceState(announce)).unwrap(), value("announce_state"), "chat.error only when set");
+        assert_eq!(serde_json::to_value(Event::Viewers { viewers }).unwrap(), value("viewers"));
         let state: State = serde_json::from_value(value("state")).unwrap();
         assert_eq!(serde_json::to_value(Event::State(state)).unwrap(), value("state"));
         let inventory: Inventory = serde_json::from_value(value("inventory")).unwrap();
@@ -111,10 +127,10 @@ mod tests {
         assert_eq!(serde_json::to_value(stats).unwrap(), value("stats"), "the page's stats.json");
         let old = Event::Stats { encoder: "av1_nvenc".into(), fps: 59.8, dropped: 0, speed: None, sent_kbps: None, send_wait: None, encoder_use: None, encoder_others: None, bitrate_kbps: None };
         assert_eq!(serde_json::to_value(old).unwrap(), serde_json::json!({ "type": "stats", "encoder": "av1_nvenc", "fps": 59.8, "dropped": 0 }), "None fields left out");
-        assert_eq!(serde_json::to_value(Event::Ended { reason: "app_closed".into() }).unwrap(), value("ended"));
-        assert_eq!(serde_json::to_value(Event::Online { online: false }).unwrap(), serde_json::json!({ "type": "online", "online": false }));
-        assert_eq!(serde_json::to_value(Event::DiscordLogin { ok: true }).unwrap(), serde_json::json!({ "type": "discord_login", "ok": true }));
         assert_eq!(serde_json::to_value(Event::ReplayResult { ok: true, message: "Clip saved: League of Legends, 5:00".into() }).unwrap(), value("replay_result"));
+        assert_eq!(serde_json::to_value(Event::HostPage { url: "http://127.0.0.1:1/abcdefghij#k".into() }).unwrap(), serde_json::json!({ "type": "host_page", "url": "http://127.0.0.1:1/abcdefghij#k" }));
+        assert_eq!(serde_json::to_value(Event::Link { url: "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".into() }).unwrap(), value("link"), "the Host page's link.json");
+        assert!(serde_json::to_value(Event::Reader(None)).is_err(), "MediaMTX's secret is never a line");
         assert_eq!(serde_json::to_value(Event::ClipsFolder { path: "C:\\Users\\ana\\Videos\\Live6ix".into() }).unwrap(), serde_json::json!({ "type": "clips_folder", "path": "C:\\Users\\ana\\Videos\\Live6ix" }));
         let still = crate::preview::Still { source: crate::protocol::Source::Monitor { index: 0 }, jpeg: None, at: 0 };
         assert!(serde_json::to_value(Event::Thumbnail(still)).is_err(), "a still is never a stdout line");

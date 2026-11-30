@@ -1,0 +1,101 @@
+// The Windows e2e of issue #26: the real App, headless, driven over its local control WebSocket the
+// way the Host page drives it. Windows only (real capture, FFmpeg and MediaMTX): it does not run in
+// the Linux suite.
+//
+//   node app/tests/host-page-e2e.mjs [path\to\Live6ix.exe]
+//
+// Needs Node 22 or later (its WebSocket), a built App (`cargo build` in app/; default
+// app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
+// - the App prints the Host page's address, on 127.0.0.1, and serves the page there;
+// - the listener refuses the same port on every other address of this PC;
+// - Start goes on air (FFmpeg publishing RTSP to the App's MediaMTX), Pause stops, Resume goes
+//   on air again, and End stream tells the page `ended` and quits the App with code 0.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { networkInterfaces } from 'node:os';
+import { connect } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.exe', import.meta.url));
+const ON_AIR_MS = 30000;
+const STEP_MS = 10000;
+
+const app = spawn(exe, [], {
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1' },
+  stdio: ['pipe', 'pipe', 'inherit'],
+});
+const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));
+let hostPage = null;
+const gotHostPage = new Promise((resolve) => {
+  createInterface({ input: app.stdout }).on('line', (line) => {
+    if (!line.startsWith('event ')) return;
+    const event = JSON.parse(line.slice('event '.length));
+    if (event.type === 'host_page' && !hostPage) resolve(hostPage = event.url);
+  });
+});
+
+const within = (ms, promise, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`no ${what} in ${ms} ms`)), ms))]);
+
+function refused(host, port) {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    socket.on('connect', () => { socket.destroy(); resolve(false); });
+    socket.on('error', () => resolve(true));
+  });
+}
+
+try {
+  const url = new URL(await within(STEP_MS * 6, gotHostPage, 'host_page line'));
+  assert.equal(url.hostname, '127.0.0.1', 'the Host page is on loopback');
+  const key = decodeURIComponent(url.hash.slice(1));
+  const page = url.pathname.slice(1);
+  const served = await fetch(new URL(url.pathname, url));
+  assert.equal(served.status, 200);
+  assert.match(await served.text(), /src="\/static\/page\.js"/);
+
+  const others = Object.values(networkInterfaces()).flat().filter((a) => a && !a.internal && a.family === 'IPv4').map((a) => a.address);
+  for (const address of others) assert.ok(await refused(address, Number(url.port)), `${address}:${url.port} took a connection`);
+  console.log(`refused on ${others.length ? others.join(', ') : 'no other address (none found)'}`);
+
+  const ws = new WebSocket(`ws://${url.host}/api/ws/${page}`);
+  const waiting = [];
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
+  });
+  const next = (test, ms, what) => within(ms, new Promise((resolve) => waiting.push({ test, resolve })), what);
+  const send = (m) => ws.send(JSON.stringify(m));
+  const state = (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`);
+  await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
+
+  const ok = next((m) => m.type === 'hello_ok', STEP_MS, 'hello_ok');
+  const stopped = state('stopped', STEP_MS * 6);
+  send({ type: 'hello', role: 'host', secret: key });
+  await ok;
+  const first = await stopped;
+  assert.equal(first.connected, true);
+  send({ type: 'configure', config: { ...first.config, source: { type: 'monitor', index: 0 }, transmit: true } });
+
+  send({ type: 'start' });
+  await state('streaming', ON_AIR_MS);
+  console.log('Start: on air');
+  send({ type: 'stop' });
+  await state('stopped', STEP_MS);
+  console.log('Pause: stopped');
+  send({ type: 'start' });
+  await state('streaming', ON_AIR_MS);
+  console.log('Resume: on air');
+
+  const ended = next((m) => m.type === 'ended', STEP_MS, 'ended');
+  send({ type: 'quit' });
+  assert.deepEqual(await ended, { type: 'ended', reason: 'app_closed' });
+  assert.equal(await within(STEP_MS, exited, 'exit'), 0, 'End stream quits the App');
+  console.log('End stream: the App quit');
+  console.log('ok');
+} catch (e) {
+  app.kill();
+  console.error(e);
+  process.exitCode = 1;
+}
