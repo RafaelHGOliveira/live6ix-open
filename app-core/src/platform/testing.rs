@@ -3,6 +3,7 @@
 //! its lines.
 use super::{Failed, Job, Media, Platform, Slot, Thumbnails, Transmitter, Ui};
 use crate::chime::Tone;
+use crate::direct::Endpoint;
 use crate::hotkey::{self, Combo};
 use crate::on_air::Sound;
 use crate::preview::Still;
@@ -114,6 +115,8 @@ impl Drop for TestHotkey {
 pub struct TestJob {
     /// How many transmitters of this job were stopped.
     pub stops: AtomicUsize,
+    /// The codec of each transmitter of this job, in the order they started: what went on air.
+    pub codecs: Mutex<Vec<Codec>>,
 }
 
 impl Job for TestJob {
@@ -160,7 +163,8 @@ pub struct TestTransmitter {
 }
 
 impl Transmitter<TestPlatform> for TestTransmitter {
-    fn start(settings: Arc<Settings>, job: Arc<TestJob>, config: StreamConfig, sound: Sound, _encoder: Encoder, _status: mpsc::UnboundedSender<Status>) -> Self {
+    fn start(settings: Arc<Settings>, job: Arc<TestJob>, config: StreamConfig, sound: Sound, encoder: Encoder, _status: mpsc::UnboundedSender<Status>) -> Self {
+        job.codecs.lock().unwrap().push(encoder.codec);
         TestTransmitter { audio_on_air: AtomicBool::new(true), bitrate_on_air: AtomicBool::new(true), bitrates: Mutex::new(Vec::new()), source: config.source, bitrate_kbps: config.bitrate_kbps, sounds: Mutex::new(vec![sound]), job, replay: settings.replay.is_some(), stream: settings.stream }
     }
 
@@ -204,11 +208,86 @@ impl Media<TestPlatform> for TestMedia {
         self.rtsp
     }
 
+    /// The fake WHEP every test MediaMTX shares (`FAKE_WHEP`).
+    fn endpoint(&self) -> Endpoint {
+        // The App installs it in main; reqwest's client needs one.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Endpoint::new(0, *FAKE_WHEP, FAKE_WHEP_SECRET)
+    }
+
     async fn exited(&mut self) -> String {
         std::future::pending().await
     }
 
     async fn stop(self) {}
+}
+
+/// The read secret of every test MediaMTX.
+pub const FAKE_WHEP_SECRET: &str = "test-secret";
+
+/// One request the fake WHEP got.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhepRequest {
+    pub method: String,
+    pub path: String,
+    pub authorization: String,
+    pub body: String,
+}
+
+/// Every request the fake WHEP got, from every test (each test's Live has a path of its own).
+pub static WHEP_REQUESTS: Mutex<Vec<WhepRequest>> = Mutex::new(Vec::new());
+
+/// A MediaMTX's WHEP on loopback, as far as the network listener sees it: a POST to
+/// `/<path>/whep` gets 201 with an answer, its `Location` and `ID` (mediamtx-whep-201.json), or 400
+/// when the offer says `refuse` (a codec MediaMTX can't send); a DELETE gets 200. Its port.
+pub static FAKE_WHEP: LazyLock<u16> = LazyLock::new(|| {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the fake WHEP");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(stream) = stream else { continue };
+            std::thread::spawn(move || answer_whep(stream, n));
+        }
+    });
+    port
+});
+
+fn answer_whep(mut stream: std::net::TcpStream, n: usize) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
+    let (mut length, mut authorization) = (0, String::new());
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':').unwrap_or_default();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().unwrap_or(0),
+            "authorization" => authorization = value.trim().to_string(),
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let refuse = body.contains("refuse");
+    WHEP_REQUESTS.lock().unwrap().push(WhepRequest { method: method.clone(), path: path.clone(), authorization, body });
+    let response = if method == "POST" && !refuse {
+        let answer = "v=0\r\no=- answer\r\n";
+        format!("HTTP/1.1 201 Created\r\nContent-Type: application/sdp\r\nLocation: {path}/0b1c2d3e-0000-4000-8000-{n:012}\r\nID: session-{n}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len())
+    } else if method == "POST" {
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    } else {
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    };
+    let _ = stream.write_all(response.as_bytes());
 }
 
 /// Keeps the source it was asked for and captures nothing; a test puts stills in `slot` itself.

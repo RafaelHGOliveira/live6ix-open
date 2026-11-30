@@ -9,7 +9,8 @@ use crate::on_air::{Action, OnAir};
 use crate::platform::{Media, Platform, Slot, Thumbnails, Transmitter};
 use crate::preview::Still;
 use crate::replay::{self, ClipSource, FfmpegRemux, Folder, Replay};
-use crate::protocol::{Inventory, Source, State, StreamConfig, StreamState};
+use crate::protocol::{HostCount, Inventory, Source, State, StreamConfig, StreamState, Viewer};
+use crate::room::{self, Declared};
 use crate::stream::{Configure, Stream};
 use crate::transmitter::policy::Stats;
 use crate::transmitter::{Outputs, Publish, ReplayOutput, Settings, Status};
@@ -127,6 +128,9 @@ struct App<'a, P: Platform> {
     /// What `publish` last told `events`.
     published_inventory: Option<Inventory>,
     published_state: Option<State>,
+    /// Every Viewer socket's last `capabilities` (`Command::Room`, issue #27).
+    room: Vec<Declared>,
+    published_room: Option<(HostCount, Vec<Viewer>)>,
     /// The Replay buffer. Holds nothing unless the config's `replay` is on; a Restart keeps it.
     replay: Replay,
     /// The native picker is open.
@@ -192,6 +196,14 @@ impl<P: Platform> App<'_, P> {
             self.published_state = Some(state.clone());
             let _ = self.events.send(control::Event::State(state));
         }
+        let on_air = self.stream.codec().filter(|_| self.reported_state() == StreamState::Streaming);
+        let count = room::host_count(&self.room, &crate::bitrate::inventory_codecs(&self.inventory), on_air);
+        let viewers = room::viewers(&self.room);
+        if self.published_room.as_ref() != Some(&(count.clone(), viewers.clone())) {
+            self.published_room = Some((count.clone(), viewers.clone()));
+            let _ = self.events.send(control::Event::Count(count));
+            let _ = self.events.send(control::Event::Viewers { viewers });
+        }
     }
 
     /// Stops the current transmitter and drops what it queued on its way out (its final
@@ -212,12 +224,15 @@ impl<P: Platform> App<'_, P> {
         let dir = self.env.config_path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
         let d = <P::Media as Media<P>>::start(&binary, &dir, &self.live.publish_token, self.env.direct_loopback, &self.job).await?;
         let port = d.rtsp_port();
+        // The Viewers' WHEP goes to this one now (`network`).
+        let _ = self.events.send(control::Event::Reader(Some(direct::Reader { endpoint: d.endpoint(), path: self.live.id.clone() })));
         self.direct = Some(d);
         Ok(port)
     }
 
     async fn stop_direct(&mut self) {
         if let Some(d) = self.direct.take() {
+            let _ = self.events.send(control::Event::Reader(None));
             d.stop().await;
         }
     }
@@ -226,6 +241,7 @@ impl<P: Platform> App<'_, P> {
     /// reconnect by themselves.
     async fn on_direct_exit(&mut self, lines: String) {
         self.direct = None;
+        let _ = self.events.send(control::Event::Reader(None));
         let last = lines.lines().last().unwrap_or("no output").to_string();
         P::ui().warn(&format!("The local MediaMTX stopped: {last}"));
         if self.transmitter.is_none() || self.stream.off_air() {
@@ -489,6 +505,13 @@ impl<P: Platform> App<'_, P> {
             Command::Visible(visible) => self.visible = visible,
             Command::SaveReplay => self.save_replay(),
             Command::ChooseClipsFolder => self.choose_clips_folder(),
+            // Auto follows the Audience: down at once, back up after UPGRADE_WAIT (`OnAir::audience`).
+            Command::Room(room) => {
+                let running = self.running();
+                let action = self.on_air.audience(room::audience(&room), &self.inventory, running, Instant::now());
+                self.room = room;
+                self.act(action).await;
+            }
             // `run_session` ends for it before it gets here.
             Command::Quit => {}
         }
@@ -579,6 +602,8 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
         events,
         published_inventory: None,
         published_state: None,
+        room: Vec::new(),
+        published_room: None,
         replay,
         picking: Arc::new(AtomicBool::new(false)),
         hotkey_wanted: None,
@@ -1083,6 +1108,119 @@ mod tests {
         assert_eq!(ended, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the page hears the App closed");
     }
 
+    /// Viewers on the LAN (issue #27), at the App's boundary: scripted Viewers over the network
+    /// listener's socket and WHEP, the App headless on the test platform. The secret gates both;
+    /// a Viewer declaring fewer codecs makes Auto switch down, and back up 60 s after it leaves
+    /// (the clock faked); "N watching" and the End reach the Viewer that stays.
+    #[tokio::test]
+    async fn viewers_on_the_lan_watch_behind_the_link_secret_and_auto_follows_their_codecs() {
+        use crate::platform::testing::WHEP_REQUESTS;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let env = env("network");
+        let (commands_tx, commands) = mpsc::unbounded_channel();
+        let (events, session_events) = mpsc::unbounded_channel();
+        let ((to_local, local_events), (to_network, network_events), (to_test, mut seen)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel(), mpsc::unbounded_channel());
+        tokio::spawn(control::fan_out(session_events, vec![to_local, to_network, to_test]));
+        let _local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
+        let network = crate::network::Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+        let link = network.link_on(std::net::Ipv4Addr::LOCALHOST.into());
+        let (base, secret) = link.rsplit_once('/').unwrap();
+        let wrong: String = secret.chars().rev().collect();
+        let ws_base = base.replace("http://", "ws://");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+        let job = Arc::new(TestJob::default());
+        type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+        async fn viewer(url: String, codecs: &str, tab: &str) -> Ws {
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.send(Message::Text(fixture("hello-viewer").into())).await.unwrap();
+            let capabilities = format!(r#"{{"type":"capabilities","codecs":{codecs},"whepFailed":false,"name":"{tab}","tab":"{tab}","watching":true}}"#);
+            ws.send(Message::Text(capabilities.into())).await.unwrap();
+            ws
+        }
+        /// The next message of `ws` that `want` takes, within 2 s.
+        async fn until(ws: &mut Ws, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("in time") {
+                    Some(Ok(Message::Text(t))) => {
+                        let m: serde_json::Value = serde_json::from_str(&t).unwrap();
+                        if want(&m) {
+                            return m;
+                        }
+                    }
+                    Some(Ok(Message::Close(frame))) => return serde_json::json!({ "close": frame.map(|f| u16::from(f.code)) }),
+                    other => panic!("the socket ended: {other:?}"),
+                }
+            }
+        }
+        async fn host_count(seen: &mut mpsc::UnboundedReceiver<control::Event>, watching: u32) -> HostCount {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), seen.recv()).await.expect("the count in time") {
+                    Some(control::Event::Count(count)) if count.watching == watching => return count,
+                    Some(_) => continue,
+                    None => panic!("the events closed"),
+                }
+            }
+        }
+        let offer = |path: String| http.post(format!("{base}{path}")).header("Content-Type", "application/sdp").body("v=0 app-boundary-offer").send();
+        let script = async {
+            for url in [format!("{ws_base}/api/ws/{wrong}"), format!("{ws_base}/api/ws/"), format!("{ws_base}/api/ws/{}", &secret[..20])] {
+                assert!(tokio_tungstenite::connect_async(url.clone()).await.is_err(), "{url}: no socket");
+            }
+            assert_eq!(offer(format!("/{secret}/direct")).await.unwrap().status(), 404, "nothing on air yet");
+            commands_tx.send(Command::Start).unwrap();
+            state_event(&mut seen, StreamState::Restarting).await;
+            assert_eq!(*job.codecs.lock().unwrap(), [Codec::Av1], "Auto, nobody watching: the best the GPU passed");
+            for path in [format!("/{wrong}/direct"), "/direct".into(), "//direct".into()] {
+                assert_eq!(offer(path.clone()).await.unwrap().status(), 404, "{path}");
+            }
+            let whep = |r: &&crate::platform::testing::WhepRequest| r.body == "v=0 app-boundary-offer";
+            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 0, "no offer without the secret reached MediaMTX");
+            let answer = offer(format!("/{secret}/direct?token=")).await.unwrap();
+            assert_eq!(answer.status(), 201, "the right secret: MediaMTX's answer");
+            assert!(answer.headers()["location"].to_str().unwrap().starts_with(&format!("/{secret}/direct/")));
+            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 1);
+
+            let mut stays = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["av1","h265","h264"]"#, "Bia").await;
+            until(&mut stays, |m| m["type"] == "count" && m["watching"] == 1).await;
+            assert_eq!(host_count(&mut seen, 1).await.advice.best_common, Some(Codec::Av1));
+            assert_eq!(job.codecs.lock().unwrap().len(), 1, "a Viewer that decodes everything changes nothing");
+            let mut leaves = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["h264"]"#, "Ana").await;
+            let count = until(&mut stays, |m| m["type"] == "count" && m["watching"] == 2).await;
+            assert_eq!(count["viewers"], serde_json::json!([{ "name": "Bia", "you": true }, { "name": "Ana" }]), "N watching, and who");
+            let count = host_count(&mut seen, 2).await;
+            assert_eq!(*job.codecs.lock().unwrap(), [Codec::Av1, Codec::H264], "Ana's browser declares H.264 only: down at once");
+            assert_eq!(count.advice.blocked.iter().map(|b| (b.codec, b.names.clone())).collect::<Vec<_>>(), [(Codec::Av1, vec!["Ana".to_string()]), (Codec::H265, vec!["Ana".to_string()])]);
+
+            leaves.close(None).await.unwrap();
+            until(&mut stays, |m| m["type"] == "count" && m["watching"] == 1).await;
+            host_count(&mut seen, 1).await;
+            tokio::time::pause();
+            tokio::time::advance(crate::on_air::UPGRADE_WAIT - Duration::from_secs(1)).await;
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(job.codecs.lock().unwrap().len(), 2, "not before the 60 s");
+            tokio::time::advance(Duration::from_secs(2)).await;
+            for _ in 0..50 {
+                if job.codecs.lock().unwrap().len() == 3 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(*job.codecs.lock().unwrap(), [Codec::Av1, Codec::H264, Codec::Av1], "back up 60 s after Ana left");
+            tokio::time::resume();
+            commands_tx.send(Command::Quit).unwrap();
+            stays
+        };
+        let ((), mut stays) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(session_loop(&env, job.clone(), Control { commands, events }, &mut shutdown), script) }).await.expect("End stream ended the session");
+        network.end().await;
+        assert_eq!(until(&mut stays, |m| m["type"] == "ended").await, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the End reaches the Viewer");
+        assert_eq!(until(&mut stays, |_| false).await, serde_json::json!({ "close": 1000 }));
+    }
+
     #[tokio::test]
     async fn shutdown_while_live_stops_the_stream_and_ends_the_session() {
         let env = env("shutdown-live");
@@ -1141,6 +1279,8 @@ mod tests {
             events,
             published_inventory: None,
             published_state: None,
+            room: Vec::new(),
+            published_room: None,
             replay: Replay::new(Duration::from_secs(300)),
             picking: Arc::new(AtomicBool::new(false)),
             hotkey_wanted: None,
@@ -1641,6 +1781,8 @@ mod tests {
         s.publish();
         assert!(matches!(events.try_recv(), Ok(control::Event::Inventory(_))));
         assert!(matches!(events.try_recv(), Ok(control::Event::State(State { state: StreamState::Stopped, .. }))));
+        assert!(matches!(events.try_recv(), Ok(control::Event::Count(HostCount { watching: 0, .. }))), "nobody yet");
+        assert!(matches!(events.try_recv(), Ok(control::Event::Viewers { viewers }) if viewers.is_empty()));
         assert!(events.try_recv().is_err());
         s.publish();
         assert!(events.try_recv().is_err(), "nothing changed, nothing told");

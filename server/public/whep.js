@@ -1,5 +1,9 @@
-// The media path of the pages: WHEP to the app's own MediaMTX, through live-control's relay to it.
+// The media path of the pages: WHEP to the App's own MediaMTX, through the App's network listener.
 export const STUN = 'stun:stun.cloudflare.com:3478';
+
+// The ids a page's path names: the Host page's (10 characters, the App's local listener) or the Link
+// secret of a Viewer link (26, 130 bits: the network listener, issue #27).
+export const validId = (id) => /^(?:[a-z2-7]{10}|[a-z2-7]{26})$/.test(id);
 
 // The WHEP endpoint of a live.
 export const whepPath = (id) => `/${id}/direct`;

@@ -1,6 +1,8 @@
 //! The Host page's control socket (`local`), the window or the headless stdin (spec 6) on one side,
 //! the session loop on the other (spec 2026-10-10-app-host-window 4.3).
+use crate::direct::Reader;
 use crate::preview::Still;
+use crate::room::Declared;
 use crate::protocol::{HostCount, Inventory, State, StreamConfig, Viewer};
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -21,6 +23,9 @@ pub enum Command {
     ChooseClipsFolder,
     /// The Host page's End stream: the Stream stops and the session returns, which quits the App.
     Quit,
+    /// Every Viewer socket's last `capabilities`, in the order they joined (`network`, issue #27):
+    /// Auto's Audience and the host `count` and `viewers`.
+    Room(Vec<Declared>),
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the
@@ -57,6 +62,13 @@ pub enum Event {
     /// Where the Host page is (`local::Local::url`): the headless stdout only, no wire message, so
     /// a script finds the control socket.
     HostPage { url: String },
+    /// The viewer link (`network::Network::link`, issue #27): the Host page shows it with Copy, and
+    /// headless prints it.
+    Link { url: String },
+    /// Where a Viewer's WHEP goes: the running MediaMTX, or none while nothing runs (`network`).
+    /// Never printed nor sent: it holds MediaMTX's read secret.
+    #[serde(skip)]
+    Reader(Option<Reader>),
     /// The preview's latest still (spec 5.4). Never printed: a JPEG is no stdout line.
     #[serde(skip)]
     Thumbnail(Still),
@@ -66,6 +78,16 @@ pub enum Event {
 pub struct Control {
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub events: mpsc::UnboundedSender<Event>,
+}
+
+/// Every event to each of `outs` (the Host pages' listener and the network listener), until the
+/// session's senders are gone.
+pub async fn fan_out(mut events: mpsc::UnboundedReceiver<Event>, outs: Vec<mpsc::UnboundedSender<Event>>) {
+    while let Some(event) = events.recv().await {
+        for out in &outs {
+            let _ = out.send(event.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -101,6 +123,8 @@ mod tests {
         assert_eq!(serde_json::to_value(old).unwrap(), serde_json::json!({ "type": "stats", "encoder": "av1_nvenc", "fps": 59.8, "dropped": 0 }), "None fields left out");
         assert_eq!(serde_json::to_value(Event::ReplayResult { ok: true, message: "Clip saved: League of Legends, 5:00".into() }).unwrap(), value("replay_result"));
         assert_eq!(serde_json::to_value(Event::HostPage { url: "http://127.0.0.1:1/abcdefghij#k".into() }).unwrap(), serde_json::json!({ "type": "host_page", "url": "http://127.0.0.1:1/abcdefghij#k" }));
+        assert_eq!(serde_json::to_value(Event::Link { url: "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".into() }).unwrap(), value("link"), "the Host page's link.json");
+        assert!(serde_json::to_value(Event::Reader(None)).is_err(), "MediaMTX's secret is never a line");
         assert_eq!(serde_json::to_value(Event::ClipsFolder { path: "C:\\Users\\ana\\Videos\\Live6ix".into() }).unwrap(), serde_json::json!({ "type": "clips_folder", "path": "C:\\Users\\ana\\Videos\\Live6ix" }));
         let still = crate::preview::Still { source: crate::protocol::Source::Monitor { index: 0 }, jpeg: None, at: 0 };
         assert!(serde_json::to_value(Event::Thumbnail(still)).is_err(), "a still is never a stdout line");

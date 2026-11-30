@@ -37,7 +37,7 @@ const MAX_SECRET: usize = 128;
 const MAX_REJECTED: usize = 300;
 
 /// The page's files (`server/public`), built into the App: the Release zip carries no page folder.
-const FILES: &[(&str, &[u8])] = &[
+pub(crate) const FILES: &[(&str, &[u8])] = &[
     ("advice.js", include_bytes!("../../server/public/advice.js")),
     ("apple-touch-icon.png", include_bytes!("../../server/public/apple-touch-icon.png")),
     ("bitrate.js", include_bytes!("../../server/public/bitrate.js")),
@@ -67,7 +67,7 @@ const FILES: &[(&str, &[u8])] = &[
     ("zoom.js", include_bytes!("../../server/public/zoom.js")),
 ];
 
-fn content_type(name: &str) -> &'static str {
+pub(crate) fn content_type(name: &str) -> &'static str {
     match name.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
@@ -105,6 +105,7 @@ struct Hub {
     state: Option<String>,
     count: Option<String>,
     viewers: Option<String>,
+    link: Option<String>,
 }
 
 struct Page {
@@ -170,15 +171,20 @@ impl Drop for Local {
 
 /// The page's id: 10 characters of `[a-z2-7]`, the shape page.js takes.
 fn page_id() -> String {
+    base32(10)
+}
+
+/// `chars` characters of `[a-z2-7]`, 5 random bits each (a byte's low 5 bits: 256 is a multiple of 32).
+pub(crate) fn base32(chars: usize) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
-    random_bytes(10).iter().map(|b| ALPHABET[usize::from(b % 32)] as char).collect()
+    random_bytes(chars).iter().map(|b| ALPHABET[usize::from(b % 32)] as char).collect()
 }
 
 fn random_hex(bytes: usize) -> String {
     random_bytes(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random_bytes(n: usize) -> Vec<u8> {
+pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
     use ring::rand::SecureRandom;
     let mut b = vec![0u8; n];
     ring::rand::SystemRandom::new().fill(&mut b).expect("random numbers from the OS");
@@ -194,9 +200,10 @@ fn wire(event: &Event) -> Option<(Option<&'static str>, String)> {
         Event::State(_) => Some("state"),
         Event::Count(_) => Some("count"),
         Event::Viewers { .. } => Some("viewers"),
+        Event::Link { .. } => Some("link"),
         Event::Stats { .. } | Event::ReplayResult { .. } => None,
         Event::Thumbnail(still) => return preview::to_page(still).map(|m| (None, serde_json::to_string(&m).expect("messages serialize"))),
-        Event::ClipsFolder { .. } | Event::HostPage { .. } => return None,
+        Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Reader(_) => return None,
     };
     let mut value = serde_json::to_value(event).expect("events serialize");
     if let Event::State(_) = event {
@@ -214,6 +221,7 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
             Some("state") => hub.state = Some(text.clone()),
             Some("count") => hub.count = Some(text.clone()),
             Some("viewers") => hub.viewers = Some(text.clone()),
+            Some("link") => hub.link = Some(text.clone()),
             _ => {}
         }
         for page in &hub.pages {
@@ -249,7 +257,7 @@ impl Shared {
     fn join(&self, page: mpsc::UnboundedSender<Out>) -> u64 {
         let mut hub = self.hub.lock().unwrap();
         let _ = page.send(Out::Text(r#"{"type":"hello_ok"}"#.into()));
-        for kept in [&hub.inventory, &hub.state, &hub.count, &hub.viewers].into_iter().flatten() {
+        for kept in [&hub.inventory, &hub.state, &hub.count, &hub.viewers, &hub.link].into_iter().flatten() {
             let _ = page.send(Out::Text(kept.clone()));
         }
         hub.next += 1;
@@ -306,15 +314,15 @@ impl Shared {
 }
 
 /// Compared in a time that doesn't depend on where the two first differ.
-fn same_secret(given: &str, key: &str) -> bool {
+pub(crate) fn same_secret(given: &str, key: &str) -> bool {
     given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn file(name: &str, extra: &[(header::HeaderName, &'static str)]) -> Response {
+pub(crate) fn file(name: &str, extra: &[(header::HeaderName, &'static str)]) -> Response {
     let Some((_, bytes)) = FILES.iter().find(|(n, _)| *n == name) else { return not_found() };
     let mut response = (*bytes).into_response();
     let headers = response.headers_mut();
@@ -350,7 +358,7 @@ async fn socket(State(shared): State<Arc<Shared>>, Path(page): Path<String>, hea
     upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |ws| run_page(ws, shared))
 }
 
-async fn close(ws: &mut (impl SinkExt<Message> + Unpin), code: u16) {
+pub(crate) async fn close(ws: &mut (impl SinkExt<Message> + Unpin), code: u16) {
     let _ = ws.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))).await;
 }
 
@@ -540,12 +548,15 @@ mod tests {
         events.send(Event::Inventory(inventory)).unwrap();
         events.send(Event::State(state.clone())).unwrap();
         events.send(Event::ClipsFolder { path: "C:\\clips".into() }).unwrap();
+        let link: Value = serde_json::from_str(&fixture("link")).unwrap();
+        events.send(Event::Link { url: link["url"].as_str().unwrap().into() }).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut ws = hello(&local).await;
         assert_eq!(next(&mut ws).await["type"], "inventory");
         let mut wire: Value = serde_json::from_str(&fixture("state")).unwrap();
         wire["connected"] = Value::Bool(true);
         assert_eq!(next(&mut ws).await, wire, "the state, with the App connected");
+        assert_eq!(next(&mut ws).await, link, "the viewer link, for the link field");
         assert_eq!(commands.recv().await, Some(Command::Visible(true)), "a page starts visible");
         events.send(Event::State(crate::protocol::State { state: StreamState::Stopped, ..state })).unwrap();
         assert_eq!(next(&mut ws).await["state"], "stopped", "no clips_folder line in between");

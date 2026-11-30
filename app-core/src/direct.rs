@@ -168,6 +168,27 @@ pub struct Endpoint {
     secret: Arc<str>,
 }
 
+/// Ports only: the secret never goes into a log line.
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint").field("api", &self.api).field("webrtc", &self.webrtc).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Endpoint {
+    fn eq(&self, other: &Endpoint) -> bool {
+        (self.api, self.webrtc, &self.secret) == (other.api, other.webrtc, &other.secret)
+    }
+}
+
+/// Where the network listener sends a Viewer's WHEP (issue #27): the running MediaMTX and the
+/// Live's path in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reader {
+    pub endpoint: Endpoint,
+    pub path: String,
+}
+
 impl Endpoint {
     pub fn new(api: u16, webrtc: u16, secret: &str) -> Endpoint {
         // Loopback only: never through a system proxy.
@@ -373,6 +394,10 @@ impl<P: Platform> Media<P> for Direct {
 
     fn rtsp_port(&self) -> u16 {
         Direct::rtsp_port(self)
+    }
+
+    fn endpoint(&self) -> Endpoint {
+        Direct::endpoint(self)
     }
 
     fn exited(&mut self) -> impl Future<Output = String> + Send {
