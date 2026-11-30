@@ -8,14 +8,14 @@
 ## Map
 
 - `app-core/` is the shared core, as in live6ix (crate `screen-share-core`). It builds and tests on Linux: `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` inside `app-core/`. Never run `cargo fmt`: the code isn't rustfmt-formatted.
-- `app/` is the Windows App and `app/ffmpeg/` its FFmpeg build (`.github/workflows/ffmpeg-windows.yml`). It builds only on Windows.
+- `app/` is the Windows App. It builds only on Windows. `app/ffmpeg/` is its FFmpeg, built from pinned upstream sources by `.github/workflows/ffmpeg-windows.yml` (by hand only), whose artifacts are the exe and its Corresponding Source.
 - `server/public/` holds the Host and Viewer pages, and `server/test/` their tests (`node --test server/test/*.test.js`). live-control itself didn't come along.
 - `docs/protocol/` is the WebSocket contract: fixtures the core and the page tests read.
 - The App serves the Host page itself on 127.0.0.1 (`app-core/src/local.rs`, which builds `server/public/` in: a new page file goes in its `FILES`). `app/tests/host-page-e2e.mjs` drives the real App over it, on Windows only.
 - The App serves the Viewers on every interface (`app-core/src/network.rs`, issue #27): the Viewer page, WHEP proxied to its MediaMTX and the Viewer socket, all under the Link secret. `app-core/src/room.rs` turns the Viewers' `capabilities` into Auto's Audience and the host's `count` and `viewers`. `app-core/src/reports.rs` turns their `playback` reports (every 2 s) into Auto-lower's signal (issue #29). `app/tests/viewer-e2e.mjs` watches the real App with headless Chromium, on Windows only.
 - `app-core/src/reach/` is the Reach module (issue #30): ports and the Link secret in; the Reach, the links and `stop` out. Its checks (STUN, the router's WAN over UPnP IGD or NAT-PMP, global IPv6) run at launch and on a network change; its tests run against the loopback stand-ins in `reach/stand_ins.rs`, which the Paths (#31, #32, #33) reuse. The STUN servers come from `config.json`'s `stun_servers`, never the Host page. The Mapped path (`reach/mapped.rs`, #31) maps both ports over UPnP IGD, NAT-PMP, then PCP, tested against `stand_ins::router`; `Reach::follow` drops MediaMTX's mapping while MediaMTX doesn't run, and `stop` (or a drop) removes the rest.
 - `app/mediamtx.json` is the one pin of the MediaMTX release (version, official Windows asset, SHA-256): the notices, the zip and the release read it.
-- Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`, `ffmpeg-sources.invalid`). The TLS relay is gone (#25), and the update key is a placeholder whose private half is gone.
+- Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`). The TLS relay is gone (#25), and the update key is a placeholder whose private half is gone.
 - Commit messages in English, with no `Co-Authored-By` line of any agent.
 
 ## Agent skills

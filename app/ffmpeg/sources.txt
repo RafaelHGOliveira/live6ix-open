@@ -1,9 +1,13 @@
-# The app's FFmpeg sources (spec 2026-10-14-own-ffmpeg-build-design.md section 6): URL, then sha256.
-# build.sh downloads and checks each one. The files are those of BtbN/FFmpeg-Builds 9acad4a; the host
-# is a placeholder (`.invalid`, RFC 2606) until this repo publishes them itself (ADR 0004).
-https://ffmpeg-sources.invalid/FFmpeg-46d8f462eeb87ee1f704d8c44a0ee24fca471ad1.tar.gz 56999ad7cdcfbe520e989e38ac763341fab71b367ef8c20434117f8d1b7204a9
-https://ffmpeg-sources.invalid/deps/50-x264_7aee4cf46b7c0eff1a5ad3d23ae43a29562065ef2866a4a883d7ad2db0fb755d.tar.xz 0b6f9de44c8bfb4b9c0ac148a34c84b6444ba81c733239f5f57b466a3ce78a7b
-https://ffmpeg-sources.invalid/deps/50-libopus_a188c018d9bc2b808f76091aaf419e1c910d45c8e477f131ff5c25cd614b4252.tar.xz db718781b89363fee1605936bea45b51fcd00c15c2f1e0f432620885b49ba1b9
-https://ffmpeg-sources.invalid/deps/50-ffnvcodec_ef2a38b483abf36f56dfe74a3ab3909ef01360a01619123b6a4cfac4eece7e28.tar.xz 672d44515808c55fd3f19db2786200ab0a5446c751a5826044ba98a9bc780a82
-https://ffmpeg-sources.invalid/deps/50-amf_7c25b9629d2f3a45b07d6701c869180793da062cf1cedbda5d281768afdb6cf0.tar.xz 0c2cfb8771cdecb7651baa9e61fa011a5459581b3297b80c25e490678a253637
-https://ffmpeg-sources.invalid/deps/50-onevpl_c67accd07bdf24795034753f097eec4331f1a1174ce643cf5bcf94cb26ddd5e4.tar.xz 6af1416aa3464df96b5abe4a368a84822c79c12d14fa193c1273065a3907d219
+# The app's FFmpeg sources, from upstream at the commits BtbN/FFmpeg-Builds 9acad4a pinned: URL, its
+# sha256, then the name fetch-sources.sh saves it under (the tree's root folder, .tar.gz). Each hash
+# was taken from the URL itself; a host that regenerates an archive differently fails the check, and
+# the release's Corresponding Source keeps the files as they were fetched.
+https://github.com/FFmpeg/FFmpeg/archive/46d8f462eeb87ee1f704d8c44a0ee24fca471ad1.tar.gz 56999ad7cdcfbe520e989e38ac763341fab71b367ef8c20434117f8d1b7204a9 FFmpeg-46d8f462eeb87ee1f704d8c44a0ee24fca471ad1.tar.gz
+https://code.videolan.org/videolan/x264/-/archive/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee/x264-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee.tar.gz d0967a1348c85dfde363bb52610403be898171493100561efa0dd05d5fd1ae50 x264-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee.tar.gz
+https://github.com/xiph/opus/archive/503d81b138d76621aae4b12786e90de48aa8db3a.tar.gz e34101b726c033be40e3f5a2695d086362d59069554ffd46800c38a13eade1f7 opus-503d81b138d76621aae4b12786e90de48aa8db3a.tar.gz
+# The model data opus's autogen.sh downloads at that commit (dnn/download_model.sh, same hash).
+https://media.xiph.org/opus/models/opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz
+https://github.com/FFmpeg/nv-codec-headers/archive/eddcea9e27f6b772057c9b3f87de2cc1737faffc.tar.gz ea251ed884765b7523e0f4fa814dfd9acd7b5dcc43878cad744b77a46b429e48 nv-codec-headers-eddcea9e27f6b772057c9b3f87de2cc1737faffc.tar.gz
+# 398 MB, almost all of it Thirdparty/ffmpeg; the build takes only amf/public/include and LICENSE.txt.
+https://github.com/GPUOpen-LibrariesAndSDKs/AMF/archive/6277e353fd625121a8f627b1d0540323ef372a49.tar.gz b4c489025e1e0da9890ac7134252604a9b9c9f314a6048393d46826294e77d09 AMF-6277e353fd625121a8f627b1d0540323ef372a49.tar.gz
+https://github.com/intel/libvpl/archive/674d015bcb294bc39fa276e99a652ea045423e82.tar.gz 9d5d3c221b9d41468e04add6855cf5eec6df06dae7be649f84e1f846c98e38fb libvpl-674d015bcb294bc39fa276e99a652ea045423e82.tar.gz
