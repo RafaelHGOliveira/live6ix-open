@@ -29,10 +29,10 @@ import { join } from "node:path";
 // Only rerun the suite: SANDCASTLE_BRANCH=<branch> SANDCASTLE_RETEST=1 npx tsx .sandcastle/main.mts
 
 const MODEL = "claude-opus-5-5"; // every agent: implementer, reviewer and fixer
-// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else medium.
+// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else high.
 type Effort = "low" | "medium" | "high";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high"];
-const EFFORT = (process.env.SANDCASTLE_EFFORT || "medium") as Effort;
+const EFFORT = (process.env.SANDCASTLE_EFFORT || "high") as Effort;
 if (!EFFORTS.includes(EFFORT)) throw new Error(`SANDCASTLE_EFFORT must be ${EFFORTS.join(", ")}; got "${EFFORT}"`);
 // Every agent is built through this helper, so the model and the effort live in one place.
 const agent = (effort: Effort = EFFORT, model: string = MODEL) => claudeCode(model, { effort });

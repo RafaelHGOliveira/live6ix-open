@@ -176,22 +176,19 @@ pub fn bottleneck(send_wait: Option<f64>) -> Bottleneck {
     }
 }
 
-/// Auto-lower steps down when a 2 s step reads this much blocked upload (live-bitrate spec 2).
-pub const LOWER_WAIT: f64 = UPLOAD_WAIT;
 /// Each step down keeps this share of the current bitrate.
 pub const LOWER_FACTOR: f64 = 0.75;
-/// At most one step down this often: the upload's wait lags the bitrate by a few seconds (B1 G6).
+/// At most one step down this often: the Viewers' reports lag the bitrate by a report or two.
 pub const LOWER_MIN_INTERVAL: Duration = Duration::from_secs(4);
 /// Never under this share of the Ceiling (nor under `MIN_KBPS`).
 pub const FLOOR_SHARE: f64 = 0.5;
 /// Each step up adds this share of the Ceiling.
 pub const RAISE_SHARE: f64 = 0.10;
-/// A step up waits this long of steps reading under `RAISE_BELOW`.
+/// A step up waits this long of clean steps.
 pub const RAISE_AFTER: Duration = Duration::from_secs(30);
-pub const RAISE_BELOW: f64 = 0.05;
 
 /// Auto-lower (live-bitrate spec 2): fast down when the Broadcaster's upload saturates, slow back
-/// up to the Ceiling, from `send_wait` alone. Values land on 100 kbit/s, as the page's field shows them.
+/// up to the Ceiling, from the Viewers' reports alone (`reports::Reports::saturated`, issue #29). Values land on 100 kbit/s, as the page's field shows them.
 pub struct AutoLower {
     ceiling: u32,
     current: u32,
@@ -214,10 +211,10 @@ impl AutoLower {
         self.current
     }
 
-    /// One stats step; `Some` is the bitrate to put on air. `None` send_wait never steps.
-    pub fn update(&mut self, now: Instant, send_wait: Option<f64>) -> Option<u32> {
-        let wait = send_wait?;
-        if wait < RAISE_BELOW {
+    /// One stats step; `Some` is the bitrate to put on air. `saturated`: most Viewers degrade
+    /// (`Some(true)`), they don't (`Some(false)`), nobody reports (None, which never steps).
+    pub fn update(&mut self, now: Instant, saturated: Option<bool>) -> Option<u32> {
+        if !saturated? {
             let since = *self.clean_since.get_or_insert(now);
             if self.current >= self.ceiling || now.duration_since(since) < RAISE_AFTER {
                 return None;
@@ -229,7 +226,7 @@ impl AutoLower {
         self.clean_since = None;
         let floor = round_100((self.ceiling as f64 * FLOOR_SHARE).max(crate::bitrate::MIN_KBPS as f64));
         let too_soon = self.lowered_at.is_some_and(|t| now.duration_since(t) < LOWER_MIN_INTERVAL);
-        if wait < LOWER_WAIT || too_soon || self.current <= floor {
+        if too_soon || self.current <= floor {
             return None;
         }
         self.lowered_at = Some(now);
@@ -602,66 +599,64 @@ mod tests {
     }
 
     /// `AutoLower` fed one step every 2 s from `t0`: what each step put on air.
-    fn steps(a: &mut AutoLower, t0: Instant, from: u64, waits: &[f64]) -> Vec<Option<u32>> {
-        waits.iter().enumerate().map(|(i, &w)| a.update(t0 + Duration::from_secs(from + 2 * i as u64), Some(w))).collect()
+    fn steps(a: &mut AutoLower, t0: Instant, from: u64, saturated: &[bool]) -> Vec<Option<u32>> {
+        saturated.iter().enumerate().map(|(i, &w)| a.update(t0 + Duration::from_secs(from + 2 * i as u64), Some(w))).collect()
     }
 
     #[test]
-    fn auto_lower_steps_down_from_0_25_at_most_every_4_s_to_the_floor() {
+    fn auto_lower_steps_down_while_saturated_at_most_every_4_s_to_the_floor() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        assert_eq!(a.update(t0, Some(0.24)), None, "under 0.25");
-        assert_eq!(a.update(t0, Some(0.25)), Some(6000), "0.25 exactly steps");
-        assert_eq!(steps(&mut a, t0, 2, &[0.9, 0.9, 0.9, 0.9, 0.9, 0.9]), [None, Some(4500), None, Some(4000), None, None], "every 4 s, down to half the Ceiling");
+        assert_eq!(a.update(t0, Some(false)), None, "clean");
+        assert_eq!(a.update(t0, Some(true)), Some(6000));
+        assert_eq!(steps(&mut a, t0, 2, &[true; 6]), [None, Some(4500), None, Some(4000), None, None], "every 4 s, down to half the Ceiling");
         assert_eq!(a.current(), 4000);
 
         let mut a = AutoLower::new(1000);
-        assert_eq!(a.update(t0, Some(1.0)), None, "the floor of a 1000 Ceiling is 1000");
+        assert_eq!(a.update(t0, Some(true)), None, "the floor of a 1000 Ceiling is 1000");
         let mut a = AutoLower::new(1500);
-        assert_eq!(a.update(t0, Some(1.0)), Some(1100), "1125 lands on 100");
-        assert_eq!(a.update(t0 + LOWER_MIN_INTERVAL, Some(1.0)), Some(1000), "never under MIN_KBPS");
+        assert_eq!(a.update(t0, Some(true)), Some(1100), "1125 lands on 100");
+        assert_eq!(a.update(t0 + LOWER_MIN_INTERVAL, Some(true)), Some(1000), "never under MIN_KBPS");
     }
 
     #[test]
     fn auto_lower_raises_after_30_s_clean_up_to_the_ceiling() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.5));
-        a.update(t0 + Duration::from_secs(4), Some(0.5));
+        a.update(t0, Some(true));
+        a.update(t0 + Duration::from_secs(4), Some(true));
         assert_eq!(a.current(), 4500);
-        let clean = steps(&mut a, t0, 6, &[0.0; 16]);
+        let clean = steps(&mut a, t0, 6, &[false; 16]);
         assert_eq!(clean[..15], [None; 15], "under 30 s");
         assert_eq!(clean[15], Some(5300), "30 s after the first clean step: +10 % of the Ceiling");
-        assert_eq!(a.update(t0 + Duration::from_secs(38), Some(0.0)), None, "the next one waits 30 s again");
-        assert_eq!(a.update(t0 + Duration::from_secs(40), Some(0.05)), None, "0.05 isn't clean");
-        let clean = steps(&mut a, t0, 42, &[0.04; 16]);
-        assert_eq!(clean[15], Some(6100), "the clock started over at the reading");
+        assert_eq!(a.update(t0 + Duration::from_secs(38), Some(false)), None, "the next one waits 30 s again");
+        assert_eq!(a.update(t0 + Duration::from_secs(40), None), None, "nobody reporting changes nothing");
         a.ceiling_changed(8000);
         a.current = 7500;
-        assert_eq!(a.update(t0 + Duration::from_secs(100), Some(0.0)), None);
-        assert_eq!(a.update(t0 + Duration::from_secs(130), Some(0.0)), Some(8000), "lands exactly on the Ceiling");
-        assert_eq!(a.update(t0 + Duration::from_secs(160), Some(0.0)), None, "and stays");
+        assert_eq!(a.update(t0 + Duration::from_secs(100), Some(false)), None);
+        assert_eq!(a.update(t0 + Duration::from_secs(130), Some(false)), Some(8000), "lands exactly on the Ceiling");
+        assert_eq!(a.update(t0 + Duration::from_secs(160), Some(false)), None, "and stays");
     }
 
     #[test]
     fn a_step_down_resets_the_raise_clock() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.3));
-        assert_eq!(a.update(t0 + Duration::from_secs(2), Some(0.0)), None);
-        assert_eq!(a.update(t0 + Duration::from_secs(28), Some(0.3)), Some(4500));
-        assert_eq!(a.update(t0 + Duration::from_secs(32), Some(0.0)), None, "the 30 s of the first clean step don't count");
-        assert_eq!(a.update(t0 + Duration::from_secs(62), Some(0.0)), Some(5300));
+        a.update(t0, Some(true));
+        assert_eq!(a.update(t0 + Duration::from_secs(2), Some(false)), None);
+        assert_eq!(a.update(t0 + Duration::from_secs(28), Some(true)), Some(4500));
+        assert_eq!(a.update(t0 + Duration::from_secs(32), Some(false)), None, "the 30 s of the first clean step don't count");
+        assert_eq!(a.update(t0 + Duration::from_secs(62), Some(false)), Some(5300));
     }
 
     #[test]
     fn a_manual_bitrate_starts_auto_lower_over_and_no_signal_never_steps() {
         let t0 = Instant::now();
         let mut a = AutoLower::new(8000);
-        a.update(t0, Some(0.5));
+        a.update(t0, Some(true));
         a.ceiling_changed(10000);
         assert_eq!(a.current(), 10000);
-        assert_eq!(a.update(t0 + Duration::from_secs(1), Some(0.5)), Some(7500), "no 4 s wait from the earlier step");
+        assert_eq!(a.update(t0 + Duration::from_secs(1), Some(true)), Some(7500), "no 4 s wait from the earlier step");
         let mut unmeasured = AutoLower::new(8000);
         assert!((0..30).all(|i| unmeasured.update(t0 + Duration::from_secs(2 * i), None).is_none()));
         assert_eq!(unmeasured.current(), 8000);
