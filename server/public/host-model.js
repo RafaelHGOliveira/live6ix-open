@@ -15,6 +15,14 @@ export const DRAWS = ['room', 'bans', 'form', 'formAgain', 'start', 'encoder', '
 const ENDED = ['ended', 'stats', 'preview'];
 const RECONNECTING = { badge: 'reconnecting', label: 'Reconnecting', log: null };
 
+// The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31): who can watch,
+// and the LAN link under the link field once the field holds an internet one (the first link is
+// the one to send), so people in the house keep theirs.
+export function reachLines(reach) {
+  const lan = reach.links?.find((l) => l.path === 'lan')?.url ?? '';
+  return { text: reach.text, lan: reach.links?.[0]?.path === 'lan' ? '' : lan };
+}
+
 // The folded Replay settings' heading (issue #87): "Off", or the minutes kept and the Save hotkey.
 export function replayStatus(config) {
   if (config?.replay !== true) return 'Off';

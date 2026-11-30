@@ -129,10 +129,11 @@ pub fn links(viewer: &str, host: &str) {
     println!();
 }
 
-/// The Card's Reach text and LAN link (`reach::forward`); a headless run prints the `reach` event instead.
+/// The Card's Reach text and the link to send, the internet's when a Path holds (`reach::forward`);
+/// a headless run prints the `reach` event instead.
 pub fn reach(state: &crate::reach::State) {
     if let Some(w) = WINDOW.get() {
-        (w.send)(Event::Reach { text: state.text.clone(), lan: state.lan_link().unwrap_or_default().into() });
+        (w.send)(Event::Reach { text: state.text.clone(), link: state.link().unwrap_or_default().into() });
     }
 }
 
