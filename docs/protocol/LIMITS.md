@@ -23,6 +23,20 @@ The App serves the Host page itself, with no live-control: `app-core/src/local.r
 | host → App | `configure`, `start`, `stop`, `refresh_inventory`, `save_replay`, `choose_clips_folder`, `visible`, `quit`. A `configure` that doesn't parse gets `rejected`; any other message is ignored. `visible` is combined over every Host page (a page is visible from its `hello`): the session hears visible while any page is, and only when that changes |
 | App → host | `inventory`, `state` (with `connected: true`: the App is the server), `count`, `viewers`, `stats`, `thumbnail`, `replay_result`; at End stream, `ended` with `reason: "app_closed"`, then close 1000 |
 | One message | 1 MiB |
+| App → host, also | `link` (`link.json`): the LAN viewer link, for the link field and its Copy; kept for a page that joins later |
+
+## The App's network listener (issue #27)
+
+The App serves the Viewers itself: `app-core/src/network.rs`, on every IPv4 interface, port 8190 (taken: any free one).
+
+| What | How |
+|---|---|
+| Link | `http://<LAN address>:<port>/<secret>`. The Link secret is 26 chars of `[a-z2-7]` (130 bits from the OS's CSPRNG), new for each Live, compared in constant time |
+| Routes | `GET /<secret>` the Viewer page (its `/static/` references rewritten to `/<secret>/static/`), `GET /<secret>/static/<file>`, `POST /<secret>/direct` and `DELETE /<secret>/direct/<session>` (WHEP), `GET /api/ws/<secret>` (the Viewer socket). Anything else, a wrong or missing secret, or another method: 404 with an empty body |
+| WHEP | the offer (≤ 65 536 bytes, more → 413) goes to MediaMTX's WHEP on 127.0.0.1 with its read secret; a 201 comes back with `Location: /<secret>/direct/<session>`, any other status as MediaMTX gave it, with an empty body; 404 while no MediaMTX runs. `?token=` is ignored |
+| `hello` | the first message, within 5 s, `role: "viewer"`; anything else closes with 4400. Then `hello_ok`, the Viewer `state`, the Viewer `count`. A 21st socket closes with 4429 |
+| viewer → App | `capabilities` (below): every socket's last one is the room (`Command::Room`): Auto's Audience is what all of them declare (none: nothing restricts), and the host gets `count` and `viewers` from it. Anything else is ignored |
+| App → viewer | `state` (`state-viewer.json`): `streaming` with `codec`, `restarting` while it starts or Restarts, `waiting` otherwise (stopped, Replay only, error); sent when it changes. `count` (Viewer `count`, below) when the room changes. At End stream, `ended` with `reason: "app_closed"`, then close 1000 |
 
 ## `inventory` (app → control)
 

@@ -12,6 +12,7 @@
 - `server/public/` holds the Host and Viewer pages, and `server/test/` their tests (`node --test server/test/*.test.js`). live-control itself didn't come along.
 - `docs/protocol/` is the WebSocket contract: fixtures the core and the page tests read.
 - The App serves the Host page itself on 127.0.0.1 (`app-core/src/local.rs`, which builds `server/public/` in: a new page file goes in its `FILES`). `app/tests/host-page-e2e.mjs` drives the real App over it, on Windows only.
+- The App serves the Viewers on every interface (`app-core/src/network.rs`, issue #27): the Viewer page, WHEP proxied to its MediaMTX and the Viewer socket, all under the Link secret. `app-core/src/room.rs` turns the Viewers' `capabilities` into Auto's Audience and the host's `count` and `viewers`. `app/tests/viewer-e2e.mjs` watches the real App with headless Chromium, on Windows only.
 - `app/mediamtx.json` is the one pin of the MediaMTX release (version, official Windows asset, SHA-256): the notices, the zip and the release read it.
 - Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`, `ffmpeg-sources.invalid`). The TLS relay is gone (#25), and the update key is a placeholder whose private half is gone.
 - Commit messages in English, with no `Co-Authored-By` line of any agent.

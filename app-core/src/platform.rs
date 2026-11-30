@@ -94,6 +94,8 @@ pub trait Media<P: Platform + ?Sized>: Sized + Send {
     fn start(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> impl Future<Output = Result<Self, String>> + Send;
     /// The RTSP port FFmpeg publishes to, on loopback.
     fn rtsp_port(&self) -> u16;
+    /// Its WHEP on loopback, for the network listener's Viewers (issue #27).
+    fn endpoint(&self) -> crate::direct::Endpoint;
     /// Resolves when it exits by itself, with its last output lines.
     fn exited(&mut self) -> impl Future<Output = String> + Send;
     fn stop(self) -> impl Future<Output = ()> + Send;

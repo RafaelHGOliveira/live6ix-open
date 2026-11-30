@@ -6,7 +6,7 @@ import { initialDeclaration, nextDeclaration, declaredCapabilities, codecFailure
 import { statsParts, freezeNote, upstreamLine } from './stats.js';
 import { PLAYBACK_EVERY_MS, QUALITY_EVERY_MS, readStats, readQuality, qualityView, playbackReport, tooSlow } from './playback.js';
 import { thumbView } from './thumbnail.js';
-import { whepPath, ICE_SERVERS, keepsWhep } from './whep.js';
+import { whepPath, ICE_SERVERS, keepsWhep, validId } from './whep.js';
 import { NONE, pinch, pan } from './zoom.js';
 import { titleWith, CHAT_TONE_GAP_MS, nameColor } from './chat.js';
 import { chatPanel } from './chat-panel.js';
@@ -660,7 +660,7 @@ function hostMode(key) {
   drawTitle();
   const BITRATE_HELP = $('bitrate-help').textContent; // index.html's note, put back after a warning
   const KEYFRAME_HELP = $('adv-keyframe-help').textContent;
-  $('link').value = `${location.origin}/${id}`;
+  $('link').value = ''; // the App's `link` (link.json) fills it: the network listener's, not this one's
   const previewVideo = $('preview');
   const previewStream = new MediaStream();
   previewVideo.srcObject = previewStream;
@@ -1290,7 +1290,8 @@ function hostMode(key) {
     if (m.type === 'hello_ok') {
       chat.online(true);
       if (document.hidden) ctl.send({ type: 'visible', visible: false }); // the server starts every host as visible
-    } else if (m.type === 'preview') previewToken = m.token;
+    } else if (m.type === 'link') $('link').value = m.url;
+    else if (m.type === 'preview') previewToken = m.token;
     else if (m.type === 'chat_history') {
       chat.history(m.messages);
     } else if (m.type === 'chat') {
@@ -1328,7 +1329,7 @@ function hostMode(key) {
 }
 
 // ---------------------------------------------------------------- init
-if (!/^[a-z2-7]{10}$/.test(id)) {
+if (!validId(id)) {
   document.querySelector('main').replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Invalid link.' }));
 } else {
   const key = readKey();

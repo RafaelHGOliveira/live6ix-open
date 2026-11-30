@@ -159,7 +159,7 @@ pub fn event_line(event: &Event) -> String {
 }
 
 /// Prints every event until the session loop's senders are gone, and hands each on to `onward`
-/// (the Host page's listener). A still goes on but prints nothing: a JPEG is no line.
+/// (the Host page's listener). A still or a reader goes on but prints nothing.
 pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mpsc::UnboundedSender<Event>) {
     while let Some(event) = events.recv().await {
         if let Some(line) = printed(&event) {
@@ -170,7 +170,7 @@ pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mp
 }
 
 fn printed(event: &Event) -> Option<String> {
-    (!matches!(event, Event::Thumbnail(_))).then(|| event_line(event))
+    (!matches!(event, Event::Thumbnail(_) | Event::Reader(_))).then(|| event_line(event))
 }
 
 #[cfg(test)]

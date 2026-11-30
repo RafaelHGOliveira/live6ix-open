@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 use screen_share::app::{self, Env};
-use screen_share::control::{Control, Event};
+use screen_share::control::{self, Control, Event};
 use screen_share::local::Local;
+use screen_share::network::{self, Network};
 use screen_share::{bundled, config, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
@@ -111,21 +112,36 @@ async fn run() -> ExitCode {
         });
         page_events
     };
-    let local = match Local::start(0, page_events, commands_tx).await {
+    // Every event to both listeners: the Host pages' and the Viewers' (issue #27).
+    let (to_local, local_events) = tokio::sync::mpsc::unbounded_channel();
+    let (to_network, network_events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network]));
+    let local = match Local::start(0, local_events, commands_tx.clone()).await {
         Ok(local) => local,
         Err(e) => {
             ui::fatal(&format!("The Host page could not start on 127.0.0.1: {e}"));
             return ExitCode::FAILURE;
         }
     };
+    // The Viewers' listener, on every interface, behind this Live's Link secret.
+    let network = match Network::start(network::PORT, network_events, commands_tx).await {
+        Ok(network) => network,
+        Err(e) => {
+            ui::fatal(&format!("The viewer link could not start: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let host = local.url();
+    let link = network.link();
     if ui::windowed() {
-        // The Card's button opens it again.
-        ui::links("", &host);
+        // The Card shows the LAN link with Copy; its button opens the Host page again.
+        ui::links(&link, &host);
         console::open_browser(&host);
     } else {
         let _ = events.send(Event::HostPage { url: host });
     }
+    // The Host page shows it with Copy; headless prints it.
+    let _ = events.send(Event::Link { url: link });
     ui::step("Checking monitors, windows, audio and encoders…");
     let mut inventory = inventory::collect(&env.ffmpeg, &job).await;
     inventory.replay = Some(true);
@@ -133,8 +149,8 @@ async fn run() -> ExitCode {
     // The session reads `config.json` itself from here on (the window saves the chime meanwhile).
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
-    // End stream, from the page, the Card or Ctrl+C: the pages hear the App closed.
-    local.end().await;
+    // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
+    tokio::join!(local.end(), network.end());
     let _ = done.send(());
     ExitCode::SUCCESS
 }
