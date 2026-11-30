@@ -22,26 +22,22 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="modulepreload" href="/static/bitrate.js">
 <link rel="modulepreload" href="/static/form.js">
-<link rel="modulepreload" href="/static/party.js">
 <link rel="modulepreload" href="/static/host-model.js">
 <link rel="modulepreload" href="/static/ended.js">
 <link rel="modulepreload" href="/static/end-screen.js">
 <link rel="modulepreload" href="/static/advice.js">
 <link rel="modulepreload" href="/static/codecs.js">
 <link rel="modulepreload" href="/static/names.js">
-<link rel="modulepreload" href="/static/gate.js">
 <link rel="modulepreload" href="/static/declared.js">
 <link rel="modulepreload" href="/static/stats.js">
 <link rel="modulepreload" href="/static/playback.js">
 <link rel="modulepreload" href="/static/thumbnail.js">
 <link rel="modulepreload" href="/static/presence.js">
-<link rel="modulepreload" href="/static/transport.js">
-<link rel="modulepreload" href="/static/announce-line.js">
+<link rel="modulepreload" href="/static/whep.js">
 <link rel="modulepreload" href="/static/zoom.js">
 <link rel="modulepreload" href="/static/chat.js">
 <link rel="modulepreload" href="/static/chat-panel.js">
 <link rel="modulepreload" href="/static/fold.js">
-<link rel="modulepreload" href="/static/lives.js">
 <script type="module" src="/static/page.js"></script>
 </head>
 <body>
@@ -57,56 +53,34 @@
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
-  <symbol id="i-discord" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></symbol>
   <symbol id="i-muted" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></symbol>
   <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
-  <symbol id="i-cols" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
-  <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
 </svg>
 <main>
   <section id="gate" class="card gate" aria-labelledby="gate-title" hidden>
     <h1 id="gate-title">Watch the live</h1>
-    <p id="gate-loading" class="help" role="status">Loading…</p>
-    <form id="gate-guest" class="gate-part" novalidate hidden>
+    <form id="gate-form" class="gate-part" novalidate>
       <label class="field"><span class="label">Your name</span>
         <input id="gate-name" type="text" maxlength="40" autocomplete="nickname" spellcheck="false" enterkeyhint="go"></label>
       <button id="gate-watch" class="primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Watch</button>
-      <div id="gate-discord-part" class="gate-part" hidden>
-        <p class="gate-or">or</p>
-        <button id="gate-discord" type="button"><svg class="icon" aria-hidden="true"><use href="#i-discord"/></svg>Log in with Discord</button>
-      </div>
     </form>
-    <div id="gate-user" class="gate-part" hidden>
-      <button id="gate-watch-as" class="primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Watch as <span id="gate-username" dir="auto"></span></span></button>
-      <button id="gate-logout" type="button" class="ghost">Not you? Log out</button>
-    </div>
-    <p id="gate-note" class="help warn" role="status"></p>
   </section>
 
   <section id="viewer" aria-labelledby="viewer-title" hidden>
     <h1 id="viewer-title" class="visually-hidden">Live screen share</h1>
     <div class="watch">
-      <div class="lives-bar">
-        <nav id="lives" class="lives" aria-label="Lives in this call" hidden></nav>
-        <div id="arrange" class="arrange" role="group" aria-label="Arrange the lives" hidden>
-          <button type="button" class="ghost" data-layout="cols" aria-label="Columns" title="Columns"><svg class="icon" aria-hidden="true"><use href="#i-cols"/></svg></button>
-          <button type="button" class="ghost" data-layout="rows" aria-label="Rows" title="Rows"><svg class="icon" aria-hidden="true"><use href="#i-rows"/></svg></button>
-        </div>
-      </div>
-      <div id="stages" class="stages">
-      <div class="stage">
+      <div id="stage" class="stage">
         <video id="video" playsinline autoplay></video>
         <div id="overlay" class="overlay">
           <p id="message" class="message" role="status">Connecting…</p>
         </div>
         <button id="unmute" class="unmute" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-muted"/></svg>Turn on sound</button>
         <ol id="chat-toasts" class="chat-toasts" aria-hidden="true"></ol>
-      </div>
       </div>
       <div id="end-screen" class="end-screen" role="status" hidden>
         <svg class="icon" aria-hidden="true"><use href="#i-power"/></svg>
@@ -166,7 +140,6 @@
           <details id="host-error" hidden><summary>FFmpeg log</summary><pre id="host-error-log"></pre></details>
         </div>
         <p id="host-stats" class="num" hidden></p>
-        <p id="host-server" class="num" hidden></p>
         <p id="host-upstream" hidden></p>
         <ul id="warnings" class="warnings" aria-live="polite"></ul>
         <div class="card link-card">
@@ -204,7 +177,6 @@
           <div class="group source-group">
             <h2 id="source-title">Source</h2>
             <select id="source" aria-labelledby="source-title"></select>
-            <button type="button" id="game-chip" class="ghost flush" hidden></button>
             <button type="button" id="refresh" class="ghost flush"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Refresh lists</button>
             <p id="source-help" class="help warn" role="alert" hidden></p>
           </div>
@@ -217,12 +189,6 @@
                 <select id="resolution"><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option></select>
               </label>
               <label class="field"><span class="label">FPS</span><select id="fps"><option value="120">120 (experimental)</option><option value="90">90 (experimental)</option><option value="60">60</option><option value="30">30</option></select></label>
-              <div id="transport-wrap" class="field">
-                <label id="transport-field" class="field"><span class="label">Stream via</span>
-                  <select id="transport" aria-describedby="transport-help"><option value="server">Server</option><option value="direct">P2P</option></select>
-                </label>
-                <p id="transport-help" class="help static" hidden></p>
-              </div>
               <div class="field wide">
                 <label class="field" title="Set automatically by codec, resolution and FPS. 1 to 16."><span class="label">Bitrate (Mbit/s)</span><input id="bitrate" type="number" inputmode="decimal" min="1" max="16" step="0.5" aria-describedby="bitrate-help"></label>
                 <p id="bitrate-help" class="help static" aria-live="polite">Set automatically by codec, resolution and FPS. 1 to 16.</p>
@@ -281,61 +247,6 @@
             </div>
           </fieldset>
         </form>
-        <section id="discord" class="card discord" aria-labelledby="discord-title" hidden>
-          <div class="fold-head">
-            <h2 id="discord-title"><button id="discord-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="discord-body">Discord</button></h2>
-            <label id="announce-switch" class="check" hidden><input id="announce-mode" type="checkbox" role="switch"> <span class="label">Announce on Discord</span></label>
-          </div>
-          <div id="discord-body" class="fold-body">
-          <div id="discord-form" class="discord-part">
-            <p id="discord-no-login" class="help" hidden>Discord login isn't set up on this server.</p>
-            <div id="discord-login-row" class="buttons" hidden>
-              <button id="discord-login" type="button">Log in with Discord</button>
-            </div>
-          </div>
-          <div id="discord-linked" class="discord-part" hidden>
-            <p id="discord-linked-help" class="help static">Your Discord is linked to this invite.</p>
-            <p id="discord-call" class="help" role="status" hidden></p>
-            <label id="announce-channel-field" class="field" hidden><span class="label">Announce in</span>
-              <select id="announce-channel"></select></label>
-            <div class="buttons">
-              <button id="discord-change" type="button" class="ghost">Change</button>
-              <button id="discord-unlink" type="button" class="ghost" title="Your Discord is linked to this invite.">Unlink</button>
-              <a id="discord-invite-button" class="ghost-link" href="/discord/invite" target="_blank" rel="noopener" title="The bot only announces in servers it's in." hidden>Add the bot to a server</a>
-            </div>
-          </div>
-          <p id="discord-result" class="help" role="status"></p>
-          <div id="announce" class="discord-part" hidden>
-            <p id="announce-result" class="help" role="status"></p>
-            <div class="buttons"><button id="announce-retry" type="button" hidden>Try again</button></div>
-          </div>
-          <p id="discord-invite" class="help static" hidden>The bot only announces in servers it's in. <a href="/discord/invite" target="_blank" rel="noopener">Add the bot to a server</a></p>
-          </div>
-        </section>
-        <section id="party" class="card party" aria-labelledby="party-title">
-          <h2 id="party-title"><button id="party-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="party-body">Party</button></h2>
-          <div id="party-body" class="fold-body">
-          <p id="party-help" class="help static">Paste another live's link to go live together: your viewers and theirs see both lives as tabs, with one chat.</p>
-          <form id="party-form" class="party-part" novalidate>
-            <label for="party-link" class="label" title="Paste another live's link to go live together: your viewers and theirs see both lives as tabs, with one chat.">Another live's link</label>
-            <div class="link">
-              <input id="party-link" type="url" maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://…">
-              <button id="party-request" type="submit">Request party</button>
-            </div>
-          </form>
-          <div id="party-sent" class="party-row" hidden>
-            <span id="party-sent-text"></span>
-            <button id="party-cancel" type="button" class="ghost">Cancel</button>
-          </div>
-          <p id="party-notice" class="help" role="status"></p>
-          <ul id="party-received" class="names party-received" aria-label="Party requests"></ul>
-          <div id="party-members" class="party-part" hidden>
-            <span class="label" id="party-members-label">In your party</span>
-            <ul class="names" aria-labelledby="party-members-label"></ul>
-            <div class="buttons"><button id="party-leave" type="button" class="ghost">Leave party</button></div>
-          </div>
-          </div>
-        </section>
       </div>
     </div>
   </section>

@@ -22,9 +22,8 @@ export function allowedCodecs(approved, advice) {
 }
 
 // current: the codec on air while streaming, the form's effective codec otherwise. autoCodec: what
-// auto resolves to with this audience, null when the codec was chosen by hand. transport: the
-// session's, `direct` gives `unreachable` its own sentence (spec 2026-10-08-direct-mode 3.3).
-export function adviceLines(advice, current, streaming, autoCodec = null, transport = 'server') {
+// auto resolves to with this audience, null when the codec was chosen by hand.
+export function adviceLines(advice, current, streaming, autoCodec = null) {
   if (!advice || !current) return [];
   const { cannotDecode = [], failed = [], unreachable = [], bestCommon = null, blocked = [] } = advice;
   const lines = [];
@@ -45,11 +44,6 @@ export function adviceLines(advice, current, streaming, autoCodec = null, transp
   // Only while streaming: after Pause or a restart the last count still names the old codec's viewers.
   if (!streaming) return lines;
   if (cannotDecode.length) lines.push([...names(cannotDecode), ` cannot decode ${CODEC_NAMES[current]}. ${forEveryone(bestCommon)}`]);
-  if (transport === 'direct') {
-    if (failed.length) lines.push([...names(failed), ' couldn\'t connect.']);
-    if (unreachable.length) lines.push([...names(unreachable), ' couldn\'t connect directly. Switch to Server so they can watch.']);
-  } else if (failed.length + unreachable.length) {
-    lines.push([...names([...failed, ...unreachable]), ' couldn\'t connect.']);
-  }
+  if (failed.length + unreachable.length) lines.push([...names([...failed, ...unreachable]), ' couldn\'t connect.']);
   return lines;
 }

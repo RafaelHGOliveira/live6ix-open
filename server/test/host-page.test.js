@@ -57,6 +57,6 @@ test('every card the host model can draw has a drawer in page.js\'s apply', () =
   // The lines that build a draw list: each quoted word after `draw:` (or in ENDED and rows) is a card.
   const named = model.split('\n').map((l) => l.match(/(?:draw: |const ENDED = |const rows = \(\) => )\[.*/)?.[0]).filter(Boolean)
     .flatMap((l) => [...l.matchAll(/'(\w+)'/g)].map((y) => y[1]));
-  assert.ok(['encoder', 'formAgain', 'party', 'announce'].every((c) => named.includes(c)), 'the scan found the draw lists');
+  assert.ok(['encoder', 'formAgain', 'room', 'ended'].every((c) => named.includes(c)), 'the scan found the draw lists');
   for (const card of named) assert.ok(DRAWS.includes(card), `host-model.js draws '${card}', missing from DRAWS`);
 });

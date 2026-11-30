@@ -61,7 +61,7 @@ struct Manifest {
     version: String,
     sha256: String,
     file: String,
-    /// Absent in a manifest from before it existed, and in macOS's. Not part of `signed_message`.
+    /// Absent in a manifest from before it existed. Not part of `signed_message`.
     size: Option<u64>,
     signature: String,
 }
@@ -119,7 +119,7 @@ pub fn ask_in_terminal(ui: &dyn Ui, current: &str, available: &str) -> bool {
         return true;
     }
     let stdin = std::io::stdin();
-    // Piped, redirected, an agent: never asked, and the prompt would eat a line meant for Invite:.
+    // Piped, redirected, an agent: never asked, and the prompt would eat a line meant for stdin's commands.
     if !stdin.is_terminal() {
         ui.warn(&format!("Version {available} is available (you have {current}); download it at {DOWNLOAD_PAGE}"));
         return false;
@@ -223,13 +223,13 @@ async fn fetch(client: &reqwest::Client, url: &str, dest: &Path, sha256: &str, s
 }
 
 /// Spec 4: on open, before anything else. Returns when the app goes on as it is; a successful
-/// update does not return (the process exits; on macOS the bundle relaunches with `open -n` and this process exits).
+/// update does not return (the process exits).
 pub async fn run<P: Platform>(base: &str) {
     if cfg!(debug_assertions) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
-    // The exe on Windows; the `.app` around it on macOS (spec 2026-10-16-macos-app-window 5).
+    // The exe (`Platform::update_target`).
     let target = P::update_target(&exe);
     cleanup(&target);
     let ui = P::ui();
@@ -366,7 +366,7 @@ mod tests {
         let (text, key) = signed("windows", "0.2.0", &"a".repeat(64), "screen-share.exe");
         let offer = Offer { version: Version(0, 2, 0), sha256: "a".repeat(64), file: "screen-share.exe".into(), size: None };
         assert_eq!(parse_manifest(&text, "windows", &key), Some(offer.clone()));
-        assert_eq!(parse_manifest(&text, "macos", &key), None, "another OS's manifest");
+        assert_eq!(parse_manifest(&text, "linux", &key), None, "another OS's manifest");
         let (_, other) = signed("windows", "0.2.0", &"a".repeat(64), "screen-share.exe");
         assert_eq!(parse_manifest(&text, "windows", &other), None, "another key");
         for (from, to) in [("0.2.0", "0.2.1"), ("screen-share.exe", "screen-share2.exe"), (&"a".repeat(64)[..], &"b".repeat(64)[..])] {
@@ -418,7 +418,7 @@ mod tests {
         for yes in ["\n", "", "y\n", "Y\r\n", "yes\n", " YES \n"] {
             assert!(answer(Some(yes)), "{yes:?}");
         }
-        for no in ["n\n", "no\n", "nope\n", "devinvitedevinvitedevinvit\n"] {
+        for no in ["n\n", "no\n", "nope\n", "{\"type\":\"start\"}\n"] {
             assert!(!answer(Some(no)), "{no:?}");
         }
         assert!(!answer(None), "EOF or a read error is no: nobody pressed Enter");
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(offer.version, Version(0, 2, 0));
         assert_eq!(check(&client(), &base, "windows", Version(0, 2, 0), &key).await, None, "same version");
         assert_eq!(check(&client(), &base, "windows", Version(0, 3, 0), &key).await, None, "older on the server");
-        assert_eq!(check(&client(), &base, "macos", Version(0, 1, 0), &key).await, None, "signed for another OS");
+        assert_eq!(check(&client(), &base, "linux", Version(0, 1, 0), &key).await, None, "signed for another OS");
         let html = serve("200 OK", b"<html>Sign in to Wi-Fi</html>".to_vec(), true, false, None).await;
         assert_eq!(check(&client(), &html, "windows", Version(0, 1, 0), &key).await, None);
         let missing = serve("404 Not Found", manifest.into_bytes(), true, false, None).await;

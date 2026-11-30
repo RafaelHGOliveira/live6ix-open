@@ -13,7 +13,6 @@
     "bitrateFromTable": true,
     "lowerBitrate": true,
     "microphone": true,
-    "exclusions": ["Spotify.exe", "Discord.exe"],
-    "transport": "direct"
+    "exclusions": ["Spotify.exe", "Discord.exe"]
   }
 }

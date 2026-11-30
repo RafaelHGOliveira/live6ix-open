@@ -1,16 +1,14 @@
-//! The host form's rules (server/public/form.js and transport.js), for the app window. Pure.
+//! The host form's rules (server/public/form.js), for the app window. Pure.
 use crate::protocol::{App, Inventory, Source, StreamConfig};
 use std::collections::HashSet;
 
 /// Also the server's limit (form.js MAX_EXCLUSIONS).
 pub const MAX_EXCLUSIONS: usize = 200;
-pub const NO_DIRECT: &str = "This app version can't stream directly.";
 
 pub fn source_available(source: &Source, inventory: &Inventory) -> bool {
     match source {
         Source::Monitor { index } => inventory.monitors.iter().any(|m| m.index == *index),
         Source::Window { id } => inventory.windows.iter().any(|w| &w.id == id),
-        Source::Game { id } => inventory.games.iter().any(|g| &g.id == id),
     }
 }
 
@@ -75,21 +73,13 @@ pub fn start_blocker(config: Option<&StreamConfig>, inventory: Option<&Inventory
     Some(match config.source {
         Source::Window { .. } => "The selected window is no longer open. Pick a screen or window.",
         Source::Monitor { .. } => "The selected screen is not connected. Pick a screen or window.",
-        Source::Game { .. } => "The selected game is not open. Open it, or pick a screen or window.",
     })
-}
-
-/// Under Transport while Direct is chosen. 1.5: R5's measured 1.46 on the wire, rounded up.
-pub fn direct_note(bitrate_kbps: u32) -> String {
-    let mbps = (f64::from(bitrate_kbps) * 1.5 / 1000.0).round();
-    format!("Media goes from this PC to each viewer: each one uses about {mbps} Mbit/s of your upload and sees your IP address. Viewers behind some networks can't connect; switch to Server for them.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bitrate::{MAX_KBPS, MIN_KBPS, validate};
-    use crate::protocol::Transport;
 
     fn inventory() -> Inventory {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/protocol/inventory.json");
@@ -110,7 +100,6 @@ mod tests {
     #[test]
     fn constants_match_the_page_modules() {
         assert!(page_module("form.js").contains(&format!("MAX_EXCLUSIONS = {MAX_EXCLUSIONS};")));
-        assert!(page_module("transport.js").contains(&NO_DIRECT.replace('\'', "\\'")));
     }
 
     #[test]
@@ -175,15 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn same_config_sees_transport_and_bitrate_from_table() {
+    fn same_config_sees_bitrate_from_table() {
         let c = config();
-        assert_ne!(c, StreamConfig { transport: Transport::Direct, ..c.clone() });
         assert_ne!(c, StreamConfig { bitrate_from_table: true, ..c.clone() }, "the window adopts the session's config");
-    }
-
-    #[test]
-    fn the_upload_note_rounds_bitrate_times_one_and_a_half() {
-        assert_eq!(direct_note(10_000), "Media goes from this PC to each viewer: each one uses about 15 Mbit/s of your upload and sees your IP address. Viewers behind some networks can't connect; switch to Server for them.");
-        assert!(direct_note(7_500).contains("about 11 Mbit/s"));
     }
 }

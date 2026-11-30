@@ -11,8 +11,8 @@ fn main() {
         }
         res.compile().expect("assets/livesix.ico");
     }
-    // MEDIAMTX_EMBED=<path to mediamtx.exe> makes a build that carries it (cfg `embed_mediamtx`) and
-    // so offers Direct mode; infra/publish-app.ps1 sets it unless -NoDirect.
+    // MEDIAMTX_EMBED=<path to mediamtx.exe> makes a build that carries it (cfg `embed_mediamtx`);
+    // without it the App needs SCREEN_SHARE_MEDIAMTX to go on air.
     println!("cargo::rustc-check-cfg=cfg(embed_mediamtx)");
     println!("cargo::rerun-if-env-changed=MEDIAMTX_EMBED");
     if let Ok(path) = std::env::var("MEDIAMTX_EMBED") {

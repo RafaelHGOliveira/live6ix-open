@@ -1,8 +1,8 @@
 //! The Replay's global hotkey as the config and the host page write it (issue #50): `Ctrl+Alt+R`,
-//! modifiers in that order (`Ctrl`, `Alt`, `Shift`, `Meta`: Win or Cmd), the key last. Each OS's
+//! modifiers in that order (`Ctrl`, `Alt`, `Shift`, `Meta`: Win), the key last. The App's
 //! `Platform::register_hotkey` turns a `Combo` into its own key codes.
 
-/// `Ctrl+Alt+R` on Windows, `⌃⌥R` on the Mac: Ctrl and Alt are the same words on both.
+/// `Ctrl+Alt+R`.
 pub const DEFAULT: &str = "Ctrl+Alt+R";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

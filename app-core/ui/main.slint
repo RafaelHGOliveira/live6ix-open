@@ -1,5 +1,4 @@
-// The card window (spec 2026-10-06-app-window-design.md, 4), shared by both apps since spec
-// 2026-10-16-macos-app-window 3. Colors are
+// The card window (spec 2026-10-06-app-window-design.md, 4). Colors are
 // the page's dark palette (server/public/style.css). Software renderer: no drop-shadow, no
 // border-radius together with clip.
 
@@ -130,27 +129,28 @@ export component AppWindow inherits Window {
     width: 360px;
     height: 320px;
     background: root.repaint.mod(2) == 0 ? Palette.bg : Palette.bg;
-    // Each OS sets its own: Windows keeps Segoe UI, the Mac sets Helvetica Neue.
+    // Windows's Segoe UI.
     in property <string> font-family: "Segoe UI";
     default-font-family: root.font-family;
     default-font-size: 13px;
 
-    in property <string> screen: "starting"; // starting | update | invite | card | end
+    in property <string> screen: "starting"; // starting | update | card | end
     in property <string> step;
     in property <float> progress: -1; // 0..1 while the update downloads, -1 otherwise
     in property <string> summary;
-    in property <string> invite-error;
     in property <string> update-text;
     in property <string> status;
     in property <string> detail;
     in property <string> tone: "muted"; // muted | live | warning
     in property <string> viewer;
+    // The link rows show only once the core has the links: an empty row's Copy or Open acts on nothing.
+    in property <bool> viewer-shown;
+    in property <bool> host-shown;
     in property <string> warning;
     in property <string> end-message;
     in property <bool> confirming;
     in property <bool> ending;
 
-    callback submit-invite(string);
     callback answer-update(bool);
     callback copy-viewer() -> bool;
     callback copy-host() -> bool;
@@ -224,45 +224,6 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.screen == "invite": VerticalLayout {
-            spacing: 8px;
-            Title { }
-            Text {
-                text: "Paste your invite";
-                color: Palette.muted;
-            }
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                background: Palette.field;
-                border-width: 1px;
-                border-color: input.has-focus ? Palette.accent : Palette.border;
-                input := TextInput {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    height: parent.height;
-                    vertical-alignment: center;
-                    single-line: true;
-                    color: Palette.text;
-                    init => { self.focus(); }
-                    accepted => { root.submit-invite(self.text); }
-                }
-            }
-            if root.invite-error != "": Text {
-                text: root.invite-error;
-                color: Palette.warning;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                alignment: end;
-                Button {
-                    label: "Continue";
-                    primary: true;
-                    clicked => { root.submit-invite(input.text); }
-                }
-            }
-        }
-
         if root.screen == "card": VerticalLayout {
             spacing: 12px;
             Rectangle {
@@ -300,12 +261,12 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            LinkRow {
+            if root.viewer-shown: LinkRow {
                 label: "Viewer link";
                 value: root.viewer;
                 copy => { return root.copy-viewer(); }
             }
-            LinkRow {
+            if root.host-shown: LinkRow {
                 label: "Control page";
                 note: "Keep it to yourself";
                 openable: true;

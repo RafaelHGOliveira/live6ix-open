@@ -62,7 +62,7 @@ pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{CodecChoice, Encoder, Source, Transport};
+    use crate::protocol::{CodecChoice, Encoder, Source};
 
     fn inventory() -> Inventory {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/protocol/inventory.json")).unwrap();
@@ -70,7 +70,7 @@ mod tests {
     }
 
     fn config(kbps: u32) -> StreamConfig {
-        StreamConfig { source: Source::Monitor { index: 0 }, codec: CodecChoice::Auto, resolution: 1440, fps: 60, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], transport: Transport::Server, advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
+        StreamConfig { source: Source::Monitor { index: 0 }, codec: CodecChoice::Auto, resolution: 1440, fps: 60, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
     }
 
     #[test]
@@ -81,7 +81,7 @@ mod tests {
         inv.windows.clear();
         inv.encoders = vec![
             Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false },
-            Encoder { codec: Codec::H264, encoder: "h264_videotoolbox".into(), reconfigures: false },
+            Encoder { codec: Codec::H264, encoder: "h264_mf".into(), reconfigures: false },
         ];
         assert_eq!(summary(&inv, "x264 (CPU)"), "2 monitors · 0 windows · H.264 via x264 (CPU)", "a codec once");
     }

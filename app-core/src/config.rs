@@ -1,16 +1,14 @@
-//! config.json: invite and last stream config (spec 3.1). Where it lives is each app's `paths::config_path`.
+//! config.json: the last stream config and the App's own choices (spec 3.1). Where it lives is each
+//! app's `paths::config_path`. A live6ix file still loads: what v1 cut is dropped on the way in.
 use crate::bitrate::{self, MAX_KBPS, MIN_KBPS};
-use crate::games;
-use crate::protocol::{AnnounceMode, Codec, CodecChoice, Inventory, Source, StreamConfig, Transport};
-use serde::{Deserialize, Serialize};
+use crate::protocol::{Codec, CodecChoice, Inventory, Source, StreamConfig};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
 pub struct AppConfig {
-    #[serde(default)]
-    pub invite: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "last_of")]
     pub last: Option<StreamConfig>,
     /// The codec `last` resolved to when saved: with `auto`, a different one today means its
     /// bitrate no longer fits.
@@ -19,10 +17,6 @@ pub struct AppConfig {
     /// Windows: the first windowed run offered a desktop shortcut (asked once, whatever the answer).
     #[serde(default)]
     pub desktop_shortcut_asked: bool,
-    /// The Discord announce the host last chose (spec 2026-10-10-app-host-window 5.6), sent with
-    /// `remembered` on each `hello_ok`; none until one is chosen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub announce: Option<AnnounceMode>,
     /// The join/leave chime (spec 5.7).
     #[serde(default)]
     pub chime: Chime,
@@ -53,7 +47,20 @@ impl Chime {
     }
 }
 
-/// Missing or corrupt file: start from scratch (the terminal asks for the invite again).
+/// A saved `last` whose Source is no longer one (a live6ix Game Source) reads as monitor 0, which
+/// `reconcile` checks like any other; the rest of the file stays. Its other cut fields (`transport`)
+/// are unknown fields, ignored like the file's own (`invite`, `announce`).
+fn last_of<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<StreamConfig>, D::Error> {
+    let Some(mut last) = Option::<serde_json::Value>::deserialize(deserializer)? else { return Ok(None) };
+    if let Some(source) = last.get_mut("source")
+        && serde_json::from_value::<Source>(source.clone()).is_err()
+    {
+        *source = serde_json::json!({ "type": "monitor", "index": 0 });
+    }
+    Ok(serde_json::from_value(last).ok())
+}
+
+/// Missing or corrupt file: start from scratch.
 pub fn load(path: &Path) -> AppConfig {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -72,8 +79,8 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 /// Loads, changes and saves the file under one lock, so one writer never undoes another's change.
 /// A file that exists but can't be read (a scanner holding it) is left alone and the error returned:
-/// saving the default over it would wipe the invite. One that reads but doesn't parse starts from the
-/// default, or a corrupt config could never be repaired by the invite's write.
+/// saving the default over it would wipe the Broadcaster's choices. One that reads but doesn't parse
+/// starts from the default, or a corrupt config could never be repaired.
 pub fn update(path: &Path, change: impl FnOnce(&mut AppConfig)) -> std::io::Result<()> {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = match std::fs::read(path) {
@@ -85,7 +92,7 @@ pub fn update(path: &Path, change: impl FnOnce(&mut AppConfig)) -> std::io::Resu
     save(path, &c)
 }
 
-/// Remembers the last config without touching the invite. Failure to save is not worth stopping for.
+/// Remembers the last config without touching the rest. Failure to save is not worth stopping for.
 pub fn save_last(path: &Path, last: &StreamConfig, inventory: &Inventory) {
     let codec = bitrate::effective(last.codec, &approved(inventory));
     let _ = update(path, |c| {
@@ -113,13 +120,6 @@ pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) ->
     c
 }
 
-/// 26 characters of base32 (a–z, 2–7), whatever the case and surrounding spaces.
-pub fn normalize_invite(text: &str) -> Option<String> {
-    let s = text.trim().to_ascii_lowercase();
-    let valid = s.len() == 26 && s.bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b));
-    valid.then_some(s)
-}
-
 pub fn approved(inventory: &Inventory) -> Vec<Codec> {
     let mut list = Vec::new();
     for e in &inventory.encoders {
@@ -143,7 +143,6 @@ pub fn default_config(approved: &[Codec], exclusions: &[&str]) -> StreamConfig {
         microphone: false,
         microphone_device: None,
         exclusions: exclusions.iter().map(|e| e.to_string()).collect(),
-        transport: Transport::Server,
         advanced: None,
         replay: false,
         replay_minutes: crate::replay::DEFAULT_MINUTES,
@@ -153,12 +152,14 @@ pub fn default_config(approved: &[Codec], exclusions: &[&str]) -> StreamConfig {
 }
 
 pub fn source_exists(source: &Source, inventory: &Inventory) -> bool {
-    games::capture(source, inventory).is_some()
+    match source {
+        Source::Monitor { index } => inventory.monitors.iter().any(|m| m.index == *index),
+        Source::Window { id } => inventory.windows.iter().any(|w| &w.id == id),
+    }
 }
 
 /// Makes a saved or received config valid for this machine (spec 5: unapproved codec falls to
-/// auto and the bitrate goes back to the table; a source that is gone falls to monitor 0, but a
-/// known game stays chosen while it is closed: it is picked once, before the game opens, issue #35).
+/// auto and the bitrate goes back to the table; a source that is gone falls to monitor 0).
 pub fn reconcile(config: StreamConfig, inventory: &Inventory) -> StreamConfig {
     let approved = approved(inventory);
     let mut c = config;
@@ -190,11 +191,7 @@ pub fn reconcile(config: StreamConfig, inventory: &Inventory) -> StreamConfig {
         c.bitrate_kbps = bitrate::table(c.resolution, c.fps, codec).expect("valid resolution and fps");
         c.bitrate_from_table = true;
     }
-    if c.transport == Transport::Direct && inventory.direct != Some(true) {
-        c.transport = Transport::Server;
-    }
-    let kept_game = matches!(&c.source, Source::Game { id } if games::known(id, inventory));
-    if !kept_game && !source_exists(&c.source, inventory) {
+    if !source_exists(&c.source, inventory) {
         c.source = Source::Monitor { index: 0 };
     }
     if let Some(a) = &c.advanced
@@ -241,9 +238,9 @@ mod tests {
         let on = StreamConfig { replay: true, replay_minutes: 10, ..sample() };
         let kept = reconcile(on.clone(), &inventory());
         assert_eq!((kept.replay, kept.replay_minutes), (true, 10));
-        let mac = Inventory { replay: None, ..inventory() };
-        assert!(!reconcile(on.clone(), &mac).replay, "an app without Replay (older apps)");
-        assert!(reconcile(StreamConfig { transmit: false, ..on.clone() }, &mac).transmit, "nor Replay only");
+        let older = Inventory { replay: None, ..inventory() };
+        assert!(!reconcile(on.clone(), &older).replay, "an app without Replay (older apps)");
+        assert!(reconcile(StreamConfig { transmit: false, ..on.clone() }, &older).transmit, "nor Replay only");
         assert!(!reconcile(StreamConfig { transmit: false, ..on.clone() }, &inventory()).transmit);
         for minutes in [0, 11] {
             assert_eq!(reconcile(StreamConfig { replay_minutes: minutes, ..on.clone() }, &inventory()).replay_minutes, 5);
@@ -269,7 +266,6 @@ mod tests {
             microphone: true,
             microphone_device: None,
             exclusions: vec!["Spotify.exe".into()],
-            transport: Transport::Server,
             advanced: None,
             replay: false,
             replay_minutes: 5,
@@ -315,16 +311,6 @@ mod tests {
         assert_eq!(reconcile(with(|a| a.multipass = "x".into()), &inventory()).advanced, None);
         assert_eq!(reconcile(with(|a| a.keyframe_sec = 0), &inventory()).advanced, None);
         assert_eq!(reconcile(with(|a| a.keyframe_sec = 11), &inventory()).advanced, None);
-    }
-
-    #[test]
-    fn direct_falls_to_server_without_a_local_mediamtx() {
-        let c = StreamConfig { transport: Transport::Direct, ..sample() };
-        let mut inv = inventory();
-        inv.direct = None;
-        assert_eq!(reconcile(c.clone(), &inv).transport, Transport::Server);
-        inv.direct = Some(true);
-        assert_eq!(reconcile(c, &inv).transport, Transport::Direct);
     }
 
     #[test]
@@ -377,7 +363,7 @@ mod tests {
     #[test]
     fn auto_bitrate_goes_back_to_the_table_when_the_effective_codec_changed() {
         let auto = StreamConfig { codec: CodecChoice::Auto, resolution: 1080, fps: 60, bitrate_kbps: 8000, ..sample() };
-        let saved = AppConfig { invite: None, last: Some(auto.clone()), last_codec: Some(Codec::Av1), ..AppConfig::default() };
+        let saved = AppConfig { last: Some(auto.clone()), last_codec: Some(Codec::Av1), ..AppConfig::default() };
         assert_eq!(restore(&saved, &only_h264(), TestPlatform::DEFAULT_EXCLUSIONS).bitrate_kbps, 10000, "AV1 failed the probe today: H.264's table value");
         let same = AppConfig { last_codec: Some(Codec::H264), ..saved.clone() };
         assert_eq!(restore(&same, &only_h264(), TestPlatform::DEFAULT_EXCLUSIONS).bitrate_kbps, 8000, "same codec: the manual value stays");
@@ -391,24 +377,15 @@ mod tests {
     }
 
     #[test]
-    fn invite_is_normalized() {
-        assert_eq!(normalize_invite("  ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n"), Some("abcdefghijklmnopqrstuvwxyz".into()));
-        assert_eq!(normalize_invite("abcdefghijklmnopqrstuvwxy2"), Some("abcdefghijklmnopqrstuvwxy2".into()));
-        assert_eq!(normalize_invite("abcdefghijklmnopqrstuvwxy1"), None, "1 is not base32");
-        assert_eq!(normalize_invite("abcdefghijklmnopqrstuvwxy"), None, "25 characters");
-        assert_eq!(normalize_invite(""), None);
-    }
-
-    #[test]
     fn save_and_load_round_trip_and_corrupt_file_gives_default() {
         let dir = std::env::temp_dir().join(format!("ss-config-{}", std::process::id()));
         let path = dir.join("screen-share").join("config.json");
-        let c = AppConfig { invite: Some("abcdefghijklmnopqrstuvwxyz".into()), last: Some(sample()), last_codec: None, desktop_shortcut_asked: true, ..AppConfig::default() };
+        let c = AppConfig { last: Some(sample()), last_codec: None, desktop_shortcut_asked: true, chime: Chime { on: false, volume: 0.25 }, ..AppConfig::default() };
         save(&path, &c).unwrap();
         assert_eq!(load(&path), c);
         save_last(&path, &StreamConfig { fps: 30, ..sample() }, &inventory());
         assert_eq!(load(&path).last.unwrap().fps, 30);
-        assert_eq!(load(&path).invite, c.invite, "save_last keeps the invite");
+        assert_eq!(load(&path).chime, c.chime, "save_last keeps the rest");
         assert!(load(&path).desktop_shortcut_asked, "and the shortcut answer");
         std::fs::write(&path, b"{ not json").unwrap();
         assert_eq!(load(&path), AppConfig::default());
@@ -416,11 +393,43 @@ mod tests {
     }
 
     #[test]
-    fn an_older_file_reads_with_no_announce_and_the_default_chime() {
-        let c: AppConfig = serde_json::from_str(r#"{"invite":"devinvitedevinvitedevinvit"}"#).unwrap();
-        assert_eq!((c.announce, c.chime), (None, Chime { on: true, volume: 0.5 }));
+    fn an_older_file_reads_with_the_default_chime() {
+        let c: AppConfig = serde_json::from_str(r#"{"desktop_shortcut_asked":true}"#).unwrap();
+        assert_eq!(c.chime, Chime { on: true, volume: 0.5 });
         let c: AppConfig = serde_json::from_str(r#"{"chime":{"on":false}}"#).unwrap();
         assert_eq!(c.chime, Chime { on: false, volume: 0.5 }, "a missing field takes its default");
+    }
+
+    /// A config.json live6ix wrote, with what v1 cut: the invite, the Discord announce, a Game Source
+    /// and the transport. It loads, keeps everything else, and its next save writes none of them.
+    #[test]
+    fn a_live6ix_file_loads_and_the_cut_fields_are_dropped() {
+        let text = r#"{
+            "invite": "devinvitedevinvitedevinvit",
+            "announce": "chat",
+            "desktop_shortcut_asked": true,
+            "chime": { "on": false, "volume": 0.3 },
+            "last_codec": "av1",
+            "last": {
+                "source": { "type": "game", "id": "lol" },
+                "codec": "auto", "resolution": 1080, "fps": 60, "bitrateKbps": 7000, "bitrateFromTable": true,
+                "microphone": false, "exclusions": ["Spotify.exe"], "transport": "direct", "replay": true
+            }
+        }"#;
+        let c: AppConfig = serde_json::from_str(text).unwrap();
+        assert!(c.desktop_shortcut_asked);
+        assert_eq!((c.chime, c.last_codec), (Chime { on: false, volume: 0.3 }, Some(Codec::Av1)));
+        let last = c.last.clone().expect("the last config stays");
+        assert_eq!((last.source, last.replay, last.exclusions), (Source::Monitor { index: 0 }, true, vec!["Spotify.exe".to_string()]));
+        let restored = restore(&c, &inventory(), TestPlatform::DEFAULT_EXCLUSIONS);
+        assert_eq!(restored.source, Source::Monitor { index: 0 });
+        let written = serde_json::to_string(&c).unwrap();
+        for cut in ["invite", "announce", "transport", "game"] {
+            assert!(!written.contains(cut), "{cut} in {written}");
+        }
+        let window = text.replace(r#"{ "type": "game", "id": "lol" }"#, r#"{ "type": "window", "id": "0x000A12F4" }"#);
+        let kept: AppConfig = serde_json::from_str(&window).unwrap();
+        assert_eq!(kept.last.unwrap().source, Source::Window { id: "0x000A12F4".into() }, "a Source that still is one stays");
     }
 
     #[test]
@@ -443,7 +452,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ss-config-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.json");
-        save(&path, &AppConfig { invite: Some("devinvitedevinvitedevinvit".into()), ..AppConfig::default() }).unwrap();
+        save(&path, &AppConfig { desktop_shortcut_asked: true, ..AppConfig::default() }).unwrap();
         let writers: Vec<_> = (0..8)
             .map(|i| {
                 let path = path.clone();
@@ -452,7 +461,7 @@ mod tests {
                         if i % 2 == 0 {
                             update(&path, |c| c.chime.on = !c.chime.on).unwrap();
                         } else {
-                            update(&path, |c| c.announce = Some(AnnounceMode::Chat)).unwrap();
+                            update(&path, |c| c.last_codec = Some(Codec::H265)).unwrap();
                         }
                     }
                 })
@@ -462,8 +471,8 @@ mod tests {
             w.join().unwrap();
         }
         let c = load(&path);
-        assert_eq!(c.invite.as_deref(), Some("devinvitedevinvitedevinvit"));
-        assert_eq!(c.announce, Some(AnnounceMode::Chat));
+        assert!(c.desktop_shortcut_asked);
+        assert_eq!(c.last_codec, Some(Codec::H265));
         assert!(c.chime.on, "80 flips land back on: none was lost");
         let _ = std::fs::remove_dir_all(&dir);
     }

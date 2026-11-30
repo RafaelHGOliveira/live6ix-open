@@ -1,6 +1,6 @@
-//! The card window's Slint half, shared by the OS crates (spec 2026-10-16-macos-app-window 3): the
-//! compiled `ui/main.slint` and `show`, which copies a `View` into its properties. Making the
-//! window, its callbacks, its font and the clipboard stay in each OS's `window.rs`.
+//! The card window's Slint half: the compiled `ui/main.slint` and `show`, which copies a `View`
+//! into its properties. Making the window, its callbacks, its font and the clipboard stay in the
+//! App's `window.rs`.
 use crate::view::{Screen, Tone, View, elide_middle};
 
 slint::include_modules!();
@@ -12,7 +12,6 @@ pub fn show(app: &AppWindow, v: &View) {
     let screen = match v.screen {
         Screen::Starting => "starting",
         Screen::Update => "update",
-        Screen::Invite => "invite",
         Screen::Card => "card",
         Screen::End => "end",
     };
@@ -25,12 +24,13 @@ pub fn show(app: &AppWindow, v: &View) {
     app.set_step(v.step.as_str().into());
     app.set_progress(v.progress.map_or(-1.0, |p| p as f32 / 100.0));
     app.set_summary(v.summary.as_str().into());
-    app.set_invite_error(v.invite_error.as_deref().unwrap_or("").into());
     app.set_update_text(v.update_text.as_str().into());
     app.set_status(v.status.as_str().into());
     app.set_detail(v.detail.as_str().into());
     app.set_tone(tone.into());
     app.set_viewer(elide_middle(&v.viewer, LINK_CHARS).into());
+    app.set_viewer_shown(v.viewer_shown());
+    app.set_host_shown(v.host_shown());
     app.set_warning(v.warning.as_deref().unwrap_or("").into());
     app.set_end_message(v.end_message.as_str().into());
     app.set_confirming(v.confirming);
