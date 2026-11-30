@@ -3,7 +3,6 @@
 //! properties. No Slint here, so it tests without a window.
 use crate::protocol::StreamState;
 
-pub mod discord;
 pub mod form;
 pub mod host;
 
@@ -22,9 +21,10 @@ pub enum Event {
     Ok(String),
     /// Already prefixed with its time ("21:04 …").
     Warn(String),
+    /// The viewer link and the Host page's: the Card shows them as they come.
     Links { viewer: String, host: String },
+    /// The first one opens the Card.
     Status { state: StreamState, text: String },
-    AskInvite { error: Option<String> },
     AskUpdate { current: String, available: String },
     Fatal(String),
 }
@@ -34,7 +34,6 @@ pub enum Screen {
     #[default]
     Starting,
     Update,
-    Invite,
     Card,
     End,
 }
@@ -53,15 +52,14 @@ pub enum Tone {
 pub enum Close {
     /// Live or restarting: ask first.
     Confirm,
-    /// A session exists: send `end` through the shutdown channel, no question.
+    /// On the Card: end the session through the shutdown channel, no question.
     End,
-    /// No session: leave now.
+    /// Before the Card: leave now.
     Exit,
     /// Already ending: keep waiting.
     Wait,
 }
 
-pub const BAD_INVITE: &str = "That doesn't look like an invite (26 letters and digits 2-7).";
 pub const STOPPED_HINT: &str = "Pick what to share on the control page";
 /// Under `ui_text::PAUSED`: the Live and its link stay (issue #130).
 pub const PAUSED_HINT: &str = "The link still works; Resume on the control page";
@@ -75,7 +73,6 @@ pub struct View {
     pub progress: Option<u8>,
     /// Inventory summary, dimmed in the footer.
     pub summary: String,
-    pub invite_error: Option<String>,
     /// Update screen: "Version 0.2.0 is available (you have 0.1.0)."
     pub update_text: String,
     pub status: String,
@@ -88,7 +85,7 @@ pub struct View {
     pub end_message: String,
     pub confirming: bool,
     pub ending: bool,
-    /// The last stream state reported; None before the first and while a new link is created.
+    /// The last stream state reported; None before the first.
     state: Option<StreamState>,
 }
 
@@ -98,12 +95,8 @@ impl View {
             return;
         }
         match event {
-            // The only step on the card is "The session expired; creating a new link…" (main.rs).
-            // The card stays until the new links, and the status says it short (spec 4).
-            Event::Step(_) if self.screen == Screen::Card => {
-                self.set_status(None, "Creating a new link…".into(), String::new());
-                self.warning = None;
-            }
+            // No step comes after the Card opened: one would only replace the status.
+            Event::Step(_) if self.screen == Screen::Card => {}
             Event::Step(text) => {
                 self.screen = Screen::Starting;
                 self.step = text;
@@ -118,13 +111,11 @@ impl View {
             Event::Ok(_) => self.warning = None,
             Event::Warn(text) => self.warning = Some(text),
             Event::Links { viewer, host } => {
-                self.screen = Screen::Card;
                 self.viewer = viewer;
                 self.host = host;
-                self.set_status(None, "Connecting…".into(), String::new());
-                self.warning = None;
             }
             Event::Status { state, text } => {
+                self.screen = Screen::Card;
                 let split = |at: &str| match text.split_once(at) {
                     Some((a, b)) => (a.to_string(), b.to_string()),
                     None => (text.clone(), String::new()),
@@ -141,11 +132,6 @@ impl View {
                 };
                 self.set_status(Some(state), status, detail);
                 self.warning = None;
-            }
-            Event::AskInvite { error } => {
-                self.screen = Screen::Invite;
-                self.invite_error = error;
-                self.confirming = false;
             }
             Event::AskUpdate { current, available } => {
                 self.screen = Screen::Update;
@@ -169,19 +155,6 @@ impl View {
         self.state = state;
         self.status = status;
         self.detail = detail;
-    }
-
-    /// The invite field's Continue: Some(invite) goes to the core, None shows the error.
-    pub fn submit_invite(&mut self, text: &str) -> Option<String> {
-        let Some(invite) = crate::config::normalize_invite(text) else {
-            self.invite_error = Some(BAD_INVITE.into());
-            return None;
-        };
-        self.screen = Screen::Starting;
-        self.step = "Connecting…".into();
-        self.invite_error = None;
-        self.warning = None;
-        Some(invite)
     }
 
     /// Update or Not now: back to Starting, where the download's progress (or the next step) shows.
@@ -283,7 +256,6 @@ mod tests {
     }
 
     fn live(v: &mut View) {
-        v.apply(Event::Links { viewer: "https://x/abc".into(), host: "https://x/abc#k".into() });
         v.apply(Event::Status { state: StreamState::Streaming, text: "● Live  AV1 · 1440p60 · 10 Mbit/s".into() });
     }
 
@@ -298,30 +270,11 @@ mod tests {
     }
 
     #[test]
-    fn the_invite_error_travels_with_the_request() {
+    fn a_warning_before_the_card_shows_on_the_starting_screen() {
         let mut v = View::default();
-        v.apply(Event::AskInvite { error: Some("Your invite was revoked. Paste a new one.".into()) });
-        assert_eq!(v.screen, Screen::Invite);
-        assert_eq!(v.invite_error.as_deref(), Some("Your invite was revoked. Paste a new one."));
-    }
-
-    #[test]
-    fn submit_invite_normalizes_or_explains() {
-        let mut v = View::default();
-        v.apply(Event::AskInvite { error: None });
-        assert_eq!(v.submit_invite("not an invite"), None);
-        assert_eq!(v.invite_error.as_deref(), Some(BAD_INVITE));
-        assert_eq!(v.screen, Screen::Invite);
-        assert_eq!(v.submit_invite("  DEVINVITEDEVINVITEDEVINVIT \n"), Some("devinvitedevinvitedevinvit".into()));
-        assert_eq!((v.screen, v.step.as_str(), v.invite_error.as_deref()), (Screen::Starting, "Connecting…", None));
-    }
-
-    #[test]
-    fn server_unreachable_shows_on_the_starting_screen() {
-        let mut v = View::default();
-        v.apply(Event::Warn("21:04 Server unreachable (refused); trying again in 4 s (attempt 3)".into()));
+        v.apply(Event::Warn("21:04 Could not write ffmpeg.exe".into()));
         assert_eq!(v.screen, Screen::Starting);
-        assert_eq!(v.warning.as_deref(), Some("21:04 Server unreachable (refused); trying again in 4 s (attempt 3)"));
+        assert_eq!(v.warning.as_deref(), Some("21:04 Could not write ffmpeg.exe"));
     }
 
     #[test]
@@ -330,15 +283,18 @@ mod tests {
         live(&mut v);
         assert_eq!(v.screen, Screen::Card);
         assert_eq!((v.status.as_str(), v.detail.as_str(), v.tone), ("Live", "AV1 · 1440p60 · 10 Mbit/s", Tone::Live));
-        assert_eq!(v.viewer, "https://x/abc");
-        assert_eq!(v.host, "https://x/abc#k");
     }
 
     #[test]
-    fn links_wait_for_the_first_status() {
+    fn the_first_status_opens_the_card_and_links_fill_it_without_moving_it() {
         let mut v = View::default();
-        v.apply(Event::Links { viewer: "v".into(), host: "h".into() });
-        assert_eq!((v.status.as_str(), v.tone), ("Connecting…", Tone::Muted));
+        v.apply(Event::Links { viewer: "http://x/abc".into(), host: "http://127.0.0.1:1/".into() });
+        assert_eq!(v.screen, Screen::Starting, "links alone open nothing");
+        v.apply(Event::Status { state: StreamState::Stopped, text: "■ Stopped".into() });
+        assert_eq!((v.screen, v.status.as_str(), v.detail.as_str()), (Screen::Card, "■ Stopped", STOPPED_HINT));
+        assert_eq!((v.viewer.as_str(), v.host.as_str()), ("http://x/abc", "http://127.0.0.1:1/"));
+        v.apply(Event::Step("Checking monitors, windows, audio and encoders…".into()));
+        assert_eq!(v.screen, Screen::Card, "a step never takes the Card away");
     }
 
     #[test]
@@ -359,31 +315,20 @@ mod tests {
     fn a_status_clears_the_warning() {
         let mut v = View::default();
         live(&mut v);
-        v.apply(Event::Warn("21:04 Lost the server; trying again in 4 s".into()));
-        assert_eq!(v.warning.as_deref(), Some("21:04 Lost the server; trying again in 4 s"));
+        v.apply(Event::Warn("21:04 The local MediaMTX stopped: x".into()));
+        assert_eq!(v.warning.as_deref(), Some("21:04 The local MediaMTX stopped: x"));
         v.apply(Event::Status { state: StreamState::Stopped, text: "⏸ Paused".into() });
         assert_eq!(v.warning, None);
     }
 
     #[test]
-    fn back_online_clears_the_warning() {
+    fn an_ok_clears_the_warning() {
         let mut v = View::default();
         live(&mut v);
-        v.apply(Event::Warn("21:04 Lost the server; trying again in 4 s".into()));
-        v.apply(Event::Ok("Back online".into()));
+        v.apply(Event::Warn("21:04 The local MediaMTX stopped: x".into()));
+        v.apply(Event::Ok("Viewers changed: switching to H.264".into()));
         assert_eq!(v.warning, None);
         assert_eq!(v.status, "Live", "the status line is untouched");
-    }
-
-    #[test]
-    fn an_expired_session_keeps_the_card_and_replaces_the_links() {
-        let mut v = View::default();
-        live(&mut v);
-        v.apply(Event::Step("The session expired; creating a new link…".into()));
-        // Spec 4: the 20 px status line reads "Creating a new link…", not the terminal's sentence.
-        assert_eq!((v.screen, v.status.as_str(), v.detail.as_str(), v.tone), (Screen::Card, "Creating a new link…", "", Tone::Muted));
-        v.apply(Event::Links { viewer: "https://x/new".into(), host: "https://x/new#k".into() });
-        assert_eq!((v.viewer.as_str(), v.host.as_str()), ("https://x/new", "https://x/new#k"));
     }
 
     #[test]
@@ -408,17 +353,11 @@ mod tests {
         v.apply(Event::Status { state: StreamState::Stopped, text: "⏸ Paused".into() });
         assert_eq!(v.close_requested(), Close::End);
         assert!(v.ending && !v.confirming);
-        let mut v = View::default();
-        live(&mut v);
-        v.apply(Event::Step("The session expired; creating a new link…".into()));
-        assert_eq!(v.close_requested(), Close::End, "still sends end through the shutdown channel");
     }
 
     #[test]
-    fn close_without_a_session_exits() {
+    fn close_before_the_card_exits() {
         let mut v = View::default();
-        assert_eq!(v.close_requested(), Close::Exit);
-        v.apply(Event::AskInvite { error: None });
         assert_eq!(v.close_requested(), Close::Exit);
         v.apply(Event::Fatal("ffmpeg.exe not found: C:\\x".into()));
         assert_eq!(v.close_requested(), Close::Exit);

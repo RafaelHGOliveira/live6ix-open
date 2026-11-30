@@ -13,13 +13,13 @@ const inventory = fixture('inventory');
 const config = fixture('configure').config; // window 0x000A12F4, the one in inventory.json
 
 test('source round-trips through the select value', () => {
-  for (const source of [{ type: 'monitor', index: 0 }, { type: 'monitor', index: 15 }, { type: 'window', id: '0x000A12F4' }, { type: 'game', id: 'lol' }]) {
+  for (const source of [{ type: 'monitor', index: 0 }, { type: 'monitor', index: 15 }, { type: 'window', id: '0x000A12F4' }]) {
     assert.deepEqual(parseSource(sourceValue(source)), source);
   }
   assert.equal(parseSource(''), null, 'the "pick a source" placeholder');
   assert.equal(parseSource('monitor:x'), null);
   assert.equal(parseSource('window:'), null);
-  assert.equal(parseSource('game:'), null);
+  assert.equal(parseSource('game:lol'), null, 'monitor and window only');
 });
 
 test('source availability against the inventory', () => {
@@ -28,10 +28,6 @@ test('source availability against the inventory', () => {
   assert.equal(sourceAvailable({ type: 'window', id: '0x000A12F4' }, inventory), true);
   assert.equal(sourceAvailable({ type: 'window', id: '0x00000001' }, inventory), false);
   assert.equal(sourceAvailable({ type: 'monitor', index: 0 }, null), false);
-  assert.equal(sourceAvailable({ type: 'game', id: 'lol' }, inventory), true);
-  assert.equal(sourceAvailable({ type: 'game', id: 'other' }, inventory), false);
-  const { games, ...older } = inventory;
-  assert.equal(sourceAvailable({ type: 'game', id: 'lol' }, older), false, 'an older app lists no games');
 });
 
 test('saved exclusions of apps not running are kept, checked and marked', () => {
@@ -51,8 +47,8 @@ test('saved exclusions of apps not running are kept, checked and marked', () => 
 test('App sound: the line per Source and refresh, from the table shared with the core', () => {
   for (const { name, processLoopback, steps } of fixture('app-sound-cases').cases) {
     let previous = null;
-    steps.forEach(({ source, windows, games = [], line }, i) => {
-      previous = appSound(source, { ...inventory, processLoopback, games, windows: windows.map((w) => ({ title: '', ...w })) }, previous);
+    steps.forEach(({ source, windows, line }, i) => {
+      previous = appSound(source, { ...inventory, processLoopback, windows: windows.map((w) => ({ title: '', ...w })) }, previous);
       assert.equal(previous?.line ?? null, line && `Only ${line}'s sound goes on air`, `${name}, step ${i + 1}`);
     });
   }
@@ -132,13 +128,10 @@ test('Transmit: only off is written, and a toggle is a change to send', () => {
 test('lowerBitrateBlock: why Auto-lower is off, and Replay only only with Replay on', () => {
   const restarts = { reconfigures: false };
   const REPLAY_ONLY = 'Nothing is uploaded in Replay only: the bitrate stays.';
-  const P2P = 'No relay in P2P: nothing to measure.';
   const RESTARTS = 'This encoder restarts to change the bitrate.';
-  assert.equal(lowerBitrateBlock({ transmit: false, replay: true, transport: 'direct' }, restarts), REPLAY_ONLY);
-  assert.equal(lowerBitrateBlock({ transmit: false, transport: 'direct' }, restarts), P2P, 'both off is not Replay only');
-  assert.equal(lowerBitrateBlock({ transmit: false }, restarts), RESTARTS);
+  assert.equal(lowerBitrateBlock({ transmit: false, replay: true }, restarts), REPLAY_ONLY);
+  assert.equal(lowerBitrateBlock({ transmit: false }, restarts), RESTARTS, 'both off is not Replay only');
   assert.equal(lowerBitrateBlock({ transmit: false }, { reconfigures: true }), '');
-  assert.equal(lowerBitrateBlock({ transport: 'direct', replay: true }, { reconfigures: true }), P2P);
   assert.equal(lowerBitrateBlock({ replay: true }, restarts), RESTARTS);
   assert.equal(lowerBitrateBlock(null, undefined), '', 'no config or encoder yet');
 });
@@ -170,10 +163,8 @@ test('the hotkey: part of sameConfig, the default not written, shown in the OS\'
   assert.equal(sameConfig({ ...config, replayHotkey: 'Alt+F9' }, config), false);
   const { replayHotkey, ...older } = config;
   assert.equal(sameConfig({ ...older, replayHotkey: 'Ctrl+Alt+R' }, older), true, 'missing is the default');
-  assert.equal(hotkeyLabel('Ctrl+Alt+R', false), 'Ctrl+Alt+R');
-  assert.equal(hotkeyLabel('Ctrl+Alt+R', true), '⌃⌥R');
-  assert.equal(hotkeyLabel('Shift+Meta+F9', false), 'Shift+Win+F9');
-  assert.equal(hotkeyLabel('Shift+Meta+F9', true), '⇧⌘F9');
+  assert.equal(hotkeyLabel('Ctrl+Alt+R'), 'Ctrl+Alt+R');
+  assert.equal(hotkeyLabel('Shift+Meta+F9'), 'Shift+Win+F9');
 });
 
 test('canSaveReplay: Replay on the running config, a stream, a connected app', () => {
@@ -209,19 +200,10 @@ test('Start is blocked while the configured source is missing', () => {
   const closed = { ...config, source: { type: 'window', id: '0x00000001' } };
   assert.match(startBlocker(closed, inventory), /window is no longer open/);
   assert.match(startBlocker({ ...config, source: { type: 'monitor', index: 3 } }, inventory), /screen is not connected/);
-  assert.match(startBlocker({ ...config, source: { type: 'game', id: 'other' } }, inventory), /game is not open/);
   assert.ok(startBlocker(config, null), 'no lists yet');
   // Picking a listed source unblocks.
   const picked = formConfig(fields({ source: 'monitor:0' }), closed);
   assert.equal(startBlocker(picked, inventory), null);
-});
-
-test('transport: from the form, direct or server, and part of sameConfig', () => {
-  assert.equal(formConfig({ ...fields(), transport: 'direct' }, config).transport, 'direct');
-  assert.equal(formConfig({ ...fields(), transport: 'nonsense' }, config).transport, 'server');
-  const c = formConfig(fields(), config);
-  assert.equal(sameConfig(c, { ...c, transport: 'direct' }), false);
-  assert.equal(sameConfig({ ...c, transport: 'server' }, (({ transport, ...rest }) => rest)(c)), true, 'missing = server');
 });
 
 test('sameConfig sees bitrateFromTable, missing as false', () => {
@@ -270,7 +252,7 @@ test('micDeviceView and micDeviceField: what the page draws and sends (spec 2026
   const mics = inventory.microphones;
   const on = { ...config, microphone: true };
   assert.equal(micDeviceView(inventory, { ...config, microphone: false }).hidden, true, 'out of the stream: hidden');
-  assert.equal(micDeviceView({ ...inventory, microphones: undefined }, on).hidden, true, 'no list (an older app, the Mac)');
+  assert.equal(micDeviceView({ ...inventory, microphones: undefined }, on).hidden, true, 'no list (an older app)');
   const shown = micDeviceView(inventory, on);
   assert.equal(shown.hidden, false);
   assert.equal(shown.value, config.microphoneDevice);
@@ -288,7 +270,7 @@ test('micDeviceView and micDeviceField: what the page draws and sends (spec 2026
 });
 
 test('formConfig: the microphone device', () => {
-  assert.equal(formConfig(fields(), config).microphoneDevice, config.microphoneDevice, 'no select (an older app, the Mac): kept');
+  assert.equal(formConfig(fields(), config).microphoneDevice, config.microphoneDevice, 'no select (an older app): kept');
   for (const microphone of [true, false]) {
     assert.equal(formConfig(fields({ microphone }), config).microphoneDevice, config.microphoneDevice, `microphone ${microphone}: still remembered`);
   }

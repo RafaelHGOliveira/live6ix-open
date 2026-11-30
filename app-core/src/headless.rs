@@ -1,11 +1,11 @@
 //! Headless mode's local control (spec 2026-10-10-app-host-window 6). One thread reads stdin for the
-//! whole process and hands each line to whoever waits: the invite prompt and `pause` take the next
-//! line; while a session runs, a line is a command. Every event the session sends the window goes
-//! to stdout as an `event <json>` line (`state`, `inventory`, `count`, `viewers`, `announce_state`,
-//! `stats`, `ended`, `discord_login`, `replay_result`, `clips_folder`, `online`): all but the preview's stills, which are no line.
+//! whole process and hands each line to whoever waits: a prompt such as `pause` takes the next line;
+//! while a session runs, a line is a command. Every event the session sends the window goes to
+//! stdout as an `event <json>` line (`state`, `inventory`, `count`, `viewers`, `stats`,
+//! `replay_result`, `clips_folder`): all but the preview's stills, which are no line.
 //! Window mode never starts the reader.
 use crate::control::{Command, Event};
-use crate::protocol::{AnnounceMode, StreamConfig};
+use crate::protocol::StreamConfig;
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::io::BufRead;
@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tokio::sync::mpsc;
 
 /// A stdin line: the host page's messages, in their shapes (configure.json, start.json…). Its own
-/// type: `Incoming` is what the socket parses, and stdin takes none of the server's messages.
+/// type: stdin takes neither the page's `quit` (Ctrl+C ends a headless run) nor its Choose folder.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Line {
@@ -21,12 +21,6 @@ enum Line {
     Start,
     Stop,
     RefreshInventory,
-    Announce {
-        mode: AnnounceMode,
-        #[serde(default)]
-        remembered: bool,
-    },
-    DiscordChannel { guild: String, channel: Option<String> },
     SaveReplay,
 }
 
@@ -38,8 +32,6 @@ pub fn parse(line: &str) -> Result<Command, String> {
         Line::Start => Command::Start,
         Line::Stop => Command::Stop,
         Line::RefreshInventory => Command::RefreshInventory,
-        Line::Announce { mode, remembered } => Command::Announce { mode, remembered },
-        Line::DiscordChannel { guild, channel } => Command::DiscordChannel { guild, channel },
         Line::SaveReplay => Command::SaveReplay,
     })
 }
@@ -55,7 +47,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Inner {
-    /// Lines nobody took yet: the next prompt's, or the next session's first commands.
+    /// Lines nobody took yet: the next prompt's, or the session's first commands.
     queue: VecDeque<String>,
     /// stdin ended.
     closed: bool,
@@ -125,7 +117,7 @@ impl Stdin {
         self.0.arrived.notify_all();
     }
 
-    /// Blocking: the next line nobody took, `None` once stdin ended (the invite prompt, `pause`).
+    /// Blocking: the next line nobody took, `None` once stdin ended (`pause`).
     pub fn next_line(&self) -> Option<String> {
         let mut inner = self.0.inner.lock().unwrap();
         loop {
@@ -200,11 +192,6 @@ mod tests {
         assert_eq!(parse(&fixture("stop")), Ok(Command::Stop));
         assert_eq!(parse(&fixture("refresh_inventory")), Ok(Command::RefreshInventory));
         assert_eq!(parse(&fixture("save_replay")), Ok(Command::SaveReplay));
-        assert_eq!(parse(&fixture("announce")), Ok(Command::Announce { mode: AnnounceMode::Chat, remembered: true }));
-        assert_eq!(parse(r#"{"type":"announce","mode":"off"}"#), Ok(Command::Announce { mode: AnnounceMode::Off, remembered: false }));
-        let guild = "345678901234567890".to_string();
-        assert_eq!(parse(&fixture("discord_channel")), Ok(Command::DiscordChannel { guild: guild.clone(), channel: Some("234567890123456789".into()) }));
-        assert_eq!(parse(r#"{"type":"discord_channel","guild":"345678901234567890","channel":null}"#), Ok(Command::DiscordChannel { guild, channel: None }));
     }
 
     #[test]
@@ -212,22 +199,19 @@ mod tests {
         for line in [
             "not json",
             "{}",
-            r#"{"type":"hello","role":"app","secret":"x"}"#,
-            r#"{"type":"discord_link","username":null}"#,
             r#"{"type":"configure"}"#,
-            r#"{"type":"announce","mode":"loud"}"#,
-            r#"{"type":"ended","reason":"app_closed"}"#,
             r#"{"type":"choose_clips_folder"}"#,
+            r#"{"type":"quit"}"#,
         ] {
             assert!(parse(line).is_err(), "{line}");
         }
     }
 
     #[test]
-    fn an_invite_line_then_commands_and_a_bad_line_is_ignored() {
+    fn a_prompt_line_then_commands_and_a_bad_line_is_ignored() {
         let (stdin, reports) = fake_stdin();
-        stdin.push("devinvitedevinvitedevinvit".into());
-        assert_eq!(stdin.next_line().as_deref(), Some("devinvitedevinvitedevinvit"), "the prompt takes the invite");
+        stdin.push("y".into());
+        assert_eq!(stdin.next_line().as_deref(), Some("y"), "the prompt takes its line");
         let mut commands = stdin.commands();
         stdin.push(r#"{"type":"start"}"#.into());
         stdin.push("this is not a command".into());
@@ -259,7 +243,7 @@ mod tests {
 
     #[test]
     fn after_the_session_ends_a_line_goes_to_the_next_prompt() {
-        // An invite revoked: the session ends and the prompt asks for a new one.
+        // The session ended: `pause` takes the next line.
         let (stdin, reports) = fake_stdin();
         drop(stdin.commands());
         stdin.push("abcdefghijklmnopqrstuvwxyz".into());
@@ -269,8 +253,8 @@ mod tests {
 
     #[test]
     fn a_session_that_closed_its_commands_stops_taking_lines_before_it_drops_them() {
-        // `run_session` closes the receiver before the seconds `stop_stream` can take: the next
-        // invite, pushed meanwhile, is the prompt's, not a command to report and drop.
+        // `run_session` closes the receiver before the seconds `stop_stream` can take: a line pushed
+        // meanwhile is the prompt's, not a command to report and drop.
         let (stdin, reports) = fake_stdin();
         let mut commands = stdin.commands();
         commands.close();
@@ -302,8 +286,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_reader_thread_reads_its_input_to_the_end() {
-        let stdin = Stdin::reading(&b"devinvitedevinvitedevinvit\r\n{\"type\":\"stop\"}\n"[..], |_| {});
-        assert_eq!(stdin.next_line().as_deref(), Some("devinvitedevinvitedevinvit"), "CRLF stripped");
+        let stdin = Stdin::reading(&b"y\r\n{\"type\":\"stop\"}\n"[..], |_| {});
+        assert_eq!(stdin.next_line().as_deref(), Some("y"), "CRLF stripped");
         let mut commands = stdin.commands();
         let stop = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.unwrap();
         assert_eq!(stop, Some(Command::Stop));

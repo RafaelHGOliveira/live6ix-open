@@ -147,12 +147,12 @@ mod tests {
         assert_eq!(table(900, 60, Codec::Av1), None);
     }
 
-    use crate::protocol::{Inventory, Source, StreamConfig, Transport};
+    use crate::protocol::{Inventory, Source, StreamConfig};
 
     fn config(codec: CodecChoice, resolution: u32, fps: u32, from_table: bool) -> StreamConfig {
         StreamConfig {
             source: Source::Monitor { index: 0 }, codec, resolution, fps, bitrate_kbps: 7300, bitrate_from_table: from_table, lower_bitrate: true,
-            microphone: false, microphone_device: None, exclusions: Vec::new(), transport: Transport::Server, advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true,
+            microphone: false, microphone_device: None, exclusions: Vec::new(), advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true,
         }
     }
     const APPROVED: [Codec; 2] = [Codec::Av1, Codec::H264];

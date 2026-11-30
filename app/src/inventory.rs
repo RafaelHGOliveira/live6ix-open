@@ -164,8 +164,6 @@ pub fn source_size(source: &Source) -> Option<(u32, u32)> {
             unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) }.ok()?;
             (r.right - r.left, r.bottom - r.top)
         }
-        // The session captures a game as one of its windows (app-core `games`).
-        Source::Game { .. } => return None,
     };
     Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
 }
@@ -365,7 +363,7 @@ pub async fn collect(ffmpeg: &Path, job: &Job) -> Inventory {
     let absent = absent_vendors(&adapters);
     let (encoders, without_flags) = probe_all(absent, async |c: &Candidate, latency: bool| probe(ffmpeg, c, latency, job).await).await;
     crate::encoders::set_without_latency_flags(without_flags);
-    Inventory { monitors: l.monitors, windows: l.windows, games: vec![], apps: l.apps, encoders, microphone: l.microphone, process_loopback: l.process_loopback, microphones: l.microphones, direct: None, quit: None, replay: None }
+    Inventory { monitors: l.monitors, windows: l.windows, apps: l.apps, encoders, microphone: l.microphone, process_loopback: l.process_loopback, microphones: l.microphones, quit: None, replay: None }
 }
 
 /// "Refresh lists": monitors, windows and apps again; encoders stay (probing competes with the stream for the GPU).
@@ -374,14 +372,12 @@ pub async fn refresh(previous: &Inventory) -> Inventory {
     Inventory {
         monitors: l.monitors,
         windows: l.windows,
-        games: vec![],
         apps: l.apps,
         encoders: previous.encoders.clone(),
         microphone: l.microphone,
         process_loopback: l.process_loopback,
         microphones: l.microphones.or_else(|| previous.microphones.clone()),
-        direct: previous.direct,
-        quit: None,
+        quit: previous.quit,
         replay: previous.replay,
     }
 }

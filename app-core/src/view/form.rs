@@ -3,17 +3,16 @@
 use crate::advice::{allowed_codecs, codec_label};
 use crate::bitrate::{self, codec_name, inventory_codecs};
 use crate::control::Command;
-use crate::form::{self as rules, ExclusionRow, NO_DIRECT};
-use crate::protocol::{Advice, Codec, CodecChoice, Inventory, Source, StreamConfig, Transport};
+use crate::form::{self as rules, ExclusionRow};
+use crate::protocol::{Advice, Codec, CodecChoice, Inventory, Source, StreamConfig};
 
 pub const BITRATE_HELP: &str = "Set automatically by codec, resolution and FPS. 1 to 16.";
 pub const BITRATE_KEPT: &str = "Only 1 to 16 Mbit/s: kept the previous value.";
 /// Under the app list when this Windows can't capture sound per app; the Slint side takes it through a property.
 pub const NO_EXCLUSION: &str = "This Windows does not allow separating sound by app: the entire PC sound will go out.";
-/// The Resolution, FPS and Transport options, in the order of their lists (`resolutions`, `fps_options`, `transports`).
+/// The Resolution and FPS options, in the order of their lists (`resolutions`, `fps_options`).
 pub const RESOLUTIONS: [u32; 3] = [1440, 1080, 720];
 pub const FPS: [u32; 4] = [120, 90, 60, 30];
-pub const TRANSPORTS: [Transport; 2] = [Transport::Server, Transport::Direct];
 
 /// The Resolution list's texts, one per `RESOLUTIONS` entry.
 pub fn resolutions() -> Vec<String> {
@@ -23,11 +22,6 @@ pub fn resolutions() -> Vec<String> {
 /// The FPS list's texts, one per `FPS` entry: above 60 is experimental.
 pub fn fps_options() -> Vec<String> {
     FPS.iter().map(|f| if *f > 60 { format!("{f} (experimental)") } else { f.to_string() }).collect()
-}
-
-/// The "Stream via" list's texts, one per `TRANSPORTS` entry (Direct ships as "P2P").
-pub fn transports() -> Vec<String> {
-    TRANSPORTS.iter().map(|t| if *t == Transport::Direct { "P2P" } else { "Server" }.to_string()).collect()
 }
 
 fn choice(codec: Codec) -> CodecChoice {
@@ -127,7 +121,7 @@ impl Form {
         }
     }
 
-    /// The Source list: a vanished source first (it picks nothing), then monitors, games and windows.
+    /// The Source list: a vanished source first (it picks nothing), then monitors and windows.
     fn source_entries(&self) -> Vec<(String, Option<Source>)> {
         let (Some(inventory), Some(config)) = (&self.inventory, &self.config) else { return Vec::new() };
         let mut entries = Vec::new();
@@ -135,12 +129,10 @@ impl Form {
             let text = match config.source {
                 Source::Window { .. } => "Window closed: pick a source",
                 Source::Monitor { .. } => "Screen not found: pick a source",
-                Source::Game { .. } => "Game not open: pick a source",
             };
             entries.push((text.to_string(), None));
         }
         entries.extend(inventory.monitors.iter().map(|m| (format!("Monitor {}: {} ({}×{})", m.index + 1, m.name, m.width, m.height), Some(Source::Monitor { index: m.index }))));
-        entries.extend(inventory.games.iter().map(|g| (format!("{} (game)", g.name), Some(Source::Game { id: g.id.clone() }))));
         entries.extend(inventory.windows.iter().map(|w| (format!("{} — {}", w.exe, w.title), Some(Source::Window { id: w.id.clone() }))));
         entries
     }
@@ -182,31 +174,12 @@ impl Form {
         self.config.as_ref().and_then(|c| FPS.iter().position(|f| *f == c.fps)).unwrap_or(2)
     }
 
-    pub fn transport_index(&self) -> usize {
-        usize::from(self.config.as_ref().is_some_and(|c| c.transport == Transport::Direct))
-    }
-
     pub fn bitrate_text(&self) -> String {
         self.config.as_ref().map(|c| rules::bitrate_field(c.bitrate_kbps)).unwrap_or_default()
     }
 
     pub fn bitrate_help(&self) -> &'static str {
         if self.bitrate_kept { BITRATE_KEPT } else { BITRATE_HELP }
-    }
-
-    pub fn transport_enabled(&self) -> bool {
-        self.inventory.as_ref().is_some_and(|i| i.direct == Some(true))
-    }
-
-    /// Why Direct is off, or what it costs while chosen (spec 2026-10-08-direct-mode 3.3).
-    pub fn transport_help(&self) -> String {
-        if !self.transport_enabled() {
-            return NO_DIRECT.into();
-        }
-        match &self.config {
-            Some(c) if c.transport == Transport::Direct => rules::direct_note(c.bitrate_kbps),
-            _ => String::new(),
-        }
     }
 
     pub fn microphone(&self) -> bool {
@@ -312,15 +285,6 @@ impl Form {
         self.changed(StreamConfig { fps, ..c }, false)
     }
 
-    pub fn pick_transport(&mut self, index: usize) -> Option<Command> {
-        if !self.transport_enabled() {
-            return None;
-        }
-        let transport = *TRANSPORTS.get(index)?;
-        let c = self.config.clone()?;
-        self.changed(StreamConfig { transport, ..c }, false)
-    }
-
     /// The Bitrate field, left or Enter pressed: the value shown again sends nothing.
     pub fn typed_bitrate(&mut self, text: &str) -> Option<Command> {
         let c = self.config.clone()?;
@@ -361,12 +325,11 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form::direct_note;
     use crate::view::fixture;
     use crate::protocol::{Advanced, HostCount, State, Window};
 
     /// The fixtures' lists and the state's config: monitor 0, Auto, 1440p60 at 10 Mbit/s from the
-    /// table, microphone on, Spotify and Discord excluded, Direct.
+    /// table, microphone on, Spotify and Discord excluded.
     fn form() -> Form {
         let mut f = Form::default();
         f.set_inventory(fixture("inventory"));
@@ -384,12 +347,11 @@ mod tests {
     #[test]
     fn the_options_come_from_the_inventory_and_the_config() {
         let f = form();
-        assert_eq!(f.sources(), ["Monitor 1: DELL S2721DGF (2560×1440)", "League of Legends (game)", "notepad.exe — Untitled - Notepad"]);
+        assert_eq!(f.sources(), ["Monitor 1: DELL S2721DGF (2560×1440)", "notepad.exe — Untitled - Notepad"]);
         assert_eq!(f.codecs(), ["Auto", "AV1", "H.265", "H.264"]);
-        assert_eq!((f.source_index(), f.codec_index(), f.resolution_index(), f.fps_index(), f.transport_index()), (0, 0, 0, 2, 1));
+        assert_eq!((f.source_index(), f.codec_index(), f.resolution_index(), f.fps_index()), (0, 0, 0, 2));
         assert_eq!((f.bitrate_text().as_str(), f.bitrate_help()), ("10", BITRATE_HELP));
-        assert!(f.transport_enabled() && f.microphone() && f.microphone_enabled() && f.apps_shown());
-        assert_eq!(f.transport_help(), direct_note(10_000), "Direct chosen: what it costs");
+        assert!(f.microphone() && f.microphone_enabled() && f.apps_shown());
         let rows: Vec<(String, String, bool)> = f.apps().iter().map(|r| (r.name.clone(), app_detail(r), r.checked)).collect();
         assert_eq!(rows, [("Spotify".to_string(), "Spotify.exe".to_string(), true), ("Discord".to_string(), "Discord.exe".to_string(), true)]);
         assert_eq!((f.blocker(), f.source_help()), (None, None));
@@ -427,7 +389,6 @@ mod tests {
         assert_eq!(f.blocker(), Some("Waiting for the app's lists."));
         assert_eq!(f.source_help(), None, "the state line already explains");
         assert!(!f.ready() && f.start().is_empty() && f.sources().is_empty());
-        assert_eq!(f.transport_help(), NO_DIRECT);
     }
 
     #[test]
@@ -476,16 +437,13 @@ mod tests {
     }
 
     #[test]
-    fn transport_microphone_and_apps_follow_the_inventory() {
+    fn microphone_and_apps_follow_the_inventory() {
         let mut f = form();
         let mut inventory: Inventory = fixture("inventory");
-        inventory.direct = None;
         inventory.microphone = false;
         inventory.process_loopback = false;
         f.set_inventory(inventory);
-        assert!(!f.transport_enabled() && !f.microphone_enabled() && !f.apps_shown());
-        assert_eq!(f.transport_help(), NO_DIRECT);
-        assert_eq!(f.pick_transport(0), None, "a disabled select changes nothing");
+        assert!(!f.microphone_enabled() && !f.apps_shown());
         assert!(f.apps().is_empty());
     }
 
@@ -524,7 +482,7 @@ mod tests {
     #[test]
     fn choosing_what_is_already_chosen_sends_nothing() {
         let mut f = form();
-        assert_eq!((f.pick_source(0), f.pick_codec(0), f.pick_resolution(0), f.pick_fps(2), f.pick_transport(1)), (None, None, None, None, None));
+        assert_eq!((f.pick_source(0), f.pick_codec(0), f.pick_resolution(0), f.pick_fps(2)), (None, None, None, None));
         f.bitrate_kept = true;
         assert_eq!(f.pick_fps(2), None);
         assert!(f.bitrate_kept, "an unchanged pick leaves the help line as it was");
@@ -557,9 +515,9 @@ mod tests {
         f.hold_sources(true);
         two.windows.reverse(); // the click on the app's own window changed the z-order
         f.set_inventory(two);
-        assert_eq!(sent(f.pick_source(2)).source, Source::Window { id: "0x000A12F4".into() }, "the first window shown was Notepad");
+        assert_eq!(sent(f.pick_source(1)).source, Source::Window { id: "0x000A12F4".into() }, "the first window shown was Notepad");
         f.hold_sources(false);
-        assert_eq!(sent(f.pick_source(2)).source, Source::Window { id: "0x000B0001".into() }, "after the blur: the list as redrawn");
+        assert_eq!(sent(f.pick_source(1)).source, Source::Window { id: "0x000B0001".into() }, "after the blur: the list as redrawn");
     }
 
     #[test]
@@ -597,9 +555,9 @@ mod tests {
         assert!(html.contains(BITRATE_HELP), "BITRATE_HELP differs from index.html");
         assert!(html.contains(NO_EXCLUSION), "NO_EXCLUSION differs from index.html");
         assert!(model.contains(BITRATE_KEPT), "BITRATE_KEPT differs from host-model.js");
-        for label in resolutions().into_iter().chain(fps_options()).chain(transports()) {
+        for label in resolutions().into_iter().chain(fps_options()) {
             assert!(html.contains(&format!(">{label}</option>")), "{label} is not an option of index.html");
         }
-        assert_eq!(resolutions().len() + fps_options().len() + transports().len(), RESOLUTIONS.len() + FPS.len() + TRANSPORTS.len());
+        assert_eq!(resolutions().len() + fps_options().len(), RESOLUTIONS.len() + FPS.len());
     }
 }

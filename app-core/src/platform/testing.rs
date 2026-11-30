@@ -1,7 +1,7 @@
 //! The platform the core's tests run on (shared-core spec 4): no process control, a transmitter
-//! that runs nothing, thumbnails that keep the source asked for (as the Mac's), a `Ui` that keeps
+//! and a MediaMTX that run nothing, thumbnails that keep the source asked for, a `Ui` that keeps
 //! its lines.
-use super::{Failed, Job, Platform, Slot, Thumbnails, Transmitter, Ui};
+use super::{Failed, Job, Media, Platform, Slot, Thumbnails, Transmitter, Ui};
 use crate::chime::Tone;
 use crate::hotkey::{self, Combo};
 use crate::on_air::Sound;
@@ -22,6 +22,7 @@ impl Platform for TestPlatform {
     type Job = TestJob;
     type Transmitter = TestTransmitter;
     type Thumbnails = TestThumbnails;
+    type Media = TestMedia;
     type Hotkey = TestHotkey;
     const OS: &'static str = "test";
     /// Neither app's nor app-core's own.
@@ -31,10 +32,6 @@ impl Platform for TestPlatform {
 
     async fn refresh_inventory(previous: &Inventory) -> Inventory {
         LISTED.with(|l| l.borrow().clone()).unwrap_or_else(|| previous.clone())
-    }
-
-    async fn running_programs() -> Vec<String> {
-        PROGRAMS.with(|p| p.borrow().clone())
     }
 
     fn apply_update(_exe: &Path, _new: &Path) -> Failed {
@@ -52,10 +49,6 @@ impl Platform for TestPlatform {
     fn copy_text(text: &str) -> bool {
         TEST_UI.keep(format!("copy: {text}"));
         true
-    }
-
-    fn open_url(url: &str) {
-        TEST_UI.keep(format!("open: {url}"));
     }
 
     fn local_time() -> LocalTime {
@@ -92,11 +85,6 @@ thread_local! {
     pub static LISTED: RefCell<Option<Inventory>> = const { RefCell::new(None) };
 }
 
-thread_local! {
-    /// What `running_programs` lists on this thread: full exe paths, the newest first.
-    pub static PROGRAMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
 /// The picker's answer per starting folder; none is a cancel.
 pub static TEST_PICKS: LazyLock<Mutex<HashMap<PathBuf, PickAnswer>>> = LazyLock::new(Default::default);
 pub type PickAnswer = Arc<Mutex<Option<PathBuf>>>;
@@ -121,7 +109,7 @@ impl Drop for TestHotkey {
     }
 }
 
-/// No Job Object to kill the process tree: a test's MediaMTX ends with its `Direct` (`kill_on_drop`).
+/// No Job Object to kill the process tree: a real MediaMTX a test starts ends with its `Direct` (`kill_on_drop`).
 #[derive(Default)]
 pub struct TestJob {
     /// How many transmitters of this job were stopped.
@@ -130,8 +118,8 @@ pub struct TestJob {
 
 impl Job for TestJob {
     fn prepare(command: &mut tokio::process::Command) {
-        // The flags the apps' Jobs set, so a test's MediaMTX or cmd.exe never opens a console
-        // window (Windows) and has its own process group (Unix).
+        // The App's Job flag, so a test's MediaMTX or cmd.exe never opens a console window
+        // (Windows); its own process group elsewhere.
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         #[cfg(unix)]
@@ -146,17 +134,15 @@ impl Job for TestJob {
     fn alive(_pid: u32) -> bool {
         true
     }
-
-    fn kill_if_ours(_pid: u32, _yml: &Path) {}
 }
 
 /// Runs nothing and sends no status: the tests drive the state with `on_status`.
 pub struct TestTransmitter {
     /// What `set_audio` answers: true, as Windows's transmitter; a test sets false for one that
-    /// can't change the sound on the air (the Mac's microphone).
+    /// can't change the sound on the air.
     pub audio_on_air: AtomicBool,
     /// What `set_bitrate` answers: true, as Windows's transmitter on an encoder that reconfigures;
-    /// a test sets false for one that can't (the Mac).
+    /// a test sets false for one that can't.
     pub bitrate_on_air: AtomicBool,
     /// Every `set_bitrate`, in order.
     pub bitrates: Mutex<Vec<u32>>,
@@ -193,8 +179,39 @@ impl Transmitter<TestPlatform> for TestTransmitter {
     }
 }
 
-/// Keeps the source it was asked for and captures nothing, as the Mac's `Thumbnails`; a test puts
-/// stills in `slot` itself.
+/// A MediaMTX that runs nothing and never exits by itself: a test calls `on_direct_exit` for one
+/// that does. Every start gets a port of its own.
+pub struct TestMedia {
+    pub rtsp: u16,
+    /// The publish token it was started with.
+    pub token: String,
+}
+
+/// The binary name whose start fails, as a MediaMTX that can't bind does.
+pub const FAILING_MEDIAMTX: &str = "failing-mediamtx";
+
+static NEXT_RTSP: AtomicUsize = AtomicUsize::new(40_000);
+
+impl Media<TestPlatform> for TestMedia {
+    async fn start(binary: &Path, _dir: &Path, token: &str, _loopback: bool, _job: &TestJob) -> Result<TestMedia, String> {
+        if binary.file_name().is_some_and(|n| n == FAILING_MEDIAMTX) {
+            return Err("MediaMTX failed: test".into());
+        }
+        Ok(TestMedia { rtsp: NEXT_RTSP.fetch_add(1, Ordering::Relaxed) as u16, token: token.into() })
+    }
+
+    fn rtsp_port(&self) -> u16 {
+        self.rtsp
+    }
+
+    async fn exited(&mut self) -> String {
+        std::future::pending().await
+    }
+
+    async fn stop(self) {}
+}
+
+/// Keeps the source it was asked for and captures nothing; a test puts stills in `slot` itself.
 pub struct TestThumbnails {
     pub slot: watch::Sender<Option<Still>>,
     source: Option<Source>,

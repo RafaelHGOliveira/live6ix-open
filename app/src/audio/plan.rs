@@ -63,7 +63,7 @@ fn app(procs: &HashMap<u32, Proc>, with_audio: &[u32], exes: &[String], exclusio
         return Plan { mode: Mode::Include(roots), warnings: Vec::new() };
     }
     let mut fallback = pc(procs, with_audio, exclusions, process_loopback);
-    fallback.warnings.insert(0, cant_isolate(exes, "PC"));
+    fallback.warnings.insert(0, cant_isolate(exes));
     fallback
 }
 

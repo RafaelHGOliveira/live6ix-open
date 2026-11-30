@@ -2,7 +2,7 @@
 //! A line is a list of parts: `Text` is the app's words, `Name` a viewer's self-declared name, drawn
 //! apart and never parsed.
 use crate::bitrate::{better, codec_name};
-use crate::protocol::{Advice, Codec, Transport};
+use crate::protocol::{Advice, Codec};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
@@ -48,9 +48,8 @@ pub fn allowed_codecs(approved: &[Codec], advice: Option<&Advice>) -> Vec<Codec>
 }
 
 /// current: the codec on air while streaming, the form's effective codec otherwise. auto_codec: what
-/// auto resolves to with this audience, None when chosen by hand. transport: the session's; Direct
-/// gives `unreachable` its own sentence (spec 2026-10-08-direct-mode 3.3).
-pub fn advice_lines(advice: Option<&Advice>, current: Option<Codec>, streaming: bool, auto_codec: Option<Codec>, transport: Transport) -> Vec<Vec<Part>> {
+/// auto resolves to with this audience, None when chosen by hand.
+pub fn advice_lines(advice: Option<&Advice>, current: Option<Codec>, streaming: bool, auto_codec: Option<Codec>) -> Vec<Vec<Part>> {
     let (Some(a), Some(current)) = (advice, current) else { return Vec::new() };
     let mut lines = Vec::new();
     if let Some(best) = a.best_common
@@ -85,14 +84,7 @@ pub fn advice_lines(advice: Option<&Advice>, current: Option<Codec>, streaming: 
     if !a.cannot_decode.is_empty() {
         lines.push(named(&a.cannot_decode, format!(" cannot decode {}. {}", codec_name(current), for_everyone(a.best_common))));
     }
-    if transport == Transport::Direct {
-        if !a.failed.is_empty() {
-            lines.push(named(&a.failed, " couldn't connect.".into()));
-        }
-        if !a.unreachable.is_empty() {
-            lines.push(named(&a.unreachable, " couldn't connect directly. Switch to Server so they can watch.".into()));
-        }
-    } else if !a.failed.is_empty() || !a.unreachable.is_empty() {
+    if !a.failed.is_empty() || !a.unreachable.is_empty() {
         let both: Vec<String> = a.failed.iter().chain(&a.unreachable).cloned().collect();
         lines.push(named(&both, " couldn't connect.".into()));
     }
@@ -113,18 +105,18 @@ mod tests {
     fn text(line: &[Part]) -> String {
         line.iter().map(|p| match p { Part::Text(t) | Part::Name(t) => t.as_str() }).collect()
     }
-    fn texts_with(a: &Advice, current: Codec, streaming: bool, auto: Option<Codec>, transport: Transport) -> Vec<String> {
-        advice_lines(Some(a), Some(current), streaming, auto, transport).iter().map(|l| text(l)).collect()
+    fn texts_with(a: &Advice, current: Codec, streaming: bool, auto: Option<Codec>) -> Vec<String> {
+        advice_lines(Some(a), Some(current), streaming, auto).iter().map(|l| text(l)).collect()
     }
     fn texts(a: &Advice, current: Codec, streaming: bool) -> Vec<String> {
-        texts_with(a, current, streaming, None, Transport::Server)
+        texts_with(a, current, streaming, None)
     }
     use Codec::{Av1, H264, H265};
 
     #[test]
     fn nothing_to_say() {
-        assert!(advice_lines(None, Some(H264), true, None, Transport::Server).is_empty());
-        assert!(advice_lines(Some(&Advice::default()), None, false, None, Transport::Server).is_empty(), "no codec yet (no inventory)");
+        assert!(advice_lines(None, Some(H264), true, None).is_empty());
+        assert!(advice_lines(Some(&Advice::default()), None, false, None).is_empty(), "no codec yet (no inventory)");
         assert!(texts(&Advice { best_common: Some(Av1), ..Advice::default() }, Av1, true).is_empty(), "already on the best");
     }
 
@@ -138,7 +130,7 @@ mod tests {
         let a = Advice { best_common: Some(H264), blocked: vec![blocked(Av1, &["Dalua", "Firefox on Windows"])], ..Advice::default() };
         let t = |s: &str| Part::Text(s.into());
         let n = |s: &str| Part::Name(s.into());
-        assert_eq!(advice_lines(Some(&a), Some(H264), true, None, Transport::Server), vec![vec![t("AV1 held back by: "), n("Dalua"), t(", "), n("Firefox on Windows"), t(".")]]);
+        assert_eq!(advice_lines(Some(&a), Some(H264), true, None), vec![vec![t("AV1 held back by: "), n("Dalua"), t(", "), n("Firefox on Windows"), t(".")]]);
     }
 
     #[test]
@@ -169,7 +161,7 @@ mod tests {
     #[test]
     fn a_name_that_looks_like_markup_or_a_sentence_stays_a_name_part() {
         let a = Advice { failed: list(&["<img src=x onerror=alert(1)>", "Everyone decodes AV1."]), best_common: Some(H264), ..Advice::default() };
-        let lines = advice_lines(Some(&a), Some(H264), true, None, Transport::Server);
+        let lines = advice_lines(Some(&a), Some(H264), true, None);
         let names: Vec<&Part> = lines[0].iter().filter(|p| matches!(p, Part::Name(_))).collect();
         assert_eq!(names, [&Part::Name("<img src=x onerror=alert(1)>".into()), &Part::Name("Everyone decodes AV1.".into())]);
     }
@@ -212,11 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn direct_unreachable_viewers_are_told_to_switch_server_keeps_one_sentence() {
+    fn viewers_who_couldnt_connect_share_one_sentence() {
         let a = Advice { failed: list(&["Bia"]), unreachable: list(&["Ana"]), best_common: Some(H264), ..Advice::default() };
-        assert_eq!(texts_with(&a, H264, true, None, Transport::Direct), ["Bia couldn't connect.", "Ana couldn't connect directly. Switch to Server so they can watch."]);
         assert_eq!(texts(&a, H264, true), ["Bia, Ana couldn't connect."]);
-        assert!(texts_with(&a, H264, false, None, Transport::Direct).is_empty(), "only while streaming");
+        assert!(texts(&a, H264, false).is_empty(), "only while streaming");
     }
 
     #[test]
@@ -229,9 +220,9 @@ mod tests {
     #[test]
     fn auto_on_air_below_what_everyone_decodes_switches_back_by_itself() {
         let a = Advice { best_common: Some(Av1), ..Advice::default() };
-        assert_eq!(texts_with(&a, H264, true, Some(Av1), Transport::Server), ["Everyone decodes AV1 again: Auto switches back within a minute."]);
+        assert_eq!(texts_with(&a, H264, true, Some(Av1)), ["Everyone decodes AV1 again: Auto switches back within a minute."]);
         assert_eq!(texts(&a, H264, true), ["Everyone decodes AV1, more efficient than H.264."], "chosen by hand");
         let h265 = Advice { best_common: Some(H265), blocked: vec![blocked(Av1, &["Dalua"])], ..Advice::default() };
-        assert_eq!(texts_with(&h265, H264, true, Some(H265), Transport::Server)[0], "Everyone decodes H.265 again: Auto switches back within a minute.", "auto goes up to H.265");
+        assert_eq!(texts_with(&h265, H264, true, Some(H265))[0], "Everyone decodes H.265 again: Auto switches back within a minute.", "auto goes up to H.265");
     }
 }

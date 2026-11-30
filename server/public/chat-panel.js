@@ -4,28 +4,14 @@
 // for TOAST_MS. Every name and text is viewer input: textContent only.
 import { MAX_CHAT, CHAT_KEEP, CHAT_BURST, CHAT_PAGE_WINDOW_MS, TOAST_MS, TOASTS, cleanChat, rateLimiter, unreadLabel, nameColor } from './chat.js';
 
-const SVG = 'http://www.w3.org/2000/svg';
 const span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent, dir: 'auto' });
 const time = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-
-// A Discord login's mark, as the room list draws it (page.js discordMark).
-function discordMark() {
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('class', 'icon discord-mark');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', 'Discord');
-  const use = document.createElementNS(SVG, 'use');
-  use.setAttribute('href', '#i-discord');
-  svg.append(use);
-  return svg;
-}
 
 // One message: the marks, the name in its color, the text.
 function line(m) {
   const li = document.createElement('li');
   li.append(span('chat-time', time(m.at)));
   if (m.host) li.append(span('chat-host', 'HOST'));
-  if (m.discord) li.append(discordMark());
   const name = span('chat-name', m.name);
   name.dataset.color = String(nameColor(m.name));
   li.append(name, span('chat-text', m.text));
@@ -137,11 +123,6 @@ export function chatPanel(root, { send, badge, toasts = null, who = null, onUnre
     online(on, final = false) {
       online = on;
       closed ||= final;
-      drawNote();
-    },
-    // The page moved to another live: the field can turn on again (call-tabs spec 6.3).
-    reopen() {
-      closed = false;
       drawNote();
     },
     seen(on) {

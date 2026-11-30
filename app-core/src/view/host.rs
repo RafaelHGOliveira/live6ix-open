@@ -1,7 +1,6 @@
 //! The host screen (spec 2026-10-10-app-host-window 5.2–5.5, 5.7): what `page.js`'s hostMode drew,
 //! as plain state (stats.js and the stats parts of the live diagnostics live in `stats`). Session events come in with their arrival time (`clock::now_ms`); `tick` is the
-//! page's once-a-second check. The form and the Discord card are their own models.
-use super::discord::Discord;
+//! page's once-a-second check. The form is its own model.
 use super::form::Form;
 use crate::advice::{Part, advice_lines};
 use crate::bitrate::codec_name;
@@ -10,20 +9,8 @@ use crate::config::Chime;
 use crate::control::Event;
 use crate::presence::{self, Action, Line, Presence};
 use crate::preview::{Still, StillView, still_view};
-use crate::protocol::{ServerHealth, State, StreamState, Viewer};
-use crate::stats::{Sample, StatsPart, freeze_note, server_parts, stats_parts, upstream_line};
-
-/// An `ended` reason as the page's `REASONS` said it (server/public/page.js).
-pub fn ended_text(reason: &str) -> &'static str {
-    match reason {
-        "grace_expired" => "Stream ended: the app lost connection.",
-        "replaced" => "Stream ended: the broadcaster opened a new one.",
-        "server_stopped" => "Stream ended: the server restarted.",
-        "ended_by_admin" => "Stream ended by the server admin.",
-        "update_required" => "Stream ended: the broadcaster's app needs an update.",
-        _ => "Stream ended.",
-    }
-}
+use crate::protocol::{State, StreamState, Viewer};
+use crate::stats::{Sample, StatsPart, freeze_note, stats_parts, upstream_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Badge {
@@ -36,8 +23,6 @@ pub enum Badge {
     /// Stopped after a live: the Stream paused, the Live kept (page.js: Paused).
     Paused,
     Error,
-    Reconnecting,
-    Ended,
 }
 
 impl Badge {
@@ -49,8 +34,6 @@ impl Badge {
             Badge::Ready => "Ready",
             Badge::Paused => "Paused",
             Badge::Error => "Error",
-            Badge::Reconnecting => "Reconnecting",
-            Badge::Ended => "Ended",
         }
     }
 
@@ -62,8 +45,6 @@ impl Badge {
             Badge::Restarting => "restarting",
             Badge::Ready | Badge::Paused => "stopped",
             Badge::Error => "error",
-            Badge::Reconnecting => "reconnecting",
-            Badge::Ended => "ended",
         }
     }
 }
@@ -76,8 +57,6 @@ pub enum Field {
     Resolution,
     Fps,
     Bitrate,
-    Transport,
-    Channel,
 }
 
 impl Field {
@@ -89,8 +68,6 @@ impl Field {
             "resolution" => Field::Resolution,
             "fps" => Field::Fps,
             "bitrate" => Field::Bitrate,
-            "transport" => Field::Transport,
-            "channel" => Field::Channel,
             _ => return None,
         })
     }
@@ -119,28 +96,19 @@ pub fn line_text(parts: &[Part]) -> String {
 #[derive(Debug, Default)]
 pub struct HostView {
     pub form: Form,
-    pub discord: Discord,
     pub chime: Chime,
     /// The room log, newest first.
     pub log: Vec<Line>,
     state: Option<State>,
-    online: bool,
-    /// Online once in this session: a drop reads "Reconnecting", not "Waiting".
-    was_online: bool,
     watching: Option<u32>,
     ingest_mbps: Option<f64>,
-    /// The count's VPS part and the host's side of a freeze, as sent (stats.js reads them).
-    server: Option<ServerHealth>,
+    /// The host's side of a freeze, as sent (stats.js reads it).
     upstream: Option<serde_json::Value>,
     stats: Option<Sample>,
     still: Option<Still>,
-    /// The last `viewers` list, kept across reconnections.
+    /// The last `viewers` list.
     room: Option<Vec<Viewer>>,
     presence: Presence,
-    /// The `ended` reason's text: every control is off after it.
-    ended: Option<&'static str>,
-    /// A new link is being created (the session expired).
-    creating: bool,
     /// This session has been live: Paused, not Ready, and Start reads Resume (page.js `streamed`).
     streamed: bool,
     cue: Cue,
@@ -148,7 +116,7 @@ pub struct HostView {
 }
 
 impl HostView {
-    /// A new session: a new room, card and form; the chime's settings stay.
+    /// A new session: a new room and form; the chime's settings stay.
     pub fn new_session(&mut self) {
         *self = HostView { chime: self.chime, ..HostView::default() };
     }
@@ -164,18 +132,11 @@ impl HostView {
                 self.state = Some(state);
                 self.left_air(was_live);
             }
-            Event::Online { online } => {
-                let was_live = self.live();
-                self.online = online;
-                self.was_online |= online;
-                self.left_air(was_live);
-            }
             Event::Count(count) => {
                 // Only while live: stopping or restarting drops every viewer at once, which is no news.
                 let tone = self.cue.count(count.watching, self.live());
                 self.watching = Some(count.watching);
                 self.ingest_mbps = count.ingest_mbps;
-                self.server = count.server;
                 self.upstream = count.upstream;
                 self.form.set_advice(count.advice);
                 return tone.filter(|_| self.chime.on);
@@ -184,19 +145,10 @@ impl HostView {
                 self.room = Some(viewers);
                 self.settle(at);
             }
-            Event::AnnounceState(announce) => {
-                self.discord.announce_state(announce);
-                self.release_hidden_channel();
-            }
             Event::Stats { encoder, fps, dropped, speed, sent_kbps, send_wait, encoder_use, encoder_others, bitrate_kbps } => {
                 self.stats = Some(Sample { encoder, fps, dropped, speed, sent_kbps, send_wait, encoder_use, encoder_others, bitrate_kbps, at })
             }
             Event::Thumbnail(still) => self.still = Some(still),
-            Event::Ended { reason } => {
-                self.ended = Some(ended_text(&reason));
-                self.discord.end();
-            }
-            Event::DiscordLogin { ok } => self.discord.login_result(ok),
             // The result reaches the Card through `Ui::warn`; this screen has no Replay (#33, parked).
             Event::ReplayResult { .. } | Event::ClipsFolder { .. } => {}
         }
@@ -206,9 +158,7 @@ impl HostView {
     /// The page's once-a-second check: a room change that lasted becomes a log line. The stats and
     /// still freshness are read when drawn.
     pub fn tick(&mut self, now: u64) {
-        if self.ended.is_none() {
-            self.settle(now);
-        }
+        self.settle(now);
     }
 
     fn settle(&mut self, now: u64) {
@@ -220,7 +170,7 @@ impl HostView {
         }
     }
 
-    /// Off air from live (stopped, restarting, the socket down): whoever watched comes back with
+    /// Off air from live (stopped, restarting): whoever watched comes back with
     /// the stream, which is no news, and the encoder line goes.
     fn left_air(&mut self, was_live: bool) {
         if was_live && !self.live() {
@@ -229,11 +179,6 @@ impl HostView {
         if !self.live() {
             self.stats = None;
         }
-    }
-
-    /// "The session expired; creating a new link…": no commands until the new session.
-    pub fn creating(&mut self) {
-        self.creating = true;
     }
 
     /// A field took or gave up focus. The focused list keeps the rows it shows for its pick; every
@@ -249,22 +194,6 @@ impl HostView {
         let held = self.focused;
         self.form.hold_sources(held == Some(Field::Source));
         self.form.hold_codecs(held == Some(Field::Codec));
-        self.discord.hold_channels(held == Some(Field::Channel));
-    }
-
-    /// "Change" on the Discord card: the linked view, and with it "Announce in", gives way to the login.
-    pub fn change_link(&mut self) {
-        self.discord.change();
-        self.release_hidden_channel();
-    }
-
-    /// Slint sends no focus-out for an element it destroys: when "Announce in" leaves the window while
-    /// it holds focus, its hold ends here, or the next pick would read the old server's rows.
-    fn release_hidden_channel(&mut self) {
-        let d = &self.discord;
-        if self.focused == Some(Field::Channel) && !(d.shown() && d.linked_view() && d.channel_shown()) {
-            self.focus(Field::Channel, false);
-        }
     }
 
     /// Not focused: the window may redraw it.
@@ -272,26 +201,12 @@ impl HostView {
         self.focused != Some(field)
     }
 
-    /// Streaming, the server connected, the session not ended (page.js `isLive`).
+    /// Streaming (page.js `isLive`).
     pub fn live(&self) -> bool {
-        self.ended.is_none() && self.online && self.state.as_ref().is_some_and(|s| s.state == StreamState::Streaming)
-    }
-
-    /// The session takes commands: not ended, no new link on its way.
-    pub fn controls(&self) -> bool {
-        self.ended.is_none() && !self.creating
+        self.state.as_ref().is_some_and(|s| s.state == StreamState::Streaming)
     }
 
     pub fn badge(&self) -> Badge {
-        if self.ended.is_some() {
-            return Badge::Ended;
-        }
-        if self.creating {
-            return Badge::Waiting;
-        }
-        if !self.online {
-            return if self.was_online { Badge::Reconnecting } else { Badge::Waiting };
-        }
         match self.state.as_ref().map(|s| s.state) {
             None => Badge::Waiting,
             Some(StreamState::Streaming) => Badge::Live,
@@ -318,17 +233,9 @@ impl HostView {
         format!("{} · {} watching — {brand}", self.badge().text(), self.watching())
     }
 
-    /// The state line (page.js `showState`, `ended`, the socket's close).
+    /// The state line (page.js `showState`).
     pub fn state_line(&self) -> String {
-        if let Some(text) = self.ended {
-            return text.into();
-        }
-        if self.creating {
-            return "Creating a new link…".into();
-        }
-        let Some(s) = self.state.as_ref().filter(|_| self.online) else {
-            return if self.was_online { "Server connection lost. Reconnecting…" } else { "Connecting to the server…" }.into();
-        };
+        let Some(s) = self.state.as_ref() else { return "Starting…".into() };
         let mut text = match s.state {
             StreamState::Stopped if self.streamed => "Paused. Click Resume.".to_string(),
             StreamState::Stopped => "Ready. Click Start.".to_string(),
@@ -357,11 +264,6 @@ impl HostView {
         stats_parts(self.stats.as_ref(), self.live(), now, self.target_fps(), self.state.as_ref().map(|s| s.config.bitrate_kbps))
     }
 
-    /// "Server · 0 frames discarded" in parts, from the host count; None with nothing to say.
-    pub fn server_parts(&self) -> Option<Vec<StatsPart>> {
-        server_parts(self.server.as_ref(), self.live())
-    }
-
     /// "Viewers froze: …", a warning about the host's side; None with nothing to say.
     pub fn upstream_line(&self) -> Option<String> {
         upstream_line(self.upstream.as_ref(), self.live())
@@ -379,15 +281,12 @@ impl HostView {
         let streaming = s.state == StreamState::Streaming && s.codec.is_some();
         let current = if streaming { s.codec } else { self.form.effective_codec() };
         let mut lines: Vec<Vec<Part>> = s.warnings.iter().map(|w| vec![Part::Text(w.clone())]).collect();
-        lines.extend(advice_lines(self.form.advice(), current, streaming, self.form.auto_codec(), s.config.transport));
+        lines.extend(advice_lines(self.form.advice(), current, streaming, self.form.auto_codec()));
         lines
     }
 
-    /// The preview box: a fresh still of the form's source; empty after `ended`.
+    /// The preview box: a fresh still of the form's source.
     pub fn preview(&self, now: u64) -> Option<StillView> {
-        if self.ended.is_some() {
-            return None;
-        }
         still_view(self.still.as_ref(), self.form.config().map(|c| &c.source), now)
     }
 
@@ -397,11 +296,9 @@ impl HostView {
         (list.iter().filter(|v| v.watching).collect(), list.iter().filter(|v| !v.watching).collect())
     }
 
-    /// Start: lists in, the server connected, not already streaming, nothing blocking (spec 5.3).
+    /// Start: lists in, not already streaming, nothing blocking (spec 5.3).
     pub fn start_enabled(&self) -> bool {
-        self.controls()
-            && self.online
-            && self.form.ready()
+        self.form.ready()
             && self.form.blocker().is_none()
             && self.state.as_ref().is_some_and(|s| s.state != StreamState::Streaming)
     }
@@ -411,9 +308,9 @@ impl HostView {
         if self.streamed { "Resume" } else { "Start" }
     }
 
-    /// Pause (the `stop` command): something to stop; the socket may be down (spec 4.3).
+    /// Pause (the `stop` command): something to stop.
     pub fn stop_enabled(&self) -> bool {
-        self.controls() && self.state.as_ref().is_some_and(|s| s.state != StreamState::Stopped)
+        self.state.as_ref().is_some_and(|s| s.state != StreamState::Stopped)
     }
 
     /// The chime toggle: turned on, it plays the rising chime at the volume, so the host hears it.
@@ -433,7 +330,7 @@ impl HostView {
 mod tests {
     use super::*;
     use crate::control::Command;
-    use crate::protocol::{AnnounceState, Codec, HostCount, Inventory, Source, Window};
+    use crate::protocol::{Codec, HostCount, Inventory, Source, Window};
     use crate::stats::{Level, parts_line};
     use crate::view::fixture;
     use std::sync::Arc;
@@ -441,7 +338,7 @@ mod tests {
     /// What the OS crate passes as the brand.
     const BRAND: &str = "Live6ix";
 
-    /// state.json's config (monitor 0, Auto, Direct) in another state, with no warnings.
+    /// state.json's config (monitor 0, Auto) in another state, with no warnings.
     fn state(state: StreamState, codec: Option<Codec>, message: Option<&str>) -> State {
         let mut s: State = fixture("state");
         s.state = state;
@@ -451,11 +348,10 @@ mod tests {
         s
     }
 
-    /// The lists, the socket up, stopped.
+    /// The lists in, stopped.
     fn ready() -> HostView {
         let mut h = HostView::default();
         h.apply(Event::Inventory(fixture::<Inventory>("inventory")), 0);
-        h.apply(Event::Online { online: true }, 0);
         h.apply(Event::State(state(StreamState::Stopped, None, None)), 0);
         h
     }
@@ -464,13 +360,9 @@ mod tests {
         h.apply(Event::State(state(StreamState::Streaming, Some(Codec::Av1), None)), 0);
     }
 
-    /// The stats and server lines as the window draws them: the parts joined.
+    /// The stats line as the window draws it: the parts joined.
     fn stats_text(h: &HostView, now: u64) -> Option<String> {
         h.stats_parts(now).map(|p| parts_line(&p))
-    }
-
-    fn server_text(h: &HostView) -> Option<String> {
-        h.server_parts().map(|p| parts_line(&p))
     }
 
     fn count(watching: u32) -> Event {
@@ -480,12 +372,10 @@ mod tests {
     }
 
     #[test]
-    fn waiting_until_the_socket_is_up_then_the_pages_texts() {
+    fn waiting_until_the_first_state_then_the_pages_texts() {
         let mut h = HostView::default();
-        assert_eq!((h.badge(), h.state_line().as_str(), h.title(BRAND).as_str()), (Badge::Waiting, "Connecting to the server…", "Waiting · 0 watching — Live6ix"));
+        assert_eq!((h.badge(), h.state_line().as_str(), h.title(BRAND).as_str()), (Badge::Waiting, "Starting…", "Waiting · 0 watching — Live6ix"));
         h.apply(Event::State(state(StreamState::Stopped, None, None)), 0);
-        assert_eq!(h.badge(), Badge::Waiting, "the session's own state, before the server");
-        h.apply(Event::Online { online: true }, 0);
         assert_eq!((h.badge(), h.state_line().as_str(), h.badge().kind()), (Badge::Ready, "Ready. Click Start.", "stopped"));
         live(&mut h);
         assert_eq!((h.badge(), h.state_line().as_str(), h.badge().kind()), (Badge::Live, "Streaming in AV1", "live"));
@@ -506,7 +396,6 @@ mod tests {
         assert_eq!((h.badge().kind(), h.start_label()), ("stopped", "Resume"));
         assert_eq!(h.title(BRAND), "Paused · 0 watching — Live6ix");
         h.new_session();
-        h.apply(Event::Online { online: true }, 0);
         h.apply(Event::State(state(StreamState::Stopped, None, None)), 0);
         assert_eq!((h.badge(), h.state_line().as_str(), h.start_label()), (Badge::Ready, "Ready. Click Start.", "Start"), "a new session has not been live");
     }
@@ -526,24 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_socket_reads_reconnecting_start_waits_and_stop_still_works() {
+    fn start_and_pause_follow_the_state() {
         let mut h = ready();
         assert!(h.start_enabled() && !h.stop_enabled());
         live(&mut h);
         assert!(!h.start_enabled() && h.stop_enabled());
-        h.apply(Event::Online { online: false }, 0);
-        assert_eq!((h.badge(), h.state_line().as_str()), (Badge::Reconnecting, "Server connection lost. Reconnecting…"));
-        assert!(h.stop_enabled(), "Pause works with the socket down (spec 4.3)");
-        h.apply(Event::State(state(StreamState::Stopped, None, None)), 0);
-        assert!(!h.start_enabled(), "Start waits for the server, as on the page");
-        h.apply(Event::Online { online: true }, 0);
-        assert!(h.start_enabled());
     }
 
     #[test]
     fn start_needs_the_lists_and_a_source_that_is_there() {
         let mut h = HostView::default();
-        h.apply(Event::Online { online: true }, 0);
         h.apply(Event::State(state(StreamState::Stopped, None, None)), 0);
         assert!(!h.start_enabled(), "no lists yet");
         h.apply(Event::Inventory(fixture::<Inventory>("inventory")), 0);
@@ -553,24 +434,6 @@ mod tests {
         h.apply(Event::State(gone), 0);
         assert!(!h.start_enabled());
         assert_eq!(h.form.source_help(), Some("The selected window is no longer open. Pick a screen or window."));
-    }
-
-    #[test]
-    fn ended_shows_its_reason_and_turns_every_control_off() {
-        let mut h = ready();
-        live(&mut h);
-        h.apply(Event::Ended { reason: "update_required".into() }, 0);
-        assert_eq!((h.badge(), h.state_line().as_str()), (Badge::Ended, "Stream ended: the broadcaster's app needs an update."));
-        assert!(!h.controls() && !h.start_enabled() && !h.stop_enabled() && !h.discord.buttons_enabled() && !h.live());
-        assert_eq!(ended_text("a_reason_from_later"), "Stream ended.");
-    }
-
-    #[test]
-    fn a_new_link_on_its_way_says_so_and_takes_no_commands() {
-        let mut h = ready();
-        h.creating();
-        assert_eq!((h.badge(), h.state_line().as_str(), h.controls()), (Badge::Waiting, "Creating a new link…", false));
-        assert!(!h.start_enabled() && !h.stop_enabled());
     }
 
     #[test]
@@ -590,7 +453,7 @@ mod tests {
     #[test]
     fn warnings_are_the_sessions_then_the_advice() {
         let mut h = ready();
-        h.apply(Event::State(fixture("state")), 0); // streaming AV1, Direct, one warning
+        h.apply(Event::State(fixture("state")), 0); // streaming AV1, one warning
         h.apply(count(3), 0);
         let lines = h.warnings();
         assert_eq!(lines, vec![
@@ -611,9 +474,9 @@ mod tests {
         assert_eq!(stats_text(&h, 1500).as_deref(), Some("NVENC · 59.8/60 fps · 0 dropped"), "against the state's 60 fps");
         assert_eq!(stats_text(&h, 7000), None, "three missed samples");
         h.apply(stats(), 7000);
-        h.apply(Event::Online { online: false }, 7000);
-        h.apply(Event::Online { online: true }, 7000);
-        assert_eq!(stats_text(&h, 7500), None, "forgotten when the live dropped");
+        h.apply(Event::State(state(StreamState::Restarting, None, None)), 7000);
+        live(&mut h);
+        assert_eq!(stats_text(&h, 7500), None, "forgotten when the live left the air");
     }
 
     #[test]
@@ -628,18 +491,16 @@ mod tests {
     }
 
     #[test]
-    fn the_server_and_upstream_lines_come_from_the_count_while_live() {
+    fn the_upstream_line_comes_from_the_count_while_live() {
         let mut h = ready();
         h.apply(Event::Count(fixture("count-host")), 0);
-        assert_eq!((server_text(&h), h.upstream_line()), (None, None), "not live");
+        assert_eq!(h.upstream_line(), None, "not live");
         live(&mut h);
-        assert_eq!(server_text(&h).as_deref(), Some("Server · 0 frames discarded"));
-        assert_eq!(h.server_parts().unwrap().iter().map(|p| p.level).collect::<Vec<_>>(), [None, None]);
         assert_eq!(h.upstream_line().as_deref(), Some("Viewers froze: your PC sent 22.8/90 fps. Try a lower fps or resolution."));
         let mut older: HostCount = fixture("count-host");
-        (older.server, older.upstream) = (None, None);
+        older.upstream = None;
         h.apply(Event::Count(older), 0);
-        assert_eq!((server_text(&h), h.upstream_line()), (None, None), "an older live-control");
+        assert_eq!(h.upstream_line(), None, "none sent");
     }
 
     #[test]
@@ -665,10 +526,8 @@ mod tests {
         assert_eq!(h.preview(4000), None, "stale");
         h.apply(Event::Thumbnail(Still { source: Source::Window { id: "0x000A12F4".into() }, jpeg: None, at: 5000 }), 5000);
         assert_eq!(h.preview(5100), None, "a still of another source than the form's");
-        let _ = h.form.pick_source(2);
+        let _ = h.form.pick_source(1);
         assert_eq!(h.preview(5100), Some(StillView::Minimized));
-        h.apply(Event::Ended { reason: "app_closed".into() }, 5200);
-        assert_eq!(h.preview(5300), None, "after ended the box stays empty");
     }
 
     #[test]
@@ -681,7 +540,7 @@ mod tests {
         assert_eq!(page.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Viewer"]);
         assert!(h.log.is_empty(), "the first list is the baseline");
         let mut more = viewers;
-        more.push(Viewer { id: "n".into(), name: "Nova".into(), watching: false, discord: false, freezes: None, freeze_ms: None, cause: None });
+        more.push(Viewer { id: "n".into(), name: "Nova".into(), watching: false, freezes: None, freeze_ms: None, cause: None });
         h.apply(Event::Viewers { viewers: more }, 1000);
         h.tick(5000);
         assert!(h.log.is_empty(), "not 8 s yet");
@@ -700,7 +559,7 @@ mod tests {
         h.focus(Field::Source, true);
         h.focus(Field::Bitrate, false);
         assert!(!h.is_free(Field::Source), "the old field's late blur doesn't free the new one");
-        assert_eq!((Field::named("bitrate"), Field::named("channel"), Field::named("nope")), (Some(Field::Bitrate), Some(Field::Channel), None));
+        assert_eq!((Field::named("bitrate"), Field::named("nope")), (Some(Field::Bitrate), None));
     }
 
     #[test]
@@ -716,9 +575,9 @@ mod tests {
             Some(Command::Configure(c)) => c.source,
             other => panic!("expected a Configure, got {other:?}"),
         };
-        assert_eq!(picked(h.form.pick_source(2)), Source::Window { id: "0x000A12F4".into() }, "the row the host saw");
+        assert_eq!(picked(h.form.pick_source(1)), Source::Window { id: "0x000A12F4".into() }, "the row the host saw");
         h.focus(Field::Bitrate, true); // focus moved on before Source's blur arrived
-        assert_eq!(picked(h.form.pick_source(2)), Source::Window { id: "0x000B0001".into() }, "Source let go: the list as redrawn");
+        assert_eq!(picked(h.form.pick_source(1)), Source::Window { id: "0x000B0001".into() }, "Source let go: the list as redrawn");
     }
 
     #[test]
@@ -733,42 +592,15 @@ mod tests {
         assert!(!h.is_free(Field::Source), "open: the window keeps the rows it drew");
         // The window's `selected` handler: the pick reads the rows shown, then the field lets go
         // (the combobox keeps Slint's focus after a pick, and nothing else would end the hold).
-        let Some(Command::Configure(c)) = h.form.pick_source(2) else { panic!("a pick") };
+        let Some(Command::Configure(c)) = h.form.pick_source(1) else { panic!("a pick") };
         assert_eq!(c.source, Source::Window { id: "0x000A12F4".into() });
         h.focus(Field::Source, false);
         assert!(h.is_free(Field::Source), "the next refresh redraws the list");
         two.windows.push(Window { id: "0x000C0001".into(), title: "New".into(), exe: "new.exe".into() });
         h.apply(Event::Inventory(two), 0);
-        assert_eq!(h.form.sources().len(), 5, "windows opened since are listed");
-        let Some(Command::Configure(c)) = h.form.pick_source(4) else { panic!("a pick") };
+        assert_eq!(h.form.sources().len(), 4, "windows opened since are listed");
+        let Some(Command::Configure(c)) = h.form.pick_source(3) else { panic!("a pick") };
         assert_eq!(c.source, Source::Window { id: "0x000C0001".into() }, "a pick reads the list as redrawn");
-    }
-
-    #[test]
-    fn a_select_destroyed_while_focused_gives_up_its_hold() {
-        let mut h = HostView::default();
-        let announce = || -> AnnounceState { fixture("announce_state") };
-        h.apply(Event::AnnounceState(announce()), 0);
-        h.focus(Field::Channel, true);
-        let pick = |h: &HostView| h.discord.pick_channel(0);
-        assert_eq!(pick(&h).unwrap(), Command::DiscordChannel { guild: "345678901234567890".into(), channel: None });
-        // The call is gone: the select leaves the window with focus on it, and Slint sends no blur.
-        h.apply(Event::AnnounceState(AnnounceState { call: None, ..announce() }), 0);
-        assert!(h.is_free(Field::Channel), "the hold ended with the select");
-        let mut elsewhere = announce();
-        elsewhere.call.as_mut().unwrap().guild_id = Some("999999999999999999".into());
-        h.apply(Event::AnnounceState(elsewhere), 0);
-        assert_eq!(pick(&h).unwrap(), Command::DiscordChannel { guild: "999999999999999999".into(), channel: None }, "the new server's, not the old one's");
-        // "Change" hides it too.
-        h.focus(Field::Channel, true);
-        h.change_link();
-        assert!(h.is_free(Field::Channel));
-        // A select that stays does not lose its hold to a call-only update.
-        let mut h = HostView::default();
-        h.apply(Event::AnnounceState(announce()), 0);
-        h.focus(Field::Channel, true);
-        h.apply(Event::AnnounceState(announce()), 0);
-        assert!(!h.is_free(Field::Channel));
     }
 
     #[test]

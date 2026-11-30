@@ -18,7 +18,6 @@ static BAR_OPEN: AtomicBool = AtomicBool::new(false);
 /// Without it every function prints, as in a terminal.
 pub struct Window {
     pub send: Box<dyn Fn(Event) + Send + Sync>,
-    pub invites: Mutex<std_mpsc::Receiver<String>>,
     pub updates: Mutex<std_mpsc::Receiver<bool>>,
 }
 
@@ -136,20 +135,6 @@ pub fn prompt(label: &str) {
     }
     print!("  {} ", bold(label));
     let _ = std::io::stdout().flush();
-}
-
-/// Blocking: call through spawn_blocking. The invite from the window's field, or from stdin;
-/// `error` says why the last one was not taken and shows with the request.
-pub fn ask_invite(error: Option<&str>) -> String {
-    if let Some(w) = WINDOW.get() {
-        (w.send)(Event::AskInvite { error: error.map(Into::into) });
-        // The window only drops its sender when the process is leaving.
-        return w.invites.lock().unwrap().recv().unwrap_or_else(|_| std::process::exit(0));
-    }
-    if let Some(e) = error {
-        warn(e);
-    }
-    crate::console::prompt_invite()
 }
 
 /// Blocking: call through spawn_blocking. Update or Not now from the window's Update screen;

@@ -14,7 +14,7 @@ const above = (v, [warn, bad]) => (v >= bad ? 'bad' : v >= warn ? 'warn' : null)
 const part = (text, level = null, lead = '', tail = '') => ({ text, level, lead, tail });
 const whole = (p) => `${p.lead}${p.text}${p.tail}`;
 
-const SUFFIXES = [['nvenc', 'NVENC'], ['amf', 'AMF'], ['qsv', 'Quick Sync'], ['videotoolbox', 'VideoToolbox']];
+const SUFFIXES = [['nvenc', 'NVENC'], ['amf', 'AMF'], ['qsv', 'Quick Sync']];
 
 export function encoderLabel(encoder) {
   if (encoder === 'libx264') return 'x264 (CPU)';
@@ -54,17 +54,6 @@ export function statsLine(stats, live, now, targetFps, configKbps) {
   return statsParts(stats, live, now, targetFps, configKbps)?.map(whole).join(' · ') ?? null;
 }
 
-// The VPS side, from the host count's `server` (live-diagnostics spec 5.3); null with nothing to say.
-// Its `cpu` stays off the page (Rafael, 2026-10-12).
-export function serverParts(server, live) {
-  if (!live || server?.discarded == null) return null;
-  return [part('Server'), part(`${server.discarded} frames discarded`, server.discarded > 0 ? 'bad' : null)];
-}
-
-export function serverLine(server, live) {
-  return serverParts(server, live)?.map(whole).join(' · ') ?? null;
-}
-
 // The room card's note for a watching viewer who froze in the last minute; null otherwise. Their
 // cause and what helps (freeze-causes spec 5), left out while the host's side is to blame.
 export function freezeNote(v, upstream = null) {
@@ -80,7 +69,6 @@ export function freezeNote(v, upstream = null) {
 // null with nothing to say.
 export function upstreamLine(upstream, live) {
   if (!live || !upstream) return null;
-  if (upstream.kind === 'server') return `Viewers froze: the server discarded ${upstream.discarded} frame${upstream.discarded === 1 ? '' : 's'} on the way to them.`;
   if (upstream.kind === 'upload') return `Viewers froze: your upload (blocked ${upstream.blocked}%). Try a lower bitrate.`;
   if (upstream.kind === 'encoder') return `Viewers froze: your PC sent ${upstream.fps.toFixed(1)}/${upstream.target} fps. Try a lower fps or resolution.`;
   return null;

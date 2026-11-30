@@ -1,4 +1,4 @@
-//! The adapters whose addresses Direct mode's MediaMTX may offer viewers (spec
+//! The adapters whose addresses the local MediaMTX may offer viewers (spec
 //! 2026-10-08-direct-mode-design.md 5): the ones carrying the PC's real network.
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
 use windows::Win32::NetworkManagement::IpHelper::{

@@ -1,7 +1,7 @@
-//! Direct mode (spec 2026-10-08-direct-mode-design.md 3.1): a MediaMTX on this PC that FFmpeg
-//! publishes to on loopback and viewers read over WebRTC, its WHEP relayed by live-control.
-//! Process flags, the Job, orphans and the adapter list come from `P: Platform` (shared-core spec 4).
-use crate::platform::{Job, Platform};
+//! The local MediaMTX (spec 2026-10-08-direct-mode-design.md 3.1): FFmpeg publishes to it on
+//! loopback and viewers read it over WebRTC. Process flags, the Job, orphans and the adapter list
+//! come from `P: Platform` (shared-core spec 4).
+use crate::platform::{Job, Media, Platform};
 use crate::transmitter::policy::StderrTail;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -295,16 +295,15 @@ impl Direct {
         // From here on, every way out removes the files.
         let files = Files(vec![config.clone(), pid_file.clone()]);
         // Read when MediaMTX starts: once per live (`ensure_direct` in app.rs reuses the running MediaMTX until
-        // stop_stream or a switch to Server) or after it dies, not per viewer; `local_config` ignores it in loopback.
+        // stop_stream or a switch to Replay only) or after it dies, not per viewer; `local_config` ignores it in loopback.
         let interfaces = P::lan_interfaces();
         std::fs::write(&config, local_config(ports, token, &secret, loopback, interfaces.as_deref())).map_err(|e| Failure::Other(e.to_string()))?;
         let mut command = Command::new(binary);
         command.arg(&config).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        // Windows: no console window; macOS: its own process group (each app's `platform.rs`).
+        // Windows: no console window (`app/src/platform.rs`).
         <P::Job as Job>::prepare(&mut command);
         let mut child = command.spawn().map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
-        // Windows: into the Job Object, which kills it with the app; macOS: no Job, orphans are
-        // cleaned at the next start.
+        // Windows: into the Job Object, which kills it with the app.
         job.assign(&child).map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
         if let Some(pid) = child.id() {
             let _ = std::fs::write(&pid_file, pid.to_string());
@@ -364,6 +363,24 @@ impl Direct {
     }
 }
 
+impl<P: Platform> Media<P> for Direct {
+    fn start(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> impl Future<Output = Result<Direct, String>> + Send {
+        Direct::start::<P>(binary, dir, token, loopback, job)
+    }
+
+    fn rtsp_port(&self) -> u16 {
+        Direct::rtsp_port(self)
+    }
+
+    fn exited(&mut self) -> impl Future<Output = String> + Send {
+        Direct::exited(self)
+    }
+
+    fn stop(self) -> impl Future<Output = ()> + Send {
+        Direct::stop(self)
+    }
+}
+
 impl Drop for Direct {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
@@ -415,23 +432,11 @@ pub fn orphans(dir: &Path, alive: impl Fn(u32) -> bool) -> Vec<(u32, Option<u32>
         .collect()
 }
 
-/// Whether a process's command line is our MediaMTX run with this config: the executable's file
-/// name starts with `mediamtx` and the .yml is its argument (`start` passes it as the only one;
-/// the executable's own path may hold spaces, so the split is made at the end). A recorded pid
-/// may belong to anything after a reboot.
-pub fn command_is_ours(command: &str, yml: &Path) -> bool {
-    let Some(exe) = command.trim_end().strip_suffix(&*yml.to_string_lossy()).and_then(|rest| rest.strip_suffix(' ')) else { return false };
-    exe.rsplit('/').next().is_some_and(|name| name.starts_with("mediamtx"))
-}
-
-/// What a dead app left: its config (it holds the publish token) and, on the Mac, its MediaMTX.
+/// What a dead app left: its config (it holds the publish token) and its pid file. Its MediaMTX
+/// ended with it: the Job Object kills it with the app.
 pub fn clean_orphans<J: Job>(dir: &Path) {
-    for (app, child) in orphans(dir, J::alive) {
-        let yml = dir.join(format!("mediamtx-{app}.yml"));
-        if let Some(pid) = child {
-            J::kill_if_ours(pid, &yml);
-        }
-        let _ = std::fs::remove_file(&yml);
+    for (app, _) in orphans(dir, J::alive) {
+        let _ = std::fs::remove_file(dir.join(format!("mediamtx-{app}.yml")));
         let _ = std::fs::remove_file(dir.join(format!("mediamtx-{app}.pid")));
     }
 }
@@ -617,16 +622,6 @@ mod tests {
         found.sort();
         assert_eq!(found, vec![(111, Some(9001)), (333, None)], "222 is alive, ours is ours, the .exe is no config");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_reused_pid_is_not_ours() {
-        let yml = Path::new("/Users/ana/Library/Application Support/screen-share/mediamtx-4242.yml");
-        assert!(command_is_ours(&format!("/Users/ana/Library/Application Support/screen-share/mediamtx-55555 {}", yml.display()), yml));
-        assert!(!command_is_ours("/usr/libexec/some-daemon --flag", yml));
-        assert!(!command_is_ours("/x/mediamtx-55555 /x/mediamtx-9.yml", yml), "another app's MediaMTX");
-        assert!(!command_is_ours(&format!("/usr/bin/vim {}", yml.display()), yml), "another executable that names our .yml");
-        assert!(!command_is_ours(&format!("/usr/bin/vim -c mediamtx {}", yml.display()), yml), "mediamtx only as an argument");
     }
 
     #[tokio::test]

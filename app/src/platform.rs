@@ -1,13 +1,15 @@
 //! Windows's side of app-core (shared-core spec 4): `Windows` implements its `Platform`, and this
-//! crate's `Job`, `Transmitter`, `Thumbnails` and `ui` implement the traits the core calls. The
-//! impls forward to those modules; only the MediaMTX process calls (`Job`) live here.
+//! crate's `Job`, `Transmitter`, `Thumbnails` and `ui` implement the traits the core calls, with the
+//! core's own `direct::Direct` as the MediaMTX. The impls forward to those modules; only the
+//! MediaMTX process calls (`Job`) live here.
 use crate::global_hotkey::GlobalHotkey;
 use crate::job::Job;
 use crate::thumbnail::Thumbnails;
 use crate::transmitter::process::CREATE_NO_WINDOW;
 use crate::transmitter::{Settings, Status, Transmitter};
-use crate::{chime, console, inventory, net, restart, ui, window};
+use crate::{chime, inventory, net, restart, ui, window};
 use screen_share_core::chime::Tone;
+use screen_share_core::direct::Direct;
 use screen_share_core::on_air::Sound;
 use screen_share_core::replay::LocalTime;
 pub use screen_share_core::platform::Platform;
@@ -24,6 +26,7 @@ impl Platform for Windows {
     type Job = Job;
     type Transmitter = Transmitter;
     type Thumbnails = Thumbnails;
+    type Media = Direct;
     type Hotkey = GlobalHotkey;
     const OS: &'static str = restart::OS;
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
@@ -31,21 +34,6 @@ impl Platform for Windows {
 
     fn refresh_inventory(previous: &Inventory) -> impl Future<Output = Inventory> + Send {
         inventory::refresh(previous)
-    }
-
-    /// Every process with a known exe path, the newest started first (issue #94).
-    fn running_programs() -> impl Future<Output = Vec<String>> + Send {
-        async {
-            tokio::task::spawn_blocking(|| {
-                let kind = ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet);
-                let system = System::new_with_specifics(RefreshKind::nothing().with_processes(kind));
-                let mut running: Vec<_> = system.processes().values().filter_map(|p| Some((p.start_time(), p.exe()?.to_string_lossy().into_owned()))).collect();
-                running.sort_by(|a, b| b.0.cmp(&a.0));
-                running.into_iter().map(|(_, exe)| exe).collect()
-            })
-            .await
-            .unwrap_or_default()
-        }
     }
 
     fn apply_update(exe: &Path, new: &Path) -> Failed {
@@ -63,10 +51,6 @@ impl Platform for Windows {
 
     fn copy_text(text: &str) -> bool {
         window::copy_text(text)
-    }
-
-    fn open_url(url: &str) {
-        console::open_browser(url)
     }
 
     fn local_time() -> LocalTime {
@@ -107,9 +91,6 @@ impl shared::Job for Job {
         let system = System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()));
         system.process(Pid::from_u32(pid)).is_some()
     }
-
-    /// The Job killed it with the app.
-    fn kill_if_ours(_pid: u32, _yml: &Path) {}
 }
 
 impl shared::Transmitter<Windows> for Transmitter {

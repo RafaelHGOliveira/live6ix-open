@@ -539,7 +539,7 @@ fn the_remux_copies_from_stdin_and_never_overwrites() {
 }
 
 #[test]
-fn the_result_line_is_cut_to_what_live_control_relays() {
+fn the_result_line_is_cut_to_what_the_page_takes() {
     let dir = Path::new("Clips");
     let clip = |source: String| Clip { path: dir.join("x.mp4"), source, length: secs(7) };
     let line = |saved: &Saved| result_line(saved, dir).unwrap().1;

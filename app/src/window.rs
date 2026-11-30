@@ -39,7 +39,6 @@ thread_local! {
 pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     let app = AppWindow::new().expect("window");
     app.set_window_title("Live6ix".into());
-    let (invite_tx, invite_rx) = std_mpsc::channel::<String>();
     let (update_tx, update_rx) = std_mpsc::channel::<bool>();
 
     let weak = app.as_weak();
@@ -47,7 +46,6 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         send: Box::new(move |event: Event| {
             let _ = weak.upgrade_in_event_loop(move |app| update(&app, |v| v.apply(event)));
         }),
-        invites: Mutex::new(invite_rx),
         updates: Mutex::new(update_rx),
     });
 
@@ -62,15 +60,6 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         default_hook(info);
     }));
 
-    let weak = app.as_weak();
-    app.on_submit_invite(move |text| {
-        let app = weak.unwrap();
-        let mut invite = None;
-        update(&app, |v| invite = v.submit_invite(&text));
-        if let Some(invite) = invite {
-            let _ = invite_tx.send(invite);
-        }
-    });
     let weak = app.as_weak();
     app.on_answer_update(move |yes| {
         update(&weak.unwrap(), View::answer_update);
@@ -145,7 +134,7 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut View)) {
     });
 }
 
-/// End stream: `end` to the server through the shutdown channel, as the Ctrl handler does, then
+/// End stream: the session ends through the shutdown channel, as the Ctrl handler does, then
 /// leave. `run()` usually returns first and the event loop quits on its own.
 fn end() {
     std::thread::spawn(|| {

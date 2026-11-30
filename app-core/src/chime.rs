@@ -2,8 +2,7 @@
 //! two notes 0.12 s apart, rising (660 → 880 Hz) when someone joins and falling when someone
 //! leaves. Each note ramps linearly to its peak in 10 ms, then exponentially to 0.0001 at 0.25 s,
 //! and stops at 0.26 s. The peak is 0.3 × volume² (squared: the slider feels even to the ear).
-//! Samples only: each OS plays them on its default output (Windows: `app/src/chime.rs`, the Mac
-//! `app-macos/src/chime.rs` from `wav`).
+//! Samples only: the App plays them on its default output (`app/src/chime.rs`).
 
 /// Sample rate and channels of `samples` (interleaved stereo, f32).
 pub const RATE: usize = 48_000;

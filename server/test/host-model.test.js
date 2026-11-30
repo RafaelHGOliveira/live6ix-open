@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHostModel, replayStatus, discordStatus, botInviteShown, discordFoldMove, announceFailed, videoStatus, audioStatus, errorView, gameSuggestion } from '../public/host-model.js';
-import { partyView, partyStatus, partyUnfolds } from '../public/party.js';
+import { createHostModel, replayStatus, videoStatus, audioStatus, errorView } from '../public/host-model.js';
 import { GRACE_MS } from '../public/presence.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../docs/protocol/${name}.json`, import.meta.url), 'utf8'));
@@ -10,10 +9,6 @@ const ON = { now: 0 };
 const at = (now) => ({ now });
 const v = (id, name, watching) => ({ id, name, watching });
 const viewers = (...list) => ({ type: 'viewers', viewers: list });
-
-// announce_state with the link as given (null: none) and the call as given.
-const announce = (link, call = fixture('announce_state').call) => ({ ...fixture('announce_state'), link, call });
-const LINKED = { status: 'linked', username: 'tavinho' };
 
 // What the host page gets over its socket: live-control adds connected to the App's state.
 const state = (over = {}) => ({ ...fixture('state'), connected: true, ...over });
@@ -25,7 +20,7 @@ const onAir = () => {
 };
 const INVENTORY = fixture('inventory');
 // The fields formConfig reads back from the form, as the page's readForm hands them over.
-const FORM = { source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, fps: 60, bitrateKbps: 7000, lowerBitrate: true, microphone: false, exclusions: [], transport: 'server' };
+const FORM = { source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, fps: 60, bitrateKbps: 7000, lowerBitrate: true, microphone: false, exclusions: [] };
 const withForm = () => {
   const h = createHostModel();
   h.receive(INVENTORY, ON);
@@ -36,45 +31,6 @@ test('a type it does not own is null', () => {
   const h = createHostModel();
   assert.equal(h.receive({ type: 'preview', token: 't' }, ON), null);
   assert.equal(h.receive({ type: 'chat' }, ON), null);
-});
-
-test('announce_state: Change shows the form until a login answers; a call-only update is no link event', () => {
-  const h = createHostModel();
-  assert.deepEqual(h.receive(announce(LINKED), ON), { chime: null, news: null, draw: ['announce'] });
-  h.changeLink();
-  assert.equal(h.link.changing, true);
-  h.receive(announce(LINKED, { ...fixture('announce_state').call, channel: 'Other' }), ON);
-  assert.equal(h.link.changing, true, 'only the call changed: Change stays open');
-  h.loginOpened();
-  h.receive(announce(LINKED, { ...fixture('announce_state').call, channel: 'Other' }), ON);
-  assert.deepEqual([h.link.changing, h.link.loggingIn], [false, false], 'identical after a login: a same-account re-login');
-});
-
-test('announce_state: a call-only update keeps the local note; linked wipes it; failed ends the login only', () => {
-  const h = createHostModel();
-  h.receive(announce(null), ON);
-  h.linkProblem('Allow pop-ups for this site to log in with Discord.');
-  h.receive(announce(null, null), ON);
-  assert.equal(h.link.note, 'Allow pop-ups for this site to log in with Discord.');
-  h.changeLink();
-  h.loginOpened();
-  assert.equal(h.link.note, null, 'a login opened clears the note');
-  h.receive(announce({ status: 'failed', error: 'cancelled' }, null), ON);
-  assert.deepEqual([h.link.changing, h.link.loggingIn], [true, false]);
-  h.linkProblem('Discord login unavailable.');
-  h.receive(announce(LINKED, null), ON);
-  assert.deepEqual([h.link.changing, h.link.loggingIn, h.link.note], [false, false, null], 'unlinked → linked closes Change');
-  assert.equal(h.announce.link.status, 'linked');
-});
-
-test('party: a request that was not there rings once; a resent party rings nothing', () => {
-  const h = createHostModel();
-  const p = fixture('party');
-  assert.deepEqual(h.receive(p, ON), { chime: 'joined', news: null, draw: ['party'] });
-  assert.equal(h.receive(p, ON).chime, null);
-  assert.equal(h.receive({ ...p, received: [] }, ON).chime, null);
-  assert.equal(h.receive(p, ON).chime, 'joined', 'the same Live asking again rings again');
-  assert.equal(h.party, p);
 });
 
 test('room: the first list is the baseline; a join that lasts the grace rings, logs and makes news', () => {
@@ -203,7 +159,7 @@ test('inventory: the first gives the default config, from the table for what Aut
   const h = createHostModel();
   assert.equal(h.config, null);
   assert.deepEqual(h.receive(INVENTORY, ON).draw, ['form', 'warnings']);
-  assert.deepEqual(h.config, { source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, fps: 60, bitrateKbps: 7000, bitrateFromTable: true, lowerBitrate: true, microphone: false, exclusions: [], transport: 'server' });
+  assert.deepEqual(h.config, { source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, fps: 60, bitrateKbps: 7000, bitrateFromTable: true, lowerBitrate: true, microphone: false, exclusions: [] });
 });
 
 test('inventory: Auto follows the audience in the default config', () => {
@@ -320,7 +276,7 @@ test('Effective codec: no config yet is none', () => {
 test('warningLines: the refusal, the app\'s warnings, then the advice for the codec on air', () => {
   const h = withForm();
   h.receive(fixture('count-host'), ON);
-  h.receive(state({ config: { ...fixture('state').config, transport: 'server' } }), ON);
+  h.receive(state(), ON);
   h.receive(fixture('rejected'), ON);
   const [refusal, warning, ...advice] = h.warningLines();
   assert.deepEqual(refusal, [fixture('rejected').message]);
@@ -332,11 +288,11 @@ test('warningLines: nothing before anything arrived', () => {
   assert.deepEqual(createHostModel().warningLines(), []);
 });
 
-test('count: ingest, server and advice kept; the room redrawn only when an upstream comes or goes', () => {
+test('count: ingest and advice kept; the room redrawn only when an upstream comes or goes', () => {
   const h = createHostModel();
   const c = fixture('count-host');
   assert.deepEqual(h.receive(c, ON), { chime: null, news: null, draw: ['count', 'room', 'stats', 'codecs', 'warnings'] });
-  assert.deepEqual([h.watching, h.ingest, h.serverInfo, h.upstream, h.advice], [3, '9.8 Mbit/s', c.server, c.upstream, c]);
+  assert.deepEqual([h.watching, h.ingest, h.upstream, h.advice], [3, '9.8 Mbit/s', c.upstream, c]);
   assert.deepEqual(h.receive(c, ON).draw, ['count', 'stats', 'codecs', 'warnings']);
   const older = { ...c, ingestMbps: null, upstream: undefined };
   assert.deepEqual(h.receive(older, ON).draw, ['count', 'room', 'stats', 'codecs', 'warnings']);
@@ -345,94 +301,26 @@ test('count: ingest, server and advice kept; the room redrawn only when an upstr
 
 test('bans: kept as sent', () => {
   const h = createHostModel();
-  const bans = [{ id: 'x', name: 'Rui', at: 1, discord: false }];
+  const bans = [{ id: 'x', name: 'Rui', at: 1 }];
   assert.deepEqual(h.receive({ type: 'bans', bans }, ON), { chime: null, news: null, draw: ['bans'] });
   assert.equal(h.bans, bans);
 });
 
 test('replayStatus: the folded Replay settings say Off, or the minutes and the Save hotkey (issue #87)', () => {
-  assert.equal(replayStatus({ replay: false }, false), 'Off');
-  assert.equal(replayStatus(null, false), 'Off');
-  assert.equal(replayStatus({ replay: true }, false), '5 min · Ctrl+Alt+R');
-  assert.equal(replayStatus({ replay: true, replayMinutes: 3, replayHotkey: 'Ctrl+Shift+F9' }, false), '3 min · Ctrl+Shift+F9');
-  assert.equal(replayStatus({ replay: true }, true), '5 min · ⌃⌥R');
+  assert.equal(replayStatus({ replay: false }), 'Off');
+  assert.equal(replayStatus(null), 'Off');
+  assert.equal(replayStatus({ replay: true }), '5 min · Ctrl+Alt+R');
+  assert.equal(replayStatus({ replay: true, replayMinutes: 3, replayHotkey: 'Ctrl+Shift+F9' }), '3 min · Ctrl+Shift+F9');
 });
 
 test('videoStatus and audioStatus: the folded Video and Audio groups say what they hold (issue #91)', () => {
   assert.equal(videoStatus(null), '');
-  assert.equal(videoStatus({ codec: 'auto', resolution: 1440, fps: 60, bitrateKbps: 8000, transport: 'server' }), '1440p60 · 8 Mbit/s · Server');
-  assert.equal(videoStatus({ codec: 'av1', resolution: 1080, fps: 120, bitrateKbps: 6500, transport: 'direct' }), '1080p120 AV1 · 6.5 Mbit/s · P2P');
+  assert.equal(videoStatus({ codec: 'auto', resolution: 1440, fps: 60, bitrateKbps: 8000 }), '1440p60 · 8 Mbit/s');
+  assert.equal(videoStatus({ codec: 'av1', resolution: 1080, fps: 120, bitrateKbps: 6500 }), '1080p120 AV1 · 6.5 Mbit/s');
   assert.equal(audioStatus(null), '');
   assert.equal(audioStatus({ microphone: false, exclusions: [] }), 'Mic off');
   assert.equal(audioStatus({ microphone: true, exclusions: ['Discord.exe'] }), 'Mic on · 1 app left out');
   assert.equal(audioStatus({ microphone: false, exclusions: ['Spotify.exe', 'Discord.exe'] }), 'Mic off · 2 apps left out');
-});
-
-test('discordStatus: the folded Discord card says where the link and the call stand (issue #88)', () => {
-  const linked = { configured: true, login: true, available: true, mode: 'off' };
-  const call = { status: 'in', channel: 'gaming', guild: 'Os Manos', guildId: '1', channels: [{ id: '2', name: 'lives' }], chosen: null };
-  assert.deepEqual(discordStatus({ configured: false }, null), []);
-  assert.deepEqual(discordStatus({ configured: true, login: false, available: false }, null), ['Login isn\'t set up']);
-  assert.deepEqual(discordStatus({ configured: true, login: true, available: false }, null), ['Not linked']);
-  assert.deepEqual(discordStatus(linked, null), ['Linked']);
-  assert.deepEqual(discordStatus(linked, { status: 'none' }), ['Linked']);
-  assert.deepEqual(discordStatus(linked, call), ['Linked', ' · in ', { name: '#gaming', kind: 'channel' }, ' on ', { name: 'Os Manos', kind: 'guild' }]);
-  assert.deepEqual(discordStatus({ ...linked, mode: 'chat' }, call).at(-1), ' · announcing in Call chat');
-  assert.deepEqual(discordStatus({ ...linked, mode: 'chat' }, { ...call, chosen: '2' }).at(-1), ' · announcing in #lives');
-});
-
-test('botInviteShown: "Add the bot to a server" only while the bot sees the broadcaster in no server', () => {
-  const linked = { configured: true, login: true, available: true };
-  const inCall = { status: 'in', channel: 'Assemble 00', guild: 'The Pickles Bay', guildId: '1', channels: [], chosen: null };
-  assert.equal(botInviteShown(null), false);
-  assert.equal(botInviteShown({ configured: true, login: false, available: false, call: null }), false, 'no client ID: no invite link');
-  assert.equal(botInviteShown({ configured: true, login: true, available: false, call: null }), true, 'not linked');
-  assert.equal(botInviteShown({ ...linked, call: null }), true, 'linked, no answer from the bot yet');
-  assert.equal(botInviteShown({ ...linked, call: { status: 'none' } }), true, 'linked, the bot sees no call');
-  assert.equal(botInviteShown({ ...linked, call: { status: 'unknown' } }), true, 'linked, the bot unreachable');
-  assert.equal(botInviteShown({ ...linked, call: inCall }), false, 'linked, the bot is in the call\'s server');
-  assert.equal(botInviteShown({ ...linked, call: { status: 'in', channel: 'General', guild: 'Old' } }), false, 'an older bot, still in the server');
-  assert.equal(botInviteShown({ ...linked, call: inCall }, true), true, '"Change" pressed: the login form, as not linked');
-});
-
-test('partyStatus: the folded Party card says what is going on (issue #88)', () => {
-  const m = (id, name) => ({ id, name, link: `https://x/${id}` });
-  assert.equal(partyStatus(partyView(null)), 'No party');
-  assert.equal(partyStatus(partyView({ members: [], sent: { id: 'a', name: 'Ana' }, received: [] })), 'Waiting for Ana…');
-  assert.equal(partyStatus(partyView({ members: [], sent: null, received: [m('a', 'Ana')] })), '1 request');
-  assert.equal(partyStatus(partyView({ members: [], sent: null, received: [m('a', 'Ana'), m('c', 'Caio')] })), '2 requests');
-  assert.equal(partyStatus(partyView({ members: [m('b', 'Bruno')], sent: null, received: [] })), 'With Bruno');
-  assert.equal(partyStatus(partyView({ members: [m('b', 'Bruno'), m('c', 'Caio'), m('d', 'Duda')], sent: null, received: [] })), 'With Bruno and 2 more');
-});
-
-test('discordFoldMove: open while not linked, folded once linked, until the host chooses; a failure opens it once (issue #88)', () => {
-  const ok = { linked: true, failed: false };
-  assert.equal(discordFoldMove(null, { linked: false, failed: false }, false), 'open');
-  assert.equal(discordFoldMove(null, ok, false), 'fold');
-  assert.equal(discordFoldMove({ linked: false, failed: false }, ok, false), 'fold'); // the login finished
-  assert.equal(discordFoldMove(ok, ok, false), null); // a resent or call-only state changes nothing
-  assert.equal(discordFoldMove(ok, { linked: false, failed: false }, false), 'open'); // Change, or unlinked
-  assert.equal(discordFoldMove(null, ok, true), null); // the host's click wins
-  assert.equal(discordFoldMove(ok, { linked: true, failed: true }, true), 'open');
-  // Opened by a failure, the next state (a call update, Try again's pending) doesn't fold it back.
-  assert.equal(discordFoldMove({ linked: true, failed: true }, { linked: true, failed: true }, false), null);
-  assert.equal(discordFoldMove({ linked: true, failed: true }, ok, false), null);
-});
-
-test('announceFailed: the bot failed, or Discord refused the message (issue #88)', () => {
-  assert.equal(announceFailed({ status: 'failed', error: 'not_in_call' }), true);
-  assert.equal(announceFailed({ status: 'sent', chat: { channel: 'lives', in: 'text', error: 'no_permission' } }), true);
-  assert.equal(announceFailed({ status: 'sent', chat: { channel: 'lives', in: 'text' } }), false);
-  assert.equal(announceFailed({ status: 'pending' }), false);
-  assert.equal(announceFailed(fixture('announce_state')), false);
-});
-
-test('partyUnfolds: a new request after the first party message (issue #88)', () => {
-  const r = (id) => ({ id, name: id, link: `https://x/${id}` });
-  const empty = { members: [], sent: null, received: [] };
-  assert.equal(partyUnfolds(null, { ...empty, received: [r('a')] }), false);
-  assert.equal(partyUnfolds(empty, { ...empty, received: [r('a')] }), true);
-  assert.equal(partyUnfolds({ ...empty, received: [r('a')] }, { ...empty, received: [r('a')] }), false);
 });
 
 // The owner's screenshot (2026-11-14): a window closed since the app's list, on an app before the fix.
@@ -490,8 +378,7 @@ test('controls: the control socket down turns off Start, Pause, End stream and t
   assert.deepEqual(h.closed(1006).draw.includes('start'), true, 'the Start row is drawn again');
   assert.deepEqual(pick(h.controls(), 'start', 'stop', 'quit', 'rowActions'), { start: false, stop: false, quit: false, rowActions: false });
   assert.deepEqual(h.receive(HELLO, ON).draw, ['room', 'bans'], 'the rows\' buttons come back with the socket');
-  h.receive(fixture('party'), ON);
-  assert.deepEqual(h.closed(1006).draw, ['room', 'bans', 'party', 'start', 'status', 'stats', 'thumb'], 'Accept and Decline too, once a party arrived');
+  assert.deepEqual(h.closed(1006).draw, ['room', 'bans', 'start', 'status', 'stats', 'thumb']);
   h.receive(HELLO, ON);
   assert.deepEqual(pick(h.controls(), 'stop', 'rowActions'), { stop: true, rowActions: true });
 });
@@ -529,7 +416,7 @@ test('controls: Save replay while Replay runs; the box that is the only one on s
 
 test('controls: the page ended turns off the Start row; the rows\' buttons wait for the socket', () => {
   const h = live();
-  assert.deepEqual(h.receive({ type: 'ended', reason: 'app_closed' }, ON).draw, ['ended', 'stats', 'preview', 'announce']);
+  assert.deepEqual(h.receive({ type: 'ended', reason: 'app_closed' }, ON).draw, ['ended', 'stats', 'preview']);
   assert.deepEqual(pick(h.controls(), 'start', 'stop', 'quit', 'saveReplay', 'rowActions'), { start: false, stop: false, quit: false, saveReplay: false, rowActions: true });
   assert.deepEqual(h.closed(1000), { chime: null, news: null, draw: ['room', 'bans'], reconnect: false }, 'the close after it only turns the rows off');
   assert.equal(h.controls().rowActions, false);
@@ -585,8 +472,8 @@ test('status: the app gone and the server socket gone read Reconnecting, each it
 
 test('ended: the reason\'s line; the app\'s own tab closes, others stay; a gone live is Offline', () => {
   const h = live();
-  h.receive({ type: 'ended', reason: 'replaced' }, ON);
-  assert.deepEqual(h.status(), { badge: 'ended', label: 'Ended', text: 'Stream ended: the broadcaster opened a new one. You can close this tab.', log: null });
+  h.receive({ type: 'ended', reason: 'app_closed' }, ON);
+  assert.deepEqual(h.status(), { badge: 'ended', label: 'Ended', text: 'Stream ended. You can close this tab.', log: null });
   assert.equal(h.closesTab, true);
   assert.deepEqual(h.receive({ type: 'ended', reason: 'app_closed' }, ON), { chime: null, news: null, draw: [] }, 'ended once');
   const g = live();
@@ -597,7 +484,7 @@ test('ended: the reason\'s line; the app\'s own tab closes, others stay; a gone 
   assert.equal(u.status().text, 'Stream ended.');
   for (const code of [1000, 4404]) {
     const o = live();
-    assert.deepEqual(o.closed(code), { chime: null, news: null, draw: ['room', 'bans', 'ended', 'stats', 'preview', 'announce'], reconnect: false });
+    assert.deepEqual(o.closed(code), { chime: null, news: null, draw: ['room', 'bans', 'ended', 'stats', 'preview'], reconnect: false });
     assert.deepEqual([o.ended, o.live, o.status().label, o.status().text, o.closesTab], [true, false, 'Offline', 'Stream ended or invalid link.', false]);
   }
 });
@@ -617,24 +504,4 @@ test('stats and thumbnail: kept with their arrival; stats forgotten off air, bot
   h.receive(sample, ON);
   h.closed(1006);
   assert.deepEqual([h.stats, h.thumb], [null, null]);
-});
-
-test('the game chip (issue #94)', () => {
-  const wow = { id: '123', name: 'World of Warcraft', exes: ['wow.exe'] };
-  const inventory = { ...INVENTORY, games: [wow, { id: 'lol', name: 'League of Legends', exes: ['League of Legends.exe'] }], windows: [{ id: '0x1', title: 'WoW', exe: 'Wow.EXE' }, { id: '0x2', title: 'n', exe: 'notepad.exe' }] };
-  const config = (source) => ({ source });
-  const off = { state: 'stopped' };
-  assert.deepEqual(gameSuggestion(inventory, config({ type: 'monitor', index: 0 }), off), { id: '123', name: 'World of Warcraft', text: 'Stream World of Warcraft?' });
-  assert.deepEqual(gameSuggestion(inventory, config({ type: 'window', id: '0x2' }), { state: 'error' })?.id, '123', 'another window: still offered');
-  assert.equal(gameSuggestion(inventory, config({ type: 'monitor', index: 0 }), { state: 'streaming' }), null, 'on air');
-  assert.equal(gameSuggestion(inventory, config({ type: 'monitor', index: 0 }), { state: 'restarting' }), null);
-  assert.equal(gameSuggestion(inventory, config({ type: 'monitor', index: 0 }), { state: 'replay' }), null);
-  assert.equal(gameSuggestion(inventory, config({ type: 'game', id: '123' }), off), null, 'already the source');
-  assert.equal(gameSuggestion(inventory, config({ type: 'window', id: '0x1' }), off), null, "a window of the game, the exe in another case");
-  assert.equal(gameSuggestion({ ...inventory, games: [] }, config({ type: 'monitor', index: 0 }), off), null);
-  assert.equal(gameSuggestion(INVENTORY, null, off), null);
-  const long = { ...inventory, games: [{ id: '9', name: 'x'.repeat(24) }] };
-  assert.equal(gameSuggestion(long, config({ type: 'monitor', index: 0 }), off).text, `Stream ${'x'.repeat(24)}?`, '24 stays whole');
-  const longer = { ...inventory, games: [{ id: '9', name: `${'x'.repeat(23)}🎮y` }] };
-  assert.equal(gameSuggestion(longer, config({ type: 'monitor', index: 0 }), off).text, `Stream ${'x'.repeat(23)}…?`);
 });

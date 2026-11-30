@@ -296,7 +296,7 @@ mod tests {
             "h264_qsv", "hevc_qsv", "av1_qsv",
             "libx264",
         ]);
-        assert!(!reconfigures("h264_videotoolbox"), "a vendor outside the set Restarts");
+        assert!(!reconfigures("h264_mf"), "a vendor outside the set Restarts");
     }
 
     #[test]

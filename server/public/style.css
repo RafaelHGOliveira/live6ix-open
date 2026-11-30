@@ -4,7 +4,6 @@
   --text: #f4f4f5; --muted: #a1a1aa;
   --accent: #e11d48; --accent-hover: #be123c; --on-accent: #ffffff;
   --warning: #f5a524; --warning-bg: #2a1f0a; --ok: #4ade80; --info: #60a5fa; --leave: #f87171; --danger: #f87171;
-  --blurple: #949cf7; --mention: #c9cdfb; --mention-bg: rgb(88 101 242 / 0.3);
   --chat-0: #f87171; --chat-1: #fb923c; --chat-2: #facc15; --chat-3: #4ade80; --chat-4: #2dd4bf; --chat-5: #60a5fa; --chat-6: #a78bfa; --chat-7: #f472b6;
   --ring: #f4f4f5;
   --radius: 10px; --radius-sm: 8px;
@@ -66,7 +65,7 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 }
 .overlay[hidden] { display: none; }
 .message { margin: 0; max-width: 46ch; font-size: 1.0625rem; }
-/* The End screen (end-screen.js): a Live that is alone ended; it takes the player's box. */
+/* The End screen (end-screen.js): the Live ended; it takes the player's box. */
 .end-screen {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   aspect-ratio: 16 / 9; max-height: calc(100dvh - 64px); padding: 24px; text-align: center;
@@ -75,7 +74,7 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 .end-screen .icon { width: 40px; height: 40px; color: var(--muted); }
 .end-screen h2 { margin: 0; font-size: clamp(1.5rem, 4vw, 2.5rem); font-weight: 650; color: var(--text); text-wrap: balance; }
 .end-screen p { margin: 0; max-width: 46ch; font-size: 1.0625rem; color: var(--muted); }
-#end-screen[hidden], #end-reason[hidden], #stages[hidden] { display: none; }
+#end-screen[hidden], #end-reason[hidden], #stage[hidden] { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .end-screen { animation: end-in 0.25s ease-out; }
   @keyframes end-in { from { opacity: 0; } }
@@ -90,49 +89,6 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 }
 .unmute:hover { background: rgb(0 0 0 / 0.8); }
 .unmute[hidden] { display: none; }
-
-/* The call's lives as tabs above the picture (call-tabs spec 6.1). */
-.lives { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
-#lives[hidden] { display: none; }
-.lives button { min-height: 36px; padding: 4px 14px; border-radius: 999px; }
-.lives button[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-
-/* The tabs and, in side by side, the arrangement buttons at the row's end. */
-.lives-bar { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 12px; }
-.arrange { display: flex; gap: 4px; margin: 0 0 8px auto; }
-#arrange[hidden] { display: none; }
-.arrange button { min-height: 36px; width: 44px; padding: 0; }
-.arrange button[aria-pressed="true"] { color: var(--text); border-color: var(--field-border); background: var(--field); }
-
-/* Side by side (call-tabs spec 6.2): one stage per live, the one with the sound marked. The viewer
-   picks columns or rows (lives.js `sideLayout`); columns fit as many as the width takes. */
-.stages.side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.stages.side.cols { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
-.stages.side .stage { min-width: 0; }
-.stages.side .stage.sounded { outline: 3px solid var(--accent); outline-offset: -3px; }
-/* Two lives: a splitter between them sets each one's share (--a and --b, in fr). */
-.stages.side.split { gap: 0; }
-.stages.side.split.cols { grid-template-columns: minmax(0, var(--a, 1fr)) 12px minmax(0, var(--b, 1fr)); align-items: center; }
-/* Rows: two 16:9 pictures at full width (8 / 9, a phone keeps them without black bars), never more
-   than the window's height under the tab row (--bar, measured by page.js) and the meta line (64px,
-   as the single picture's limit). */
-.stages.side.split.rows {
-  grid-template-rows: minmax(0, var(--a, 1fr)) 12px minmax(0, var(--b, 1fr));
-  width: 100%; aspect-ratio: 8 / 9; max-height: calc(100dvh - 64px - var(--bar, 44px));
-}
-.stages.side.split.rows .stage { min-height: 0; }
-#viewer .stages.side.split.rows video { height: 100%; max-height: none; aspect-ratio: auto; }
-.splitter { position: relative; display: grid; place-items: center; align-self: stretch; cursor: col-resize; touch-action: none; }
-.rows > .splitter { cursor: row-resize; }
-/* A hit area wider than the bar, over the pictures' edges. */
-.splitter::before { content: ""; position: absolute; inset: 0 -8px; z-index: 1; }
-.rows > .splitter::before { inset: -8px 0; }
-.splitter::after { content: ""; width: 4px; height: 48px; border-radius: 999px; background: var(--border); transition: background-color var(--ease); }
-.rows > .splitter::after { width: 48px; height: 4px; }
-.splitter:hover::after, .splitter:focus-visible::after, .stages.dragging .splitter::after { background: var(--accent); }
-.splitter:focus-visible { outline-offset: -2px; border-radius: var(--radius-sm); }
-.stages.dragging { user-select: none; }
-.stages.dragging video { pointer-events: none; }
 
 /* ------------------------------------------------------------ meta line, badge */
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; color: var(--muted); font-size: 0.9375rem; }
@@ -160,15 +116,14 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
   .grid { gap: 12px; }
   .grid > .col { display: contents; }
   #live-controls, #host-chat, .grid .room { order: 1; } /* Start and Pause right above the chat, after the form */
-  #discord { order: 2; }
 }
 @media (min-width: 960px) and (orientation: landscape) { .grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
 /* The desktop host page's compact scale (issue #84): a mouse, not a finger, so 36 px controls; the
-   phone keeps 44. Set on #host, so the gate, the viewer page, the admin page and the dialog keep :root's.
+   phone keeps 44. Set on #host, so the gate, the viewer page and the dialog keep :root's.
    22 px lines make a 36 px control with 6 px padding and 1 px borders. In-row actions keep their 28 px. */
 @media (min-width: 960px), (min-width: 860px) and (orientation: portrait) {
   #host { --control-height: 36px; --control-block: 6px; --control-inline: 12px; }
-  #host button, #host select, #host input[type="number"], #host input[readonly], #host #party-link { line-height: 22px; }
+  #host button, #host select, #host input[type="number"], #host input[readonly] { line-height: 22px; }
   #host .check { min-height: 28px; }
   #host .card:not(.chat-card) { padding: 12px; }
   #host form.card { gap: 12px; }
@@ -178,15 +133,15 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 /* The top of the left column (issue #86). Below 960 px its parts are the column's own, in their order;
    at 960 px and up a strip: the preview at 320 x 180, beside it the state lines, Hide preview and the
    viewer link as one row (no card), the warnings under it at full width. No row gap: a hidden line's
-   empty track would still get one. Rows: 1-4 the state lines, 5 Hide preview, 6 the link, 7 the rest
-   of the stage's height, 8 the warnings, 9 the Start row. Without a stage (Replay only, ended) the lines
+   empty track would still get one. Rows: 1-3 the state lines, 4 Hide preview, 5 the link, 6 the rest
+   of the stage's height, 7 the warnings, 8 the Start row. Without a stage (Replay only, ended) the lines
    take its place. The portrait layouts below move its parts around. */
 @media (max-width: 859.98px), (max-width: 959.98px) and (orientation: landscape) { .strip, .lead { display: contents; } }
 /* One screen at 960 px and up (issue #90): the page is the window's height and the grid takes what
    the header leaves, so the chat and the room can fill it and scroll inside. One layout before Start
    and on air: the left column is the strip, Start and Pause, then the chat and the room side by side,
    both down to the bottom, the arrivals log scrolling under the names; the right one the form,
-   always open, Discord and Party. */
+   always open. */
 @media (min-width: 960px), (min-width: 860px) and (orientation: portrait) {
   main:has(> #host:not([hidden])) { height: 100dvh; display: flex; flex-direction: column; }
   #host:not([hidden]) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
@@ -202,23 +157,22 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
   #host .room-log { flex: 1 1 0; min-height: 4.5em; overflow: auto; } /* a few arrivals in view, the rest scrolls */
 }
 @media (min-width: 960px), (min-width: 860px) and (orientation: portrait) {
-  .strip { display: grid; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: repeat(6, auto) 1fr auto auto; column-gap: 16px; }
+  .strip { display: grid; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: repeat(5, auto) 1fr auto auto; column-gap: 16px; }
   .strip:has(> .stage[hidden]) { grid-template-columns: 0 minmax(0, 1fr); column-gap: 0; }
-  .strip > .stage { grid-area: 1 / 1 / 8 / 2; align-self: start; }
-  .strip > .state-line, .strip > #host-stats, .strip > #host-server, .strip > #host-upstream { grid-column: 2; margin-bottom: 4px; }
+  .strip > .stage { grid-area: 1 / 1 / 7 / 2; align-self: start; }
+  .strip > .state-line, .strip > #host-stats, .strip > #host-upstream { grid-column: 2; margin-bottom: 4px; }
   .strip > .state-line { grid-row: 1; }
   .strip > #host-stats { grid-row: 2; }
-  .strip > #host-server { grid-row: 3; }
-  .strip > #host-upstream { grid-row: 4; }
-  .strip > #preview-toggle { grid-area: 5 / 2; }
-  #host .strip > .link-card { grid-area: 6 / 2; /* #host: beats the card padding of #84 */ padding: 0; background: none; border: 0; }
+  .strip > #host-upstream { grid-row: 3; }
+  .strip > #preview-toggle { grid-area: 4 / 2; }
+  #host .strip > .link-card { grid-area: 5 / 2; /* #host: beats the card padding of #84 */ padding: 0; background: none; border: 0; }
   .strip > .link-card > .label { display: none; } /* the input's aria-label and title say it */
   .strip > .link-card .link { margin-top: 0; }
-  .strip > #warnings { grid-area: 8 / 1 / 9 / 3; }
+  .strip > #warnings { grid-area: 7 / 1 / 8 / 3; }
   .strip > #warnings:not(:empty) { margin-top: 12px; }
-  .strip > #live-controls { grid-area: 9 / 1 / 10 / 3; margin-top: 12px; } /* row 9: the Start row under it all */
+  .strip > #live-controls { grid-area: 8 / 1 / 9 / 3; margin-top: 12px; } /* row 8: the Start row under it all */
 }
-#host-state, #host-stats, #host-server { margin: 0; color: var(--muted); }
+#host-state, #host-stats { margin: 0; color: var(--muted); }
 /* An FFmpeg failure's log, under the short line that says it (folded: one line). */
 #host-error[hidden] { display: none; }
 #host-error summary { cursor: pointer; color: var(--muted); font-size: 0.8125rem; width: fit-content; }
@@ -264,16 +218,13 @@ legend { padding: 0; margin-bottom: 10px; }
 .apps .exe { color: var(--muted); font-size: 0.875rem; flex: 1 1 0; min-width: 3em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* Sound that stays out of the stream: a checked app or microphone. */
 .apps .check:has(input:checked), .check:has(#mic-out:checked) { text-decoration: line-through; }
-/* App sound (a window or game Source): the list doesn't apply; it stays, dimmed, as saved. */
+/* App sound (a window Source): the list doesn't apply; it stays, dimmed, as saved. */
 #app-sound { color: var(--text); }
 .apps.off .check { color: var(--muted); cursor: not-allowed; }
 /* Source with Refresh lists in its heading row; at 960 px and up the select sits between them. */
 .source-group { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
 .source-group > h2, .source-group > #refresh { grid-row: 1; }
 .source-group > #source, .source-group > #source-help { grid-column: 1 / -1; }
-/* The running game's one-click suggestion (issue #94): on the phone a row of its own under the heading. */
-.source-group > #game-chip { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 28px; padding-block: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source-group > #game-chip[hidden] { display: none; }
 /* Start, Pause, Save replay and End stream together above the chat (the owner, 2026-11-15: End stream
    not alone at the far end of the row), then Save replay's result line. */
 .live-controls { align-items: center; }
@@ -289,21 +240,16 @@ legend { padding: 0; margin-bottom: 10px; }
   #host legend { margin-bottom: 6px; }
   #host .field { gap: 2px; }
   #host .field .label { font-size: 0.8125rem; }
-  .source-group { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .source-group { grid-template-columns: auto minmax(0, 1fr) auto; }
   .source-group > #source { grid-column: 2; grid-row: 1; }
-  .source-group > #game-chip { grid-column: 3; grid-row: 1; }
-  .source-group > #refresh { grid-column: 4; }
-  /* No chip: its track and gap go with it. */
-  .source-group:has(> #game-chip[hidden]) { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .source-group:has(> #game-chip[hidden]) > #refresh { grid-column: 3; }
+  .source-group > #refresh { grid-column: 3; }
   #host .pair { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  /* Bitrate is the fifth. FPS takes two shares: "120 (experimental)" never cuts (issue #109). */
-  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
-  #host .pair > .wide, #host #transport-wrap { display: contents; }
+  /* Bitrate is the fourth. FPS takes two shares: "120 (experimental)" never cuts (issue #109). */
+  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
+  #host .pair > .wide { display: contents; }
   #host .pair > .wide > .check { grid-column: 1 / -1; }
-  /* Alert lines under the row at its full width, not squeezed into one cell; Stream via's after Lower bitrate. */
-  #host .pair > .wide > .help, #host #transport-help { grid-column: 1 / -1; }
-  #host #transport-help { order: 1; }
+  /* Alert lines under the row at its full width, not squeezed into one cell. */
+  #host .pair > .wide > .help { grid-column: 1 / -1; }
   #host #replay-body > .field, #host #mic-device-field:not([hidden]) { flex-direction: row; align-items: center; gap: 8px; }
   #host .advanced { gap: 6px; }
   #host #audio-body:not([hidden]), #host #replay-body:not([hidden]) { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 6px; }
@@ -313,9 +259,6 @@ legend { padding: 0; margin-bottom: 10px; }
   #mic-device-field > .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* the checkbox beside it says Microphone */
   #host #replay-body > .help { order: 1; }
   #host #replay-minutes { width: auto; }
-  #host #party-form:not([hidden]), #host #party-members:not([hidden]) { flex-direction: row; align-items: center; gap: 12px; }
-  #host #party-form .link, #host #party-members .names { flex: 1 1 auto; min-width: 0; }
-  #host .party { gap: 8px; }
   #host .apps:not(:empty) { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); column-gap: 12px; max-height: 96px; padding: 2px 12px; }
 }
 /* A narrow desktop (960 to 1279 px): Video's fields in three columns and a smaller preview, so no
@@ -325,14 +268,10 @@ legend { padding: 0; margin-bottom: 10px; }
   #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr); }
   .strip { grid-template-columns: 240px minmax(0, 1fr); }
   /* Source's select on its own row under the heading and Refresh lists: beside them it cut its value
-     (#109). Stream via's alert in the empty cell beside Bitrate, so the form keeps its height. */
-  .source-group { grid-template-columns: minmax(0, 1fr) auto auto; }
+     (#109). */
+  .source-group { grid-template-columns: minmax(0, 1fr) auto; }
   .source-group > #source { grid-column: 1 / -1; grid-row: 2; }
-  .source-group > #game-chip { grid-column: 2; grid-row: 1; justify-self: end; }
-  .source-group > #refresh { grid-column: 3; min-height: 28px; padding-block: 0; }
-  .source-group:has(> #game-chip[hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
-  .source-group:has(> #game-chip[hidden]) > #refresh { grid-column: 2; }
-  #host #transport-help { grid-area: 2 / 3; align-self: center; }
+  .source-group > #refresh { grid-column: 2; min-height: 28px; padding-block: 0; }
 }
 /* A portrait window 860 px wide and up (a vertical monitor; the owner, 2026-11-15): the desktop's
    compact scale, but not its two fixed columns, which left a narrow chat and room on the left and an
@@ -346,44 +285,38 @@ legend { padding: 0; margin-bottom: 10px; }
   #host #host-chat { grid-area: chat; align-self: stretch; } /* folded, #host-chat:has(...) still wins: just its heading */
   #host .room { grid-area: room; align-self: stretch; }
   #host #config { grid-area: config; }
-  #host #discord { grid-area: discord; }
-  #host #party { grid-area: party; }
 }
 /* Not so tall (under 1300 px, the owner's ~920 x 1000): two columns again, the chat alone under Start
-   for the whole left height, and the room under the form, Discord and Party, filling the right one. */
+   for the whole left height, and the room under the form, filling the right one. */
 @media (min-width: 860px) and (orientation: portrait) and (max-height: 1299.98px) {
   #host .grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-rows: auto auto minmax(160px, 1fr);
     grid-template-areas: "strip side" "chat side" "chat room";
   }
-  /* The form, Discord and Party stay one column: a folded group never leaves a hole above Discord. */
   #host .grid > .col-side { display: flex; grid-area: side; min-height: auto; } /* its rows grow to hold it: the room never slides under it */
   /* The strip in a half-width column: a 200 px preview with the state line and Hide preview beside it,
      then the stats, the link with Copy and the Start row at the column's width. */
-  #host .strip { grid-template-rows: auto auto 1fr repeat(6, auto); }
+  #host .strip { grid-template-rows: auto auto 1fr repeat(5, auto); }
   #host .strip:not(:has(> .stage[hidden])) { grid-template-columns: 200px minmax(0, 1fr); }
   #host .strip > .stage { grid-area: 1 / 1 / 4 / 2; }
   #host .strip > .state-line { grid-area: 1 / 2; }
   #host .strip > #preview-toggle { grid-area: 2 / 2; }
   #host .strip > #host-stats { grid-area: 4 / 1 / 5 / 3; }
-  #host .strip > #host-server { grid-area: 5 / 1 / 6 / 3; }
-  #host .strip > #host-upstream { grid-area: 6 / 1 / 7 / 3; }
+  #host .strip > #host-upstream { grid-area: 5 / 1 / 6 / 3; }
   #host .strip > .stage ~ #host-stats { margin-top: 8px; }
-  #host .strip > .link-card { grid-area: 7 / 1 / 8 / 3; margin-top: 8px; }
-  #host .strip > #warnings { grid-area: 8 / 1 / 9 / 3; }
-  #host .strip > #live-controls { grid-area: 9 / 1 / 10 / 3; --control-inline: 10px; } /* the four buttons fit a 430 px column */
+  #host .strip > .link-card { grid-area: 6 / 1 / 7 / 3; margin-top: 8px; }
+  #host .strip > #warnings { grid-area: 7 / 1 / 8 / 3; }
+  #host .strip > #live-controls { grid-area: 8 / 1 / 9 / 3; --control-inline: 10px; } /* the four buttons fit a 430 px column */
 }
 /* Tall (1300 px and up, a 1080 x 1920 monitor): stacked. The strip with a bigger preview and Start,
-   the form at full width, Discord beside Party, then the chat and the room side by side down to the
-   bottom. */
+   the form at full width, then the chat and the room side by side down to the bottom. */
 @media (min-width: 860px) and (orientation: portrait) and (min-height: 1300px) {
   #host .grid {
     grid-template-columns: minmax(0, 1fr) minmax(360px, 0.75fr);
-    grid-template-rows: auto auto auto minmax(360px, 1fr);
-    grid-template-areas: "strip strip" "config config" "discord party" "chat room";
+    grid-template-rows: auto auto minmax(360px, 1fr);
+    grid-template-areas: "strip strip" "config config" "chat room";
   }
-  #host .grid:has(#discord[hidden]) { grid-template-areas: "strip strip" "config config" "party party" "chat room"; }
   /* The strip as one compact block (the owner, 2026-11-15: it stretched across the page): a 480 px
      preview, and beside it, up to 560 px wide, the state lines, Hide preview, the link with Copy and
      the Start row; the warnings under both. Without a stage the lines take its place. */
@@ -409,11 +342,11 @@ legend { padding: 0; margin-bottom: 10px; }
   #host #config > #replay-group { grid-area: 3 / 2; }
   /* The rule, in the middle of the 25 px between the sides. */
   #host #config:not([hidden])::after { content: ""; grid-area: 2 / 2 / 4 / 3; align-self: stretch; justify-self: start; width: 1px; margin: 10px 0 0 -13px; background: var(--border); }
-  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
+  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
   #host .advanced > .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #host .apps:not(:empty) { max-height: 174px; }
 }
-/* Under 1400 px that side holds three of Video's fields in a row: Stream via and Bitrate go under them. */
+/* Under 1400 px that side holds three of Video's fields in a row: Bitrate goes under them. */
 @media (min-width: 1080px) and (max-width: 1399.98px) and (orientation: portrait) and (min-height: 1300px) {
   #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr); }
 }
@@ -423,7 +356,7 @@ legend { padding: 0; margin-bottom: 10px; }
   .strip:not(:has(> .stage[hidden])) { grid-template-columns: clamp(320px, 25vw, 640px) minmax(0, 1fr); }
 }
 /* Wide and 1200 px tall or more (2560 x 1440): the room leaves the chat's side for the right column,
-   under the form, Discord and Party, down to the bottom, so neither column ends in an empty area; the
+   under the form, down to the bottom, so neither column ends in an empty area; the
    chat takes the left column's width under Start. As the short portrait window's grid above. A 1080
    px tall screen keeps the room beside the chat: with Replay and Advanced open the form leaves it too
    little room. */
@@ -438,26 +371,14 @@ legend { padding: 0; margin-bottom: 10px; }
 }
 
 /* ------------------------------------------------------------ controls */
-select, input[type="number"], input[readonly], #gate-name, #party-link {
+select, input[type="number"], input[readonly], #gate-name {
   font: inherit; min-height: var(--control-height); padding: var(--control-block) 12px; min-width: 0; width: 100%;
   border-radius: var(--radius-sm); border: 1px solid var(--field-border); background: var(--field); color: var(--text);
   transition: border-color var(--ease);
 }
-select:hover, input[type="number"]:hover, #gate-name:hover, #party-link:hover { border-color: var(--muted); }
+select:hover, input[type="number"]:hover, #gate-name:hover { border-color: var(--muted); }
 input[readonly] { color: var(--muted); text-overflow: ellipsis; }
 input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-input[role="switch"] {
-  appearance: none; flex: none; position: relative; width: 40px; height: 22px; border-radius: 999px;
-  background: var(--border); transition: background-color var(--ease);
-}
-input[role="switch"]::before {
-  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
-  background: var(--text); transition: transform var(--ease), background-color var(--ease);
-}
-input[role="switch"]:checked { background: var(--accent); }
-input[role="switch"]:not(:checked) { box-shadow: inset 0 0 0 1px var(--muted); }
-input[role="switch"]:checked::before { transform: translateX(18px); background: var(--on-accent); }
-input[role="switch"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button {
   font: inherit; font-weight: 550; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-height: var(--control-height); padding: var(--control-block) var(--control-inline); border-radius: var(--radius-sm); cursor: pointer;
@@ -507,53 +428,12 @@ button.done { color: var(--ok); }
 .room h2 { margin: 0; }
 .room-group { display: flex; flex-direction: column; gap: 6px; }
 .room-group[hidden] { display: none; }
-.discord { display: flex; flex-direction: column; gap: 12px; }
-.discord h2 { margin: 0; }
-.discord[hidden], .discord-part[hidden] { display: none; }
-#announce-channel-field[hidden] { display: none; }
 #mic-device-field[hidden] { display: none; }
-#discord-login-row[hidden], #discord-change[hidden], #announce-retry[hidden] { display: none; }
-/* "Add the bot to a server" beside Unlink on the desktop, where its help line is hidden; the phone keeps the line. */
-.ghost-link {
-  display: inline-flex; align-items: center; min-height: var(--control-height); padding: var(--control-block) var(--control-inline);
-  border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--muted); font-weight: 550; line-height: 22px; text-decoration: none;
-  transition: border-color var(--ease), color var(--ease);
-}
-.ghost-link:hover { color: var(--text); border-color: var(--border); }
-#discord-invite-button[hidden] { display: none; }
-@media (max-width: 859.98px), (max-width: 959.98px) and (orientation: landscape) { #discord-invite-button { display: none; } }
 #replay-group[hidden], #replay-save[hidden], #replay-result[hidden], #replay-result:empty, #replay-hotkey-help:empty { display: none; }
 #replay-body, .fold-body { display: flex; flex-direction: column; gap: inherit; }
 #replay-body[hidden], .fold-body[hidden] { display: none; }
-/* A folding card's heading row (issue #88): the heading, its status, and Discord's Announce switch at
-   the end, which works while the card is folded. */
-.fold-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
-.fold-head h2 { flex: 1 1 0; min-width: 0; } /* the status gives way (ellipsis), the switch stays on the row */
-.fold-head .check { flex: none; }
-#announce-switch[hidden] { display: none; }
 /* Save replay and its result on the Start row (issue #87): the line sits beside the buttons. */
 .buttons #replay-result { align-self: center; }
-.discord-part { display: flex; flex-direction: column; gap: 10px; }
-.discord .help a { color: var(--text); }
-/* The call line's names in Discord's own look: the voice channel as a mention pill, the server as
-   blurple text. Not --ok: green reads as a status on this page. Contrast ≥ 6.4:1 in both themes. */
-.discord-channel {
-  color: var(--mention); background: var(--mention-bg); font-weight: 500;
-  padding: 0 4px; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone;
-}
-.discord-guild { color: var(--blurple); font-weight: 600; }
-/* The Party card (Party spec #12, 5): the field, the sent request, the received ones, the members. */
-.party { display: flex; flex-direction: column; gap: 12px; }
-.party h2 { margin: 0; }
-.party-part { display: flex; flex-direction: column; gap: 6px; }
-.party-part .link { margin-top: 0; }
-#party-help[hidden], #party-form[hidden], #party-members[hidden], .party-row[hidden] { display: none; }
-.party-received:empty { display: none; }
-.party-row { display: flex; align-items: center; gap: 8px; }
-.party-row button { margin-left: auto; }
-.party-received li { align-items: flex-start; }
-.party-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.party-who a { color: var(--text); font-size: 0.8125rem; overflow-wrap: anywhere; }
 /* One row per viewer, Kick and Ban at its end (kick-ban spec 5.2): wrapped chips made it unclear
    which buttons belonged to which name. */
 .names { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -601,10 +481,6 @@ button.done { color: var(--ok); }
 .gate[hidden], .gate-part[hidden] { display: none; }
 .gate-part { display: flex; flex-direction: column; gap: 12px; }
 #gate-name { font-size: 16px; } /* below 16px iOS Safari zooms the page on focus */
-.gate-or { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--muted); font-size: 0.8125rem; }
-.gate-or::before, .gate-or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
-/* A Discord login in the room list (viewer-name-gate spec 4.3). */
-.discord-mark { width: 14px; height: 14px; margin-left: 4px; vertical-align: -2px; color: var(--blurple); }
 
 /* ------------------------------------------------------------ chat (live-chat spec 5, 6) */
 .chat {
@@ -632,7 +508,6 @@ button.done { color: var(--ok); }
   display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 4px; vertical-align: 0.1em;
   font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.04em; color: var(--on-accent); background: var(--accent);
 }
-.chat-list .discord-mark, .chat-toasts .discord-mark { margin: 0 4px 0 0; }
 .chat-time { margin-right: 6px; font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--muted); }
 .chat-toasts .chat-time { color: rgb(255 255 255 / 0.7); }
 .chat-name { font-weight: 650; unicode-bidi: isolate; }

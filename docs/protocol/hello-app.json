@@ -1,1 +1,0 @@
-{ "type": "hello", "role": "app", "secret": "PUBLISH_TOKEN", "host": true }
