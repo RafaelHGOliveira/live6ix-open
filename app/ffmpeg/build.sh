@@ -1,13 +1,14 @@
 #!/bin/bash
 # FFmpeg for the Windows app (spec 2026-10-14-own-ffmpeg-build-design.md section 6): win64, static,
-# only the components the app's command lines use. Runs as root inside debian:forky (mingw-w64 14:
-# 12 has windows.graphics.capture.interop.h but no IGraphicsCaptureSession3, and gfxcapture needs
-# both), as the CI does:
-#   docker run --rm -v "$PWD:/repo" -w /repo debian:forky bash app/ffmpeg/build.sh
-# Sources come from the URLs in sources.txt (sha256-checked), so the build can only use what is
-# published. Output: app/ffmpeg/out/{ffmpeg.exe,LICENSE.txt,ffmpeg.exe.sha256,buildconf.txt}
-# (LICENSE.txt: FFmpeg's GPL v3, then the linked libraries' notices).
-# FFBUILD_SOURCES: where downloads are kept between runs (the CI fills and caches it); FFBUILD_WORK: scratch.
+# only the components the app's command lines use. Runs as root inside the container container.txt
+# names (debian:forky: mingw-w64 12 has windows.graphics.capture.interop.h but no
+# IGraphicsCaptureSession3, and gfxcapture needs both), as the CI does:
+#   docker run --rm -v "$PWD:/repo" -w /repo "$(cat app/ffmpeg/container.txt)" bash app/ffmpeg/build.sh
+# Sources are upstream's, at the URLs and sha256 of sources.txt (fetch-sources.sh). Output:
+# app/ffmpeg/out/{ffmpeg.exe,LICENSE.txt,ffmpeg.exe.sha256,buildconf.txt} (LICENSE.txt: FFmpeg's GPL
+# v3, then the linked libraries' notices).
+# FFBUILD_SOURCES: where downloads are kept between runs (the CI fills and caches it); FFBUILD_WORK:
+# scratch. Its path ends up in the exe (-buildconf), so a byte-identical rebuild keeps the default.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${FFBUILD_WORK:-/tmp/ffbuild}
@@ -17,9 +18,19 @@ out=$here/out
 host=x86_64-w64-mingw32
 jobs=$(nproc)
 
+# Reproducibility: the same packages on every run (forky is a testing suite, so its mirror moves:
+# take it as Debian's snapshot archive kept it at this instant), a fixed clock for whatever reads
+# SOURCE_DATE_EPOCH, and the same locale, time zone and umask.
+snapshot=20261115T000000Z
+export SOURCE_DATE_EPOCH=1794700800  # the snapshot instant, in seconds
+export LC_ALL=C TZ=UTC
+umask 022
+
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
+rm -f /etc/apt/sources.list.d/*
+echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot forky main" > /etc/apt/sources.list
+apt-get -o Acquire::Retries=5 update -qq
+apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends \
   gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix mingw-w64-tools binutils-mingw-w64-x86-64 \
   nasm cmake ninja-build make pkg-config autoconf automake libtool patch git xz-utils curl ca-certificates >/dev/null
 # The posix thread model: gfxcapture runs its capture on a std::thread.
@@ -30,22 +41,23 @@ rm -rf "$work/build" "$prefix" "$out"
 mkdir -p "$src" "$work/build" "$prefix" "$out"
 
 # Download (once) and check every source.
-while read -r url sha; do
-  case $url in ''|'#'*) continue ;; esac
-  f=$src/${url##*/}
-  if [ ! -f "$f" ]; then
-    rm -f "$f.part"
-    curl -fsSL -o "$f.part" "$url"
-    mv "$f.part" "$f"
-  fi
-  echo "$sha  $f" | sha256sum -c --quiet -
-done < "$here/sources.txt"
-tarball() { ls "$src"/"$1"*.tar.?z; }
+bash "$here/fetch-sources.sh" "$src"
+# The one tarball of sources.txt whose name is $1-<commit or hash>.tar.gz.
+tarball() {
+  local f=("$src/$1"-[0-9a-f]*.tar.gz)
+  [ ${#f[@]} = 1 ] && [ -f "${f[0]}" ] || { echo "FAIL: no single $1 tarball in $src"; exit 1; }
+  echo "${f[0]}"
+}
 
-# A dependency packed by BtbN's download.sh: the tree at the archive's root.
+# An upstream archive (a GitHub or GitLab one: the tree under one root folder) into build/$1;
+# any further arguments name the only paths to take from it, under that root.
 unpack() {
-  mkdir -p "$work/build/$1"
-  tar -xJf "$(tarball "$2")" -C "$work/build/$1"
+  local dir=$1 f top
+  f=$(tarball "$2")
+  shift 2
+  top=$(basename "$f" .tar.gz)
+  mkdir -p "$work/build/$dir"
+  tar -xzf "$f" -C "$work/build/$dir" --strip-components=1 --no-same-owner "${@/#/$top/}"
 }
 
 cat > "$work/toolchain.cmake" <<EOF
@@ -61,7 +73,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
 
 # x264, as BtbN's 50-x264.sh.
-unpack x264 50-x264_
+unpack x264 x264
 (
   cd "$work/build/x264"
   ./configure --host=$host --cross-prefix=$host- --prefix="$prefix" \
@@ -70,31 +82,30 @@ unpack x264 50-x264_
   make install
 )
 
-# opus, as the Mac's build.sh: autoreconf first (the packed tree lacks the autotools auxiliary files,
-# and its m4/ holds symlinks into BtbN's container).
-unpack opus 50-libopus_
+# opus, as BtbN's 50-libopus.sh: first what its autogen.sh does, unpack the model data (which
+# dnn/download_model.sh would download, here from sources.txt) and autoreconf.
+unpack opus opus
 (
   cd "$work/build/opus"
-  rm -rf aclocal.m4 autom4te.cache
-  find m4 -type l -delete
+  tar -xzf "$(tarball opus_data)" --no-same-owner
   autoreconf -isf
   ./configure --host=$host --prefix="$prefix" --disable-shared --enable-static --disable-extra-programs --disable-doc
   make -j"$jobs"
   make install
 )
 
-# nv-codec-headers: the tree BtbN uses for FFmpeg 9 (ffnvcodec/, master eddcea9e).
-unpack ffnvcodec 50-ffnvcodec_
-make -C "$work/build/ffnvcodec/ffnvcodec" PREFIX="$prefix" install
+# nv-codec-headers: the tree BtbN uses for FFmpeg 9 (master eddcea9e).
+unpack ffnvcodec nv-codec-headers
+make -C "$work/build/ffnvcodec" PREFIX="$prefix" install
 
 # AMF: headers only, under include/AMF as FFmpeg expects.
-unpack amf 50-amf_
+unpack amf AMF amf/public/include LICENSE.txt
 mkdir -p "$prefix/include"
 cp -r "$work/build/amf/amf/public/include" "$prefix/include/AMF"
 
 # libvpl (QSV), as BtbN's 50-onevpl.sh: its _MSC_VER fix, the static dispatcher, and -lstdc++ for
 # whoever links it.
-unpack libvpl 50-onevpl_
+unpack libvpl libvpl
 (
   cd "$work/build/libvpl"
   sed -i 's/^#if _MSC_VER < 1400$/#if defined(_MSC_VER) \&\& _MSC_VER < 1400/' libvpl/src/windows/mfx_dispatcher_defs.h
@@ -112,8 +123,7 @@ unpack libvpl 50-onevpl_
 # aresample, and trim/atrim for an output -t, which the proofs and tests use; the buffer sources and
 # sinks are always built) and nothing else. Proof F3 is the authority on this list. FFmpeg's own
 # threads are w32threads (mingw's default; BtbN uses pthreads).
-mkdir -p "$work/build/ffmpeg"
-tar -xzf "$(tarball FFmpeg-)" -C "$work/build/ffmpeg" --strip-components=1
+unpack ffmpeg FFmpeg
 (
   cd "$work/build/ffmpeg"
   # Without it, version.sh runs `git describe` on the repo it sits in.
@@ -125,7 +135,7 @@ tar -xzf "$(tarball FFmpeg-)" -C "$work/build/ffmpeg" --strip-components=1
   PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig ./configure --prefix="$work/ffout" \
     --target-os=mingw32 --arch=x86_64 --cross-prefix=$host- --enable-cross-compile \
     --pkg-config=pkg-config --pkg-config-flags=--static \
-    --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -static" \
+    --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -static -Wl,--no-insert-timestamp" \
     --disable-everything --disable-autodetect \
     --enable-gpl --enable-version3 --enable-static --disable-shared \
     --disable-ffplay --disable-ffprobe --disable-doc --disable-debug \
@@ -176,8 +186,8 @@ dpkg -S libwinpthread.a | grep -q '^mingw-w64-x86-64-dev:' || { echo "FAIL: libw
   notice "mingw-w64 runtime and winpthreads (Debian's copyright file of mingw-w64-x86-64-dev)" \
     /usr/share/doc/mingw-w64-x86-64-dev/copyright
 } >> "$out/LICENSE.txt"
-# apt-get takes forky's current packages (a testing suite): record the toolchain this build used.
-dpkg-query -W 'gcc-mingw-w64*' 'g++-mingw-w64*' mingw-w64-x86-64-dev binutils-mingw-w64-x86-64 nasm cmake >> "$out/buildconf.txt"
+# Record the toolchain the snapshot gave this build.
+dpkg-query -W 'gcc-mingw-w64*' 'g++-mingw-w64*' mingw-w64-x86-64-dev binutils-mingw-w64-x86-64 nasm cmake autoconf automake libtool >> "$out/buildconf.txt"
 
 $host-strip -o "$out/ffmpeg.exe" "$work/ffout/bin/ffmpeg.exe"
 echo "== DLLs (Windows system DLLs only)"

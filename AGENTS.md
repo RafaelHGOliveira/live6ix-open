@@ -8,10 +8,10 @@
 ## Map
 
 - `app-core/` is the shared core, as in live6ix (crate `screen-share-core`). It builds and tests on Linux: `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` inside `app-core/`. Never run `cargo fmt`: the code isn't rustfmt-formatted.
-- `app/` is the Windows App and `app/ffmpeg/` its FFmpeg build (`.github/workflows/ffmpeg-windows.yml`). It builds only on Windows.
+- `app/` is the Windows App. It builds only on Windows. `app/ffmpeg/` is its FFmpeg, built from pinned upstream sources by `.github/workflows/ffmpeg-windows.yml` (by hand only), whose artifacts are the exe and its Corresponding Source.
 - `server/public/` holds the Host and Viewer pages, and `server/test/` their tests (`node --test server/test/*.test.js`). live-control itself didn't come along.
 - `docs/protocol/` is the WebSocket contract: fixtures the core and the page tests read.
-- Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`, `ffmpeg-sources.invalid`). The relay pins no certificate, and the update key is a placeholder whose private half is gone.
+- Defaults that pointed at live6ix's VPS are placeholders that resolve nowhere (`server.invalid`). The relay pins no certificate, and the update key is a placeholder whose private half is gone.
 - Commit messages in English, with no `Co-Authored-By` line of any agent.
 
 ## Agent skills
