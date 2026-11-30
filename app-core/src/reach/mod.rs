@@ -8,11 +8,14 @@
 //! double NAT. With a public IPv4 (or a router that wouldn't tell its WAN address while STUN saw
 //! one), the Mapped path (`mapped`, issue #31) maps the App's ports and its link reaches Friends
 //! anywhere; its mappings go on a network change, on `stop` and when the module is dropped, and
-//! MediaMTX's goes while MediaMTX doesn't run (`follow`). IPv6 (#32) and Punched (#33) come next.
-//! The LAN link is always among the links. **[NAT assumption]**
+//! MediaMTX's goes while MediaMTX doesn't run (`follow`). Only when the Mapped path failed, a
+//! global IPv6 address gives the IPv6 path (issue #32): the network listener and MediaMTX serve
+//! on IPv6 too, and inbound pinholes for both ports, over UPnP IGDv2 or PCP, go and come back as
+//! the mappings do. Punched (#33) comes next. The LAN link is always among the links.
+//! **[NAT assumption]**
 use crate::control::Event;
 use serde::Serialize;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
@@ -29,7 +32,7 @@ pub(crate) mod stand_ins;
 pub const STUN_SERVERS: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
 /// What the Card and the Host page say when only the LAN can watch.
 pub const LAN_TEXT: &str = "Only people on this Wi-Fi can watch";
-/// What they say when a Path reaches every Viewer: the Mapped one.
+/// What they say when a Path reaches every Viewer: the Mapped one or the IPv6 one.
 pub const ANYWHERE_TEXT: &str = "Friends anywhere can watch";
 /// How long a mapping is asked for, renewed at half: a mapping left by an App that died goes by
 /// itself, unless the router grants only permanent ones.
@@ -52,8 +55,11 @@ pub struct Settings {
     pub ssdp: SocketAddr,
     /// The NAT-PMP and PCP gateway; none: `.1` of the LAN address's /24, where home routers sit.
     pub gateway: Option<SocketAddr>,
-    /// An outside IPv6 address the OS picks a source address for (no packet is sent).
-    pub ipv6_route: SocketAddr,
+    /// Where PCP's pinhole requests go over IPv6: the App's is PCP's IPv6 anycast address (RFC
+    /// 7488), as no API of the standard library names the IPv6 default router.
+    pub pcp6: SocketAddr,
+    /// This PC's global IPv6 address (`routed_ipv6`).
+    pub ipv6: fn() -> Option<Ipv6Addr>,
     /// Each server's and router's wait for an answer.
     pub wait: Duration,
     /// How often the LAN address is looked at, for a network change.
@@ -75,7 +81,8 @@ impl Settings {
             stun,
             ssdp: SocketAddr::from(([239, 255, 255, 250], 1900)),
             gateway: None,
-            ipv6_route: SocketAddr::from((Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888), 53)),
+            pcp6: SocketAddr::from((Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 1), 5351)),
+            ipv6: routed_ipv6,
             wait: Duration::from_secs(2),
             every: Duration::from_secs(5),
             lease: LEASE,
@@ -84,7 +91,8 @@ impl Settings {
     }
 }
 
-/// Who can watch: the Reach text's case. Each Path adds its own (#31, #32, #33).
+/// Who can watch: the Reach text's case. The Mapped and IPv6 paths reach Friends anywhere; the
+/// Punched one (#33) adds its own.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -101,12 +109,14 @@ impl Scope {
     }
 }
 
-/// A way in for the Viewers: the LAN's, or the Mapped path's port mapping.
+/// A way in for the Viewers: the LAN's, the Mapped path's port mapping, or the IPv6 path's
+/// global address with its pinholes. The Paths are tried in this order, the LAN's aside.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     Lan,
     Mapped,
+    Ipv6,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -176,11 +186,11 @@ impl State {
         State { reach: Scope::Lan, text: Scope::Lan.text().into(), tried: Vec::new(), links: vec![Link { path: Path::Lan, url }], checks }
     }
 
-    /// The Reach once the checks are done: `mapped`, the Mapped path's link when it holds, comes
-    /// before the LAN's.
-    fn checked(lan: String, mapped: Option<String>, tried: Vec<Path>, checks: Checks) -> State {
-        let reach = if mapped.is_some() { Scope::Anywhere } else { Scope::Lan };
-        let mut links: Vec<Link> = mapped.map(|url| Link { path: Path::Mapped, url }).into_iter().collect();
+    /// The Reach once the checks are done: `internet`, the link of the Path that holds (Mapped or
+    /// IPv6), comes before the LAN's.
+    fn checked(lan: String, internet: Option<Link>, tried: Vec<Path>, checks: Checks) -> State {
+        let reach = if internet.is_some() { Scope::Anywhere } else { Scope::Lan };
+        let mut links: Vec<Link> = internet.into_iter().collect();
         links.push(Link { path: Path::Lan, url: lan });
         State { reach, text: reach.text().into(), tried, links, checks: Some(checks) }
     }
@@ -196,15 +206,16 @@ impl State {
     }
 }
 
-/// The public address MediaMTX advertises for its UDP port (`webrtcAdditionalHosts`) while the
-/// Mapped path holds; the MediaMTX started next reads it (`direct`).
-static ADVERTISED: Mutex<Option<Ipv4Addr>> = Mutex::new(None);
+/// The address MediaMTX advertises for its UDP port (`webrtcAdditionalHosts`) while a Path holds:
+/// the Mapped path's public IPv4 or the IPv6 path's global address. The MediaMTX started next
+/// reads it (`direct`).
+static ADVERTISED: Mutex<Option<IpAddr>> = Mutex::new(None);
 
-pub fn advertised() -> Option<Ipv4Addr> {
+pub fn advertised() -> Option<IpAddr> {
     *ADVERTISED.lock().unwrap()
 }
 
-fn advertise(public: Option<Ipv4Addr>) {
+fn advertise(public: Option<IpAddr>) {
     *ADVERTISED.lock().unwrap() = public;
 }
 
@@ -228,6 +239,11 @@ pub fn verdict(stun: Option<Ipv4Addr>, wan: Option<Ipv4Addr>) -> Verdict {
 fn global(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && s[1] == 0x0db8)
+}
+
+/// The global IPv6 address the OS would send to the internet from (no packet is sent).
+pub fn routed_ipv6() -> Option<Ipv6Addr> {
+    global_ipv6(SocketAddr::from((Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888), 53)))
 }
 
 /// The address the OS would send to `route` from, when it is a global one.
@@ -254,7 +270,7 @@ fn mappable(checks: &Checks) -> Option<Ipv4Addr> {
 async fn check(settings: &Settings, lan: Ipv4Addr) -> Checks {
     let gateway = gateway(settings, lan);
     let (seen, wan) = tokio::join!(stun::probe(&settings.stun, settings.wait), router::wan(settings.ssdp, Some(gateway), settings.wait));
-    let ipv6 = global_ipv6(settings.ipv6_route);
+    let ipv6 = (settings.ipv6)();
     Checks { stun: seen.public, mapping: seen.mapping, router: wan.map(|w| w.0), wan: wan.map(|w| w.1), verdict: verdict(seen.public, wan.map(|w| w.1)), ipv6 }
 }
 
@@ -278,7 +294,7 @@ impl Reach {
             let mut quitting = quitting;
             let mut media_on = media_on;
             loop {
-                let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), lan, wait: settings.wait, lease: settings.lease };
+                let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
                 if hold(ports, &secret, &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
                     return;
                 }
@@ -293,8 +309,8 @@ impl Reach {
         self.state.clone()
     }
 
-    /// Follows the session's events: MediaMTX's UDP mapping goes when MediaMTX stops (Pause, End
-    /// stream: `Event::Reader(None)`) and comes back when one starts. Ends with `events`.
+    /// Follows the session's events: MediaMTX's UDP mapping (or pinhole) goes when MediaMTX stops
+    /// (Pause, End stream: `Event::Reader(None)`) and comes back when one starts. Ends with `events`.
     pub fn follow(&self, mut events: mpsc::UnboundedReceiver<Event>) -> impl Future<Output = ()> + Send + 'static {
         let media = self.media.clone();
         async move {
@@ -306,7 +322,7 @@ impl Reach {
         }
     }
 
-    /// Releases everything: the checks end and the mappings are removed.
+    /// Releases everything: the checks end and the mappings and pinholes are removed.
     pub async fn stop(mut self) {
         self.quit.send_replace(true);
         let _ = (&mut self.task).await;
@@ -320,24 +336,32 @@ impl Drop for Reach {
     }
 }
 
-fn link(host: impl std::fmt::Display, port: u16, secret: &str) -> String {
-    format!("http://{host}:{port}/{secret}")
+/// The link on `ip`: an IPv6 address in brackets.
+fn link(ip: impl Into<IpAddr>, port: u16, secret: &str) -> String {
+    format!("http://{}/{secret}", SocketAddr::new(ip.into(), port))
 }
 
-/// One network's turn: the checks, the Mapped path, then its mappings held (renewed, MediaMTX's
-/// following `media_on`) until the LAN address moves or the module quits, and removed. True: quit.
+/// One network's turn: the checks, the Mapped path, then the IPv6 path when it failed, then the
+/// mappings or pinholes held (renewed, MediaMTX's following `media_on`) until the LAN address moves
+/// or the module quits, and removed. True: quit.
 #[allow(clippy::too_many_arguments)]
 async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>, media_on: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
     };
-    let public = mappable(&checks);
-    let tried = if public.is_some() { vec![Path::Mapped] } else { Vec::new() };
-    let mut held = match public {
-        Some(public) => mapped::map(g, ports, public).await,
-        None => None,
-    };
+    let mut tried = Vec::new();
+    let mut held = None;
+    if let Some(public) = mappable(&checks) {
+        tried.push(Path::Mapped);
+        held = mapped::map(g, ports, public).await;
+    }
+    if held.is_none()
+        && let Some(ipv6) = checks.ipv6
+    {
+        tried.push(Path::Ipv6);
+        held = mapped::pinhole(g, ports, ipv6).await;
+    }
     // `map` proved the router grants the UDP port; it stays only while MediaMTX runs, which a new
     // network's turn (or the launch, before any Start) has already been told.
     let on = *media_on.borrow_and_update();
@@ -351,8 +375,11 @@ async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Add
     let lan_link = link(*lan, ports.network, secret);
     let publish = |held: &Option<mapped::Held>| {
         advertise(held.as_ref().map(mapped::Held::public));
-        let url = held.as_ref().map(|h| link(h.public(), h.link_port(), secret));
-        tx.send_replace(State::checked(lan_link.clone(), url, tried.clone(), checks.clone()));
+        let internet = held.as_ref().map(|h| {
+            let path = if h.public().is_ipv6() { Path::Ipv6 } else { Path::Mapped };
+            Link { path, url: link(h.public(), h.link_port(), secret) }
+        });
+        tx.send_replace(State::checked(lan_link.clone(), internet, tried.clone(), checks.clone()));
     };
     publish(&held);
     let quit = loop {
@@ -435,7 +462,7 @@ mod tests {
     /// what a silent one costs.
     fn settings(stun: Vec<String>, ssdp: SocketAddr, nat_pmp: SocketAddr) -> Settings {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Settings { stun, ssdp, gateway: Some(nat_pmp), ipv6_route: "[::1]:9".parse().unwrap(), wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan }
+        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan }
     }
 
     /// The first Reach with its checks done.
@@ -558,7 +585,7 @@ mod tests {
     use stand_ins::{Grants, Speaks};
 
     fn speaks(upnp: Option<Grants>, nat_pmp: Option<Grants>, pcp: Option<Grants>) -> Speaks {
-        Speaks { upnp, nat_pmp, pcp, pcp_on: None }
+        Speaks { upnp, nat_pmp, pcp, ..Speaks::default() }
     }
 
     /// A Reach on `router`, with STUN seeing `PUBLIC`.
@@ -843,8 +870,134 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/reach-mapped.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
         let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(PUBLIC), verdict: Verdict::PublicIpv4, ipv6: None };
         let lan = "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".to_string();
-        let state = State::checked(lan, Some(link(PUBLIC, 8190, "abcdefghijklmnopqrstuvwxyz")), vec![Path::Mapped], checks);
+        let internet = Link { path: Path::Mapped, url: link(PUBLIC, 8190, "abcdefghijklmnopqrstuvwxyz") };
+        let state = State::checked(lan, Some(internet), vec![Path::Mapped], checks);
         assert_eq!(state.link(), Some("http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz"), "the link to send");
         assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
+    }
+
+    #[test]
+    fn the_ipv6_path_s_reach_message_is_reach_ipv6_json() {
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/reach-ipv6.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(PUBLIC), verdict: Verdict::PublicIpv4, ipv6: Some(V6) };
+        let lan = "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".to_string();
+        let internet = Link { path: Path::Ipv6, url: link(V6, 8190, "abcdefghijklmnopqrstuvwxyz") };
+        let state = State::checked(lan, Some(internet), vec![Path::Mapped, Path::Ipv6], checks);
+        assert_eq!(state.link(), Some("http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz"), "the link to send, the address in brackets");
+        assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
+    }
+
+    /// The PC's global IPv6 address in the IPv6 path's tests.
+    const V6: Ipv6Addr = Ipv6Addr::new(0x2804, 0x14c, 0x5b80, 0, 0, 0, 0, 0x1a2b);
+
+    /// A Reach on `router` from a PC with the global IPv6 address `V6`, STUN seeing `PUBLIC`.
+    async fn on6(router: &stand_ins::FakeRouter, lease: Duration) -> Reach {
+        let s = Settings { pcp6: router.pcp6, ipv6: || Some(V6), lease, ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
+        Reach::start(PORTS, SECRET.into(), s)
+    }
+
+    /// The IPv6 path holds: its link first, after the Mapped path was tried.
+    fn ipv6(state: &State, tried: &[Path]) {
+        assert_eq!((state.reach, state.text.as_str(), state.tried.as_slice()), (Scope::Anywhere, "Friends anywhere can watch", tried));
+        let links = [Link { path: Path::Ipv6, url: format!("http://[2804:14c:5b80::1a2b]:8190/{SECRET}") }, Link { path: Path::Lan, url: format!("http://192.168.1.20:8190/{SECRET}") }];
+        assert_eq!(state.links, links, "the IPv6 link first, the LAN link stays");
+        assert_eq!(state.link(), Some(links[0].url.as_str()));
+        assert_eq!(state.checks.as_ref().and_then(|c| c.ipv6), Some(V6));
+    }
+
+    const PIN_TCP: &str = "upnp AddPinhole TCP 8190 3600";
+    const PIN_UDP: &str = "upnp AddPinhole UDP 8189 3600";
+    const UNPIN_TCP: &str = "upnp DeletePinhole TCP 8190";
+    const UNPIN_UDP: &str = "upnp DeletePinhole UDP 8189";
+
+    #[tokio::test]
+    async fn when_the_mapping_fails_an_igdv2_pinhole_gives_the_ipv6_link_and_stop_removes_it() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::Refuses), pinhole: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on6(&router, LEASE).await;
+        let state = checked(&reach).await;
+        ipv6(&state, &[Path::Mapped, Path::Ipv6]);
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP], "UDP proved then closed (nothing runs MediaMTX), TCP closed on stop");
+    }
+
+    #[tokio::test]
+    async fn the_mapped_path_wins_and_no_pinhole_is_asked_for() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::All), pinhole: Some(Grants::All), pcp6: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on6(&router, LEASE).await;
+        let state = checked(&reach).await;
+        mapped(&state);
+        assert_eq!(state.checks.as_ref().and_then(|c| c.ipv6), Some(V6));
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE]);
+    }
+
+    #[tokio::test]
+    async fn pcp_over_ipv6_opens_the_pinholes_when_the_router_has_no_igdv2() {
+        let router = stand_ins::router(PUBLIC, Speaks { nat_pmp: Some(Grants::Refuses), pcp6: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on6(&router, LEASE).await;
+        ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
+        reach.stop().await;
+        let order = ["nat-pmp map TCP 8190 3600", "pcp6 map TCP 8190 3600", "pcp6 map UDP 8189 3600", "pcp6 map UDP 8189 0", "pcp6 map TCP 8190 0"];
+        assert_eq!(mapping_requests(&router), order);
+    }
+
+    #[tokio::test]
+    async fn a_router_that_refuses_the_pinholes_leaves_the_lan_s_reach() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::Refuses), pinhole: Some(Grants::Refuses), pcp6: Some(Grants::Refuses), ..Speaks::default() }).await;
+        let reach = on6(&router, LEASE).await;
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert_eq!(state.tried, [Path::Mapped, Path::Ipv6]);
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, "pcp6 map TCP 8190 3600"]);
+    }
+
+    #[tokio::test]
+    async fn a_router_with_neither_igdv2_nor_pcp_opens_no_pinhole() {
+        let router = stand_ins::router(PUBLIC, speaks(Some(Grants::Refuses), None, None)).await;
+        let reach = on6(&router, LEASE).await;
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert_eq!(state.tried, [Path::Mapped, Path::Ipv6]);
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD], "an IGDv1 and no PCP: nothing to ask for a pinhole");
+    }
+
+    #[tokio::test]
+    async fn without_a_global_ipv6_address_the_ipv6_path_is_not_tried() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::Refuses), pinhole: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on(&router).await;
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert_eq!(state.tried, [Path::Mapped]);
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD]);
+    }
+
+    #[tokio::test]
+    async fn pause_closes_mediamtx_s_pinhole_a_start_opens_it_again_and_dropping_the_module_closes_both() {
+        let router = stand_ins::router(PUBLIC, Speaks { pinhole: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on6(&router, LEASE).await;
+        let (events, follow) = mpsc::unbounded_channel();
+        tokio::spawn(reach.follow(follow));
+        ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
+        events.send(reader(true)).unwrap();
+        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP]).await;
+        events.send(reader(false)).unwrap();
+        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP]).await;
+        events.send(reader(true)).unwrap();
+        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP]).await;
+        drop(reach);
+        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]).await;
+        assert_eq!(mapping_requests(&router), [PIN_TCP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]);
+    }
+
+    #[tokio::test]
+    async fn a_pinhole_s_lease_is_renewed_at_half_with_update_pinhole() {
+        let router = stand_ins::router(PUBLIC, Speaks { pinhole: Some(Grants::All), ..Speaks::default() }).await;
+        let reach = on6(&router, Duration::from_secs(1)).await;
+        ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
+        logged(&router, &["upnp AddPinhole TCP 8190 1", "upnp AddPinhole UDP 8189 1", UNPIN_UDP, "upnp UpdatePinhole TCP 8190 1", "upnp UpdatePinhole TCP 8190 1"]).await;
+        reach.stop().await;
     }
 }

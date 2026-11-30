@@ -126,7 +126,7 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The Viewers' listener, on every interface, behind this Live's Link secret.
+    // The Viewers' listener, on every interface (IPv6 too, issue #32), behind this Live's Link secret.
     let network = match Network::start(network::PORT, network_events, commands_tx).await {
         Ok(network) => network,
         Err(e) => {
@@ -143,9 +143,10 @@ async fn run() -> ExitCode {
     } else {
         let _ = events.send(Event::HostPage { url: host });
     }
-    // Who can watch (issues #30, #31): the Card and the Host page show the Reach text and the link
-    // to send (the internet's once the Mapped path holds, else the LAN's), which follows a network
-    // change; headless prints both. `reach.stop()` below removes the router's mappings.
+    // Who can watch (issues #30, #31, #32): the Card and the Host page show the Reach text and the
+    // link to send (the internet's once the Mapped path, or else the IPv6 path, holds; else the
+    // LAN's), which follows a network change; headless prints both. `reach.stop()` below removes
+    // the router's mappings and pinholes.
     let reach = Reach::start(reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP }, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
     tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
     tokio::spawn(reach.follow(reach_events));

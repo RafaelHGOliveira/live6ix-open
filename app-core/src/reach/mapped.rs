@@ -6,10 +6,14 @@
 //! is a NAT further out, and the mapping is removed. UDP must keep its port, as MediaMTX advertises
 //! it; TCP may get another, which the link then carries. Leases are `Settings::lease` and renewed
 //! at half; a router that grants only permanent leases (UPnP's 725) gets one, removed all the same.
-//! **[NAT assumption]**
+//!
+//! The IPv6 path's inbound pinholes (issue #32) are held the same way, on the same two ports, for
+//! the PC's global IPv6 address: UPnP IGDv2's `WANIPv6FirewallControl` (`AddPinhole`, renewed by
+//! `UpdatePinhole`), then PCP's MAP over IPv6 (`Gateways::pcp6`). A pinhole counts only on that
+//! address: no NAT stands in front of an IPv6 one. **[NAT assumption]**
 use super::Ports;
-use super::router::{self, Igd};
-use std::net::{Ipv4Addr, SocketAddr};
+use super::router::{self, FIREWALL_SERVICES, Igd, WAN_SERVICES};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -17,12 +21,16 @@ use tokio::time::Instant;
 const DESCRIPTION: &str = "Live6ix";
 /// UPnP's OnlyPermanentLeasesSupported.
 const PERMANENT_ONLY: u16 = 725;
+/// The longest pinhole lease `AddPinhole` takes (WANIPv6FirewallControl:1).
+const PINHOLE_LEASE: u32 = 86_400;
 
 /// Where the mapping requests go.
 pub(super) struct Gateways {
     pub ssdp: SocketAddr,
     /// NAT-PMP's and PCP's (they share UDP port 5351).
     pub gateway: SocketAddr,
+    /// PCP's over IPv6, for the pinholes.
+    pub pcp6: SocketAddr,
     /// This PC's LAN address: UPnP's internal client.
     pub lan: Ipv4Addr,
     pub wait: Duration,
@@ -62,6 +70,10 @@ enum Way {
     Upnp(Igd),
     NatPmp,
     Pcp,
+    /// IGDv2's IPv6 firewall service, opening pinholes for the address.
+    Pinhole(Igd, Ipv6Addr),
+    /// PCP over IPv6 (`Gateways::pcp6`), for the address.
+    Pcp6(Ipv6Addr),
 }
 
 /// One mapping the router granted.
@@ -73,21 +85,24 @@ struct Grant {
     lifetime: u32,
     /// PCP's: its renewals and its removal name the mapping by it.
     nonce: [u8; 12],
+    /// A UPnP pinhole's `UniqueID`: its renewals and its removal name it by it.
+    id: String,
 }
 
-/// The mappings held: TCP for the whole Live, UDP while MediaMTX runs.
+/// The mappings (or pinholes) held: TCP for the whole Live, UDP while MediaMTX runs.
 pub(super) struct Held {
     way: Way,
     tcp: Grant,
     udp: Option<Grant>,
-    public: Ipv4Addr,
+    public: IpAddr,
     renew_at: Option<Instant>,
 }
 
 /// Maps `ports` on the router, trying UPnP IGD, then NAT-PMP, then PCP; none when no protocol
 /// granted both on `public`, the address STUN sees.
 pub(super) async fn map(g: &Gateways, ports: Ports, public: Ipv4Addr) -> Option<Held> {
-    if let Some(igd) = Igd::find(g.ssdp, g.wait).await
+    let public = IpAddr::V4(public);
+    if let Some(igd) = Igd::find(g.ssdp, g.wait, &WAN_SERVICES).await
         && let Some(held) = try_way(g, Way::Upnp(igd), ports, public).await
     {
         return Some(held);
@@ -98,7 +113,18 @@ pub(super) async fn map(g: &Gateways, ports: Ports, public: Ipv4Addr) -> Option<
     try_way(g, Way::Pcp, ports, public).await
 }
 
-async fn try_way(g: &Gateways, way: Way, ports: Ports, public: Ipv4Addr) -> Option<Held> {
+/// Opens inbound pinholes for `ports` on `ipv6`, trying UPnP IGDv2, then PCP over IPv6; none when
+/// the router has neither or refused one of the two.
+pub(super) async fn pinhole(g: &Gateways, ports: Ports, ipv6: Ipv6Addr) -> Option<Held> {
+    if let Some(igd) = Igd::find(g.ssdp, g.wait, &FIREWALL_SERVICES).await
+        && let Some(held) = try_way(g, Way::Pinhole(igd, ipv6), ports, IpAddr::V6(ipv6)).await
+    {
+        return Some(held);
+    }
+    try_way(g, Way::Pcp6(ipv6), ports, IpAddr::V6(ipv6)).await
+}
+
+async fn try_way(g: &Gateways, way: Way, ports: Ports, public: IpAddr) -> Option<Held> {
     let (tcp, address) = way.add(g, Transport::Tcp, ports.network, None).await?;
     let mut held = Held { way, tcp, udp: None, public, renew_at: None };
     if address != Some(public) || !held.media(g, true, ports.media_udp).await {
@@ -109,7 +135,7 @@ async fn try_way(g: &Gateways, way: Way, ports: Ports, public: Ipv4Addr) -> Opti
 }
 
 impl Held {
-    pub fn public(&self) -> Ipv4Addr {
+    pub fn public(&self) -> IpAddr {
         self.public
     }
 
@@ -134,7 +160,7 @@ impl Held {
             if grant.lifetime == 0 {
                 continue;
             }
-            match self.way.add(g, grant.transport, grant.port, Some(grant.nonce)).await {
+            match self.way.add(g, grant.transport, grant.port, Some(&*grant)).await {
                 Some((again, _)) if again.external == grant.external => *grant = again,
                 _ => return false,
             }
@@ -187,7 +213,7 @@ fn nonce() -> [u8; 12] {
     bytes
 }
 
-/// The address this PC sends to `gateway` from: PCP's client address.
+/// The address this PC sends to `gateway` from: PCP's client address over IPv4.
 fn source(gateway: SocketAddr) -> Option<Ipv4Addr> {
     let udp = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     udp.connect(gateway).ok()?;
@@ -197,9 +223,35 @@ fn source(gateway: SocketAddr) -> Option<Ipv4Addr> {
     }
 }
 
+/// Where a PCP request goes and who it is for.
+struct Pcp {
+    server: SocketAddr,
+    /// The client address: IPv4-mapped over IPv4.
+    client: Ipv6Addr,
+    /// The external address suggested: IPv4's or IPv6's "any".
+    suggested: Ipv6Addr,
+}
+
+impl Pcp {
+    fn v4(g: &Gateways) -> Option<Pcp> {
+        Some(Pcp { server: g.gateway, client: source(g.gateway)?.to_ipv6_mapped(), suggested: Ipv4Addr::UNSPECIFIED.to_ipv6_mapped() })
+    }
+
+    fn v6(g: &Gateways, ipv6: Ipv6Addr) -> Pcp {
+        Pcp { server: g.pcp6, client: ipv6, suggested: Ipv6Addr::UNSPECIFIED }
+    }
+}
+
 impl Way {
-    /// Maps `port` (or renews it, with PCP's `nonce`): the grant and the address it is on.
-    async fn add(&self, g: &Gateways, transport: Transport, port: u16, nonce: Option<[u8; 12]>) -> Option<(Grant, Option<Ipv4Addr>)> {
+    fn pcp(&self, g: &Gateways) -> Option<Pcp> {
+        match self {
+            Way::Pcp6(ipv6) => Some(Pcp::v6(g, *ipv6)),
+            _ => Pcp::v4(g),
+        }
+    }
+
+    /// Maps `port` (or renews `again`, its grant): the grant and the address it is on.
+    async fn add(&self, g: &Gateways, transport: Transport, port: u16, again: Option<&Grant>) -> Option<(Grant, Option<IpAddr>)> {
         let lease = u32::try_from(g.lease.as_secs()).unwrap_or(u32::MAX).max(1);
         match self {
             Way::Upnp(igd) => {
@@ -224,8 +276,8 @@ impl Way {
                     }
                     Err(_) => return None,
                 }
-                let grant = Grant { transport, port, external: port, lifetime, nonce: [0; 12] };
-                Some((grant, igd.external_ip().await))
+                let grant = Grant { transport, port, external: port, lifetime, nonce: [0; 12], id: String::new() };
+                Some((grant, igd.external_ip().await.map(IpAddr::V4)))
             }
             Way::NatPmp => {
                 let answer = nat_pmp_map(g, transport, port, port, lease).await?;
@@ -233,19 +285,44 @@ impl Way {
                 if lifetime == 0 {
                     return None;
                 }
-                let grant = Grant { transport, port, external: u16::from_be_bytes([answer[10], answer[11]]), lifetime, nonce: [0; 12] };
-                Some((grant, router::nat_pmp(g.gateway, g.wait).await))
+                let grant = Grant { transport, port, external: u16::from_be_bytes([answer[10], answer[11]]), lifetime, nonce: [0; 12], id: String::new() };
+                Some((grant, router::nat_pmp(g.gateway, g.wait).await.map(IpAddr::V4)))
             }
-            Way::Pcp => {
-                let nonce = nonce.unwrap_or_else(self::nonce);
-                let answer = pcp_map(g, transport, port, port, lease, nonce).await?;
+            Way::Pcp | Way::Pcp6(_) => {
+                let nonce = again.map_or_else(self::nonce, |a| a.nonce);
+                let answer = pcp_map(g.wait, &self.pcp(g)?, transport, port, port, lease, nonce).await?;
                 let lifetime = u32::from_be_bytes(answer[4..8].try_into().ok()?);
                 if lifetime == 0 {
                     return None;
                 }
-                let grant = Grant { transport, port, external: u16::from_be_bytes([answer[42], answer[43]]), lifetime, nonce };
-                let ip: [u8; 16] = answer[44..60].try_into().ok()?;
-                Some((grant, std::net::Ipv6Addr::from(ip).to_ipv4_mapped()))
+                let grant = Grant { transport, port, external: u16::from_be_bytes([answer[42], answer[43]]), lifetime, nonce, id: String::new() };
+                let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&answer[44..60]).ok()?);
+                let on = match self {
+                    Way::Pcp6(_) => Some(IpAddr::V6(ip)),
+                    _ => ip.to_ipv4_mapped().map(IpAddr::V4),
+                };
+                Some((grant, on))
+            }
+            Way::Pinhole(igd, ipv6) => {
+                let lifetime = lease.min(PINHOLE_LEASE);
+                let id = match again {
+                    Some(held) => {
+                        igd.call("UpdatePinhole", &[("UniqueID", held.id.clone()), ("NewLeaseTime", lifetime.to_string())]).await.ok()?;
+                        held.id.clone()
+                    }
+                    None => {
+                        let args = [
+                            ("RemoteHost", String::new()),
+                            ("RemotePort", "0".to_string()),
+                            ("InternalClient", ipv6.to_string()),
+                            ("InternalPort", port.to_string()),
+                            ("Protocol", transport.iana().to_string()),
+                            ("LeaseTime", lifetime.to_string()),
+                        ];
+                        router::tag(&igd.call("AddPinhole", &args).await.ok()?, "UniqueID")?.to_string()
+                    }
+                };
+                Some((Grant { transport, port, external: port, lifetime, nonce: [0; 12], id }, Some(IpAddr::V6(*ipv6))))
             }
         }
     }
@@ -259,8 +336,13 @@ impl Way {
             Way::NatPmp => {
                 let _ = nat_pmp_map(g, grant.transport, grant.port, 0, 0).await;
             }
-            Way::Pcp => {
-                let _ = pcp_map(g, grant.transport, grant.port, 0, 0, grant.nonce).await;
+            Way::Pcp | Way::Pcp6(_) => {
+                if let Some(pcp) = self.pcp(g) {
+                    let _ = pcp_map(g.wait, &pcp, grant.transport, grant.port, 0, 0, grant.nonce).await;
+                }
+            }
+            Way::Pinhole(igd, _) => {
+                let _ = igd.call("DeletePinhole", &[("UniqueID", grant.id.clone())]).await;
             }
         }
     }
@@ -278,18 +360,17 @@ async fn nat_pmp_map(g: &Gateways, transport: Transport, port: u16, external: u1
     (answer[2..4] == [0, 0]).then_some(answer)
 }
 
-/// PCP's MAP request (lifetime 0 removes it): the successful answer naming `nonce` only. A
-/// NAT-PMP-only router's answer (version 0) refuses at once.
-async fn pcp_map(g: &Gateways, transport: Transport, port: u16, external: u16, lifetime: u32, nonce: [u8; 12]) -> Option<Vec<u8>> {
-    let client = source(g.gateway)?.to_ipv6_mapped();
+/// PCP's MAP request to `pcp` (lifetime 0 removes it): the successful answer naming `nonce` only.
+/// A NAT-PMP-only router's answer (version 0) refuses at once.
+async fn pcp_map(wait: Duration, pcp: &Pcp, transport: Transport, port: u16, external: u16, lifetime: u32, nonce: [u8; 12]) -> Option<Vec<u8>> {
     let mut request = vec![2, 1, 0, 0];
     request.extend_from_slice(&lifetime.to_be_bytes());
-    request.extend_from_slice(&client.octets());
+    request.extend_from_slice(&pcp.client.octets());
     request.extend_from_slice(&nonce);
     request.extend_from_slice(&[transport.iana(), 0, 0, 0]);
     request.extend_from_slice(&port.to_be_bytes());
     request.extend_from_slice(&external.to_be_bytes());
-    request.extend_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
-    let answer = router::ask(g.gateway, &request, g.wait, |a| (a.len() >= 2 && a[0] == 0) || (a.len() >= 60 && a[..2] == [2, 0x81] && a[24..36] == nonce)).await?;
+    request.extend_from_slice(&pcp.suggested.octets());
+    let answer = router::ask(pcp.server, &request, wait, |a| (a.len() >= 2 && a[0] == 0) || (a.len() >= 60 && a[..2] == [2, 0x81] && a[24..36] == nonce)).await?;
     (answer[0] == 2 && answer[3] == 0).then_some(answer)
 }

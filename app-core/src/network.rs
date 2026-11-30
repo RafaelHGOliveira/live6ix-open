@@ -1,5 +1,6 @@
-//! The App's network listener (spec "The App's HTTP server", issue #27): on every interface, it
-//! serves the Viewers the Viewer page, WHEP (proxied to MediaMTX on loopback) and the Viewer socket.
+//! The App's network listener (spec "The App's HTTP server", issue #27): on every interface, IPv4
+//! and IPv6 (the IPv6 path, issue #32), it serves the Viewers the Viewer page, WHEP (proxied to
+//! MediaMTX on loopback) and the Viewer socket.
 //!
 //! The link is `http://<address>:<port>/<secret>`. The Link secret is 26 characters of `[a-z2-7]`
 //! (130 bits from the OS's CSPRNG), new for each Live, compared in constant time. Every route sits
@@ -22,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -51,6 +52,8 @@ pub struct Network {
     addr: SocketAddr,
     shared: Arc<Shared>,
     server: JoinHandle<()>,
+    /// The same routes on IPv6, when the PC has it.
+    server6: Option<JoinHandle<()>>,
     forward: JoinHandle<()>,
 }
 
@@ -84,8 +87,8 @@ enum Out {
 }
 
 impl Network {
-    /// Binds every IPv4 interface on `port` (taken: any free port; 0: any) and serves until dropped
-    /// or `end`ed. The session's `events` give the Viewers their `state` and WHEP its MediaMTX;
+    /// Binds every IPv4 interface on `port` (taken: any free port; 0: any), and every IPv6 one on
+    /// the same port when it can, and serves until dropped or `end`ed. The session's `events` give the Viewers their `state` and WHEP its MediaMTX;
     /// the Viewers' declarations go to the session as `Command::Room`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {
         let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
@@ -103,11 +106,22 @@ impl Network {
             .route("/api/ws/{secret}", get(socket))
             .method_not_allowed_fallback(|| async { not_found() })
             .with_state(shared.clone());
+        let server6 = ipv6_listener(addr.port()).map(|listener| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            })
+        });
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
         let forward = tokio::spawn(forward(events, shared.clone()));
-        Ok(Network { addr, shared, server, forward })
+        Ok(Network { addr, shared, server, server6, forward })
+    }
+
+    /// Whether it serves on IPv6 too.
+    pub fn on_ipv6(&self) -> bool {
+        self.server6.is_some()
     }
 
     pub fn port(&self) -> u16 {
@@ -145,8 +159,26 @@ impl Network {
 impl Drop for Network {
     fn drop(&mut self) {
         self.server.abort();
+        if let Some(server6) = &self.server6 {
+            server6.abort();
+        }
         self.forward.abort();
     }
+}
+
+/// Every IPv6 interface on `port`, beside IPv4's: a socket of its own, IPv6 only (Linux would
+/// otherwise take IPv4's port on it too). None where the PC has no IPv6 or the port is taken.
+fn ipv6_listener(port: u16) -> Option<tokio::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).ok()?;
+    socket.set_only_v6(true).ok()?;
+    // As std's bind does on Unix; on Windows the option would let another program take the port.
+    #[cfg(unix)]
+    socket.set_reuse_address(true).ok()?;
+    socket.set_nonblocking(true).ok()?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into()).ok()?;
+    socket.listen(1024).ok()?;
+    tokio::net::TcpListener::from_std(socket.into()).ok()
 }
 
 /// The address the OS routes an outside address from (no packet is sent); loopback with no route.
@@ -408,6 +440,18 @@ mod tests {
         assert!(secret.len() == 26 && secret.bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)), "{secret}");
         assert_ne!(secret, parts(&b).1, "new for each Live");
         assert_eq!(a.link(), format!("http://{}:{}/{secret}", lan_ip(), a.port()));
+    }
+
+    #[tokio::test]
+    async fn the_viewer_page_is_served_on_ipv6_too_on_the_same_port() {
+        let (network, _events, _commands) = started().await;
+        assert!(network.on_ipv6(), "this host has IPv6 loopback");
+        let link = network.link_on(IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert_eq!(link, format!("http://[::1]:{}/{}", network.port(), network.secret()), "the address in brackets");
+        let page = client().get(&link).send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let wrong = client().get(format!("http://[::1]:{}/{}", network.port(), "a".repeat(26))).send().await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::NOT_FOUND, "behind the secret as on IPv4");
     }
 
     #[tokio::test]
