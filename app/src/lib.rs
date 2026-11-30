@@ -19,6 +19,7 @@ pub mod restart;
 pub use screen_share_core::app;
 pub use screen_share_core::control;
 pub use screen_share_core::headless;
+pub use screen_share_core::local;
 pub mod console;
 pub mod bundled;
 pub mod ui;

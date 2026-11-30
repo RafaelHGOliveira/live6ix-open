@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 use screen_share::app::{self, Env};
-use screen_share::control::Control;
+use screen_share::control::{Control, Event};
+use screen_share::local::Local;
 use screen_share::{bundled, config, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
@@ -52,16 +53,9 @@ fn env() -> Env {
         }),
         (None, None) => exe_dir.join("ffmpeg.exe"),
     };
-    // The local MediaMTX: SCREEN_SHARE_MEDIAMTX, else the embedded build; none: a Start with
-    // Transmit on ends in an error.
-    let mediamtx = match (std::env::var_os("SCREEN_SHARE_MEDIAMTX"), bundled::MEDIAMTX) {
-        (Some(p), _) => Some(PathBuf::from(p)),
-        (None, Some(bytes)) => bundled::extract(bytes, &data, "mediamtx")
-            .map_err(|e| ui::warn(&format!("Could not write mediamtx.exe to {}: {e}", data.display())))
-            .ok(),
-        (None, None) => None,
-    }
-    .filter(|p| p.exists());
+    // The local MediaMTX: SCREEN_SHARE_MEDIAMTX, else the sibling mediamtx.exe (ADR 0002); none:
+    // a Start with Transmit on ends in an error.
+    let mediamtx = Some(std::env::var_os("SCREEN_SHARE_MEDIAMTX").map(PathBuf::from).unwrap_or_else(|| exe_dir.join("mediamtx.exe"))).filter(|p| p.exists());
     Env { ffmpeg, config_path: paths::config_path(), mediamtx, direct_loopback: std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some(), clips_dir: paths::clips_dir() }
 }
 
@@ -96,24 +90,51 @@ async fn run() -> ExitCode {
         }
         let _ = config::update(&env.config_path, |c| c.desktop_shortcut_asked = true);
     }
+    // The Host page (issue #26): served on 127.0.0.1 and opened in the browser before the slow
+    // inventory, which it waits for. Its control socket drives the session; headless, stdin does too
+    // and every event is also a stdout line.
+    let (events, session_events) = tokio::sync::mpsc::unbounded_channel();
+    let (commands_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+    let page_events = if ui::windowed() {
+        session_events
+    } else {
+        let (onward, page_events) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(headless::print_events(session_events, onward));
+        let mut stdin = headless::stdin().commands();
+        let to_session = commands_tx.clone();
+        tokio::spawn(async move {
+            while let Some(command) = stdin.recv().await {
+                if to_session.send(command).is_err() {
+                    break;
+                }
+            }
+        });
+        page_events
+    };
+    let local = match Local::start(0, page_events, commands_tx).await {
+        Ok(local) => local,
+        Err(e) => {
+            ui::fatal(&format!("The Host page could not start on 127.0.0.1: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let host = local.url();
+    if ui::windowed() {
+        // The Card's button opens it again.
+        ui::links("", &host);
+        console::open_browser(&host);
+    } else {
+        let _ = events.send(Event::HostPage { url: host });
+    }
     ui::step("Checking monitors, windows, audio and encoders…");
     let mut inventory = inventory::collect(&env.ffmpeg, &job).await;
     inventory.replay = Some(true);
     ui::ok(&ui::summary(&inventory));
-    // Spec 2026-10-10-app-host-window 6: headless, stdin drives the session and each event is a line
-    // on stdout. The window reads no stdin and keeps no events: the host page in the browser drives
-    // the session (ruling 2026-10-13: back to the web interface).
-    let (events, printed) = tokio::sync::mpsc::unbounded_channel();
-    if ui::windowed() {
-        drop(printed);
-    } else {
-        tokio::spawn(headless::print_events(printed));
-    }
     // The session reads `config.json` itself from here on (the window saves the chime meanwhile).
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
-    let (_window, commands) = tokio::sync::mpsc::unbounded_channel();
-    let commands = if ui::windowed() { commands } else { headless::stdin().commands() };
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
+    // End stream, from the page, the Card or Ctrl+C: the pages hear the App closed.
+    local.end().await;
     let _ = done.send(());
     ExitCode::SUCCESS
 }

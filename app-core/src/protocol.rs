@@ -318,6 +318,8 @@ pub enum Incoming {
     SaveReplay,
     /// The host page's Choose folder (choose_clips_folder.json): the app's picker, no path.
     ChooseClipsFolder,
+    /// Whether the page's tab shows (visible.json): the preview's capture runs only then.
+    Visible { visible: bool },
     #[serde(other)]
     Other,
 }
@@ -385,6 +387,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("start")).unwrap(), Incoming::Start);
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("stop")).unwrap(), Incoming::Stop);
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("quit")).unwrap(), Incoming::Quit);
+        assert_eq!(serde_json::from_str::<Incoming>(&fixture("visible")).unwrap(), Incoming::Visible { visible: false });
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("refresh_inventory")).unwrap(), Incoming::RefreshInventory);
         let Incoming::Configure { config } = serde_json::from_str(&fixture("configure")).unwrap() else {
             panic!("configure did not parse as Configure");

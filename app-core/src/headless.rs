@@ -2,7 +2,8 @@
 //! whole process and hands each line to whoever waits: a prompt such as `pause` takes the next line;
 //! while a session runs, a line is a command. Every event the session sends the window goes to
 //! stdout as an `event <json>` line (`state`, `inventory`, `count`, `viewers`, `stats`,
-//! `replay_result`, `clips_folder`): all but the preview's stills, which are no line.
+//! `replay_result`, `clips_folder`, `host_page`): all but the preview's stills, which are no line.
+//! The Host page's control socket (`local`) drives a headless run as well as stdin does.
 //! Window mode never starts the reader.
 use crate::control::{Command, Event};
 use crate::protocol::StreamConfig;
@@ -157,14 +158,19 @@ pub fn event_line(event: &Event) -> String {
     format!("event {}", serde_json::to_string(event).expect("events serialize"))
 }
 
-/// Prints every event until the session loop's senders are gone. A still is the window's preview:
-/// headless runs a capture only for an open host page, and a JPEG is no line.
-pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>) {
+/// Prints every event until the session loop's senders are gone, and hands each on to `onward`
+/// (the Host page's listener). A still goes on but prints nothing: a JPEG is no line.
+pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mpsc::UnboundedSender<Event>) {
     while let Some(event) = events.recv().await {
-        if !matches!(event, Event::Thumbnail(_)) {
-            println!("{}", event_line(&event));
+        if let Some(line) = printed(&event) {
+            println!("{line}");
         }
+        let _ = onward.send(event);
     }
+}
+
+fn printed(event: &Event) -> Option<String> {
+    (!matches!(event, Event::Thumbnail(_))).then(|| event_line(event))
 }
 
 #[cfg(test)]
@@ -304,6 +310,20 @@ mod tests {
         let reports = reports.lock().unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0].starts_with("ignored stdin line: "), "{}", reports[0]);
+    }
+
+    #[tokio::test]
+    async fn every_event_goes_on_to_the_page_and_a_still_prints_no_line() {
+        let (events, received) = mpsc::unbounded_channel();
+        let (onward, mut page) = mpsc::unbounded_channel();
+        let still = crate::preview::Still { source: Source::Monitor { index: 0 }, jpeg: None, at: 0 };
+        assert_eq!(printed(&Event::Thumbnail(still.clone())), None);
+        let host = Event::HostPage { url: "http://127.0.0.1:1/abcdefghij#k".into() };
+        assert_eq!(printed(&host).as_deref(), Some(r#"event {"type":"host_page","url":"http://127.0.0.1:1/abcdefghij#k"}"#));
+        events.send(Event::Thumbnail(still.clone())).unwrap();
+        drop(events);
+        print_events(received, onward).await;
+        assert_eq!(page.recv().await, Some(Event::Thumbnail(still)));
     }
 
     #[test]
