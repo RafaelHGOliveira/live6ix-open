@@ -1,8 +1,11 @@
 // The viewer's playback report (spec 2026-10-11-live-diagnostics 4.2): two getStats snapshots of
-// one WHEP connection, ten seconds apart, become one `playback` message. Pure, for
-// test/playback.test.js; page.js takes the snapshots and sends the reports.
+// one WHEP connection, two seconds apart, become one `playback` message, the App's Auto-lower
+// signal (issue #29). Pure, for test/playback.test.js; page.js takes the snapshots and sends the reports.
 
-export const PLAYBACK_EVERY_MS = 10_000;
+export const PLAYBACK_EVERY_MS = 2000;
+// `tooSlow` judges windows of at least this long (the snapshots' own timestamps), as before the
+// reports came every 2 s: a short burst of drops is no reason to change the room's codec.
+export const SLOW_WINDOW_MS = 10_000;
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
@@ -24,6 +27,7 @@ export function readStats(report) {
     freezes: num(video?.freezeCount),
     freezeSec: num(video?.totalFreezesDuration),
     lost: num(video?.packetsLost),
+    packets: num(video?.packetsReceived),
     jitter: num(video?.jitter),
     rtt: num(pair?.currentRoundTripTime),
     received: num(video?.framesReceived),
@@ -78,9 +82,11 @@ export function playbackReport(prev, cur) {
     freezes: cap(delta(prev.freezes, cur.freezes), 10_000),
     freezeMs: cap(ms(delta(prev.freezeSec, cur.freezeSec)), 600_000),
     lost: cap(delta(prev.lost, cur.lost), 10_000_000),
+    packets: cap(delta(prev.packets, cur.packets), 10_000_000),
     jitterMs: cap(ms(cur.jitter), 100_000),
     rttMs: cap(ms(cur.rtt), 100_000),
     dropped: cap(delta(prev.dropped, cur.dropped), 100_000),
+    frames: cap(delta(prev.received, cur.received), 100_000),
     decodeMs: cap(perFrame(delta(prev.decodeSec, cur.decodeSec), delta(prev.decoded, cur.decoded)), 10_000),
     bufferMs: cap(perFrame(delta(prev.bufferSec, cur.bufferSec), delta(prev.emitted, cur.emitted)), 100_000),
     // Chrome's own target and minimum for the same buffer, per emitted frame over the same interval.

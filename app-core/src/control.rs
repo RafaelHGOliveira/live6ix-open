@@ -2,6 +2,7 @@
 //! the session loop on the other (spec 2026-10-10-app-host-window 4.3).
 use crate::direct::Reader;
 use crate::preview::Still;
+use crate::reports::Report;
 use crate::room::Declared;
 use crate::protocol::{HostCount, Inventory, State, StreamConfig, Viewer};
 use serde::Serialize;
@@ -26,6 +27,8 @@ pub enum Command {
     /// Every Viewer socket's last `capabilities`, in the order they joined (`network`, issue #27):
     /// Auto's Audience and the host `count` and `viewers`.
     Room(Vec<Declared>),
+    /// A watching Viewer socket's stats report (`network`, issue #29): Auto-lower's signal.
+    Report { socket: u64, report: Report },
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the

@@ -4,7 +4,7 @@ import { CODECS, CODEC_NAMES, inventoryCodecs } from './codecs.js';
 import { MAX_NAME, clientLabel, viewerName, blankName } from './names.js';
 import { initialDeclaration, nextDeclaration, declaredCapabilities, codecFailure, undecodableText, connectFailureText } from './declared.js';
 import { statsParts, freezeNote, upstreamLine } from './stats.js';
-import { PLAYBACK_EVERY_MS, QUALITY_EVERY_MS, readStats, readQuality, qualityView, playbackReport, tooSlow } from './playback.js';
+import { PLAYBACK_EVERY_MS, SLOW_WINDOW_MS, QUALITY_EVERY_MS, readStats, readQuality, qualityView, playbackReport, tooSlow } from './playback.js';
 import { thumbView } from './thumbnail.js';
 import { whepPath, ICE_SERVERS, keepsWhep, validId } from './whep.js';
 import { NONE, pinch, pan } from './zoom.js';
@@ -320,8 +320,8 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   let attempt = null; // the AbortController of the connectWhep in flight: stopWhep ends it instead of waiting for the fetch
   let epoch = 0; // bumped by stopWhep: a connection still negotiating from before is discarded
   let retryTimer = null;
-  // The playback report (live-diagnostics spec 4.2): every 10 s while this WHEP plays. Two windows
-  // in a row too slow to decode `codec` take it out of the declaration (auto-codec-by-audience spec 5);
+  // The playback report (live-diagnostics spec 4.2): every 2 s while this WHEP plays (issue #29). Two
+  // windows of 10 s in a row too slow to decode `codec` take it out of the declaration (auto-codec-by-audience spec 5);
   // a hidden tab isn't judged: its drops cost nobody a frame, and must not move the room's codec.
   let playbackTimer = null;
   let qualityTimer = null;
@@ -352,14 +352,19 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     stopPlayback();
     startQuality(conn);
     let last = null;
+    let judged = null; // the snapshot the current `tooSlow` window starts at
     let slow = 0;
     playbackTimer = setInterval(async () => {
       if (whep !== conn) return stopPlayback();
       let snap;
       try { snap = readStats(await conn.pc.getStats()); } catch { return; }
       const m = playbackReport(last, snap);
-      slow = last && !document.hidden && tooSlow(last, snap) ? slow + 1 : 0;
       last = snap;
+      if (!judged) judged = snap;
+      else if (!(snap.at - judged.at < SLOW_WINDOW_MS)) {
+        slow = !document.hidden && tooSlow(judged, snap) ? slow + 1 : 0;
+        judged = snap;
+      }
       if (m) ctl?.send(m);
       if (slow === 2) report({ type: 'slow', codec });
     }, PLAYBACK_EVERY_MS);
@@ -1015,7 +1020,7 @@ function hostMode(key) {
   }
   function drawStats() {
     const { live, state } = host;
-    drawParts($('host-stats'), statsParts(host.stats, live, Date.now(), state?.config?.fps, state?.config?.bitrateKbps));
+    drawParts($('host-stats'), statsParts(host.stats, live, Date.now(), state?.config?.fps, state?.config?.bitrateKbps, host.watching));
     const line = upstreamLine(host.upstream, live);
     $('host-upstream').hidden = !line;
     $('host-upstream').textContent = line ?? '';
