@@ -338,6 +338,16 @@ async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Add
         Some(public) => mapped::map(g, ports, public).await,
         None => None,
     };
+    // `map` proved the router grants the UDP port; it stays only while MediaMTX runs, which a new
+    // network's turn (or the launch, before any Start) has already been told.
+    let on = *media_on.borrow_and_update();
+    if let Some(mut h) = held.take() {
+        if h.media(g, on, ports.media_udp).await {
+            held = Some(h);
+        } else {
+            h.remove(g).await;
+        }
+    }
     let lan_link = link(*lan, ports.network, secret);
     let publish = |held: &Option<mapped::Held>| {
         advertise(held.as_ref().map(mapped::Held::public));
@@ -591,7 +601,7 @@ mod tests {
         assert_eq!(state.checks.as_ref().map(|c| c.verdict), Some(Verdict::PublicIpv4));
         mapped(&state);
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), ["upnp AddPortMapping TCP 8190 3600", "upnp AddPortMapping UDP 8189 3600", "upnp DeletePortMapping UDP 8189", "upnp DeletePortMapping TCP 8190"], "both removed on stop");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "UDP proved then removed (nothing runs MediaMTX), TCP removed on stop");
     }
 
     #[tokio::test]
@@ -687,6 +697,11 @@ mod tests {
         Event::Reader(on.then(|| crate::direct::Reader { endpoint: crate::direct::Endpoint::new(1, 1, "x"), path: "live".into() }))
     }
 
+    const ADD: &str = "upnp AddPortMapping UDP 8189 3600";
+    const DELETE: &str = "upnp DeletePortMapping UDP 8189";
+    const TCP_ADD: &str = "upnp AddPortMapping TCP 8190 3600";
+    const TCP_DELETE: &str = "upnp DeletePortMapping TCP 8190";
+
     #[tokio::test]
     async fn pause_removes_mediamtx_s_mapping_a_start_maps_it_again_and_end_stream_removes_both() {
         let router = stand_ins::router(PUBLIC, speaks(Some(Grants::All), None, None)).await;
@@ -694,19 +709,41 @@ mod tests {
         let (events, follow) = mpsc::unbounded_channel();
         tokio::spawn(reach.follow(follow));
         mapped(&checked(&reach).await);
-        const ADD: &str = "upnp AddPortMapping UDP 8189 3600";
-        const DELETE: &str = "upnp DeletePortMapping UDP 8189";
-        events.send(reader(true)).unwrap();
-        events.send(reader(false)).unwrap();
-        logged(&router, &[ADD, DELETE]).await;
-        mapped(&reach.state().borrow());
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE], "before any Start, UDP is only proved, then removed");
         events.send(reader(true)).unwrap();
         logged(&router, &[ADD, DELETE, ADD]).await;
-        // End stream: MediaMTX stops, then the App stops the module.
         events.send(reader(false)).unwrap();
         logged(&router, &[ADD, DELETE, ADD, DELETE]).await;
+        mapped(&reach.state().borrow());
+        events.send(reader(true)).unwrap();
+        logged(&router, &[ADD, DELETE, ADD, DELETE, ADD]).await;
+        // End stream: MediaMTX stops, then the App stops the module.
+        events.send(reader(false)).unwrap();
+        logged(&router, &[ADD, DELETE, ADD, DELETE, ADD, DELETE]).await;
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [&["upnp AddPortMapping TCP 8190 3600"], [ADD, DELETE, ADD, DELETE].as_slice(), &["upnp DeletePortMapping TCP 8190"]].concat(), "nothing removed twice");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, ADD, DELETE, ADD, DELETE, TCP_DELETE], "nothing removed twice");
+    }
+
+    static PAUSED_MOVE: AtomicU32 = AtomicU32::new(0xc0a8_0114);
+
+    #[tokio::test]
+    async fn a_network_change_during_pause_keeps_mediamtx_s_port_closed() {
+        let router = stand_ins::router(PUBLIC, speaks(Some(Grants::All), None, None)).await;
+        let s = Settings { lan: || Ipv4Addr::from(PAUSED_MOVE.load(Ordering::Relaxed)), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
+        let reach = Reach::start(PORTS, SECRET.into(), s);
+        let (events, follow) = mpsc::unbounded_channel();
+        tokio::spawn(reach.follow(follow));
+        mapped(&checked(&reach).await);
+        events.send(reader(true)).unwrap();
+        logged(&router, &[ADD, DELETE, ADD]).await;
+        events.send(reader(false)).unwrap();
+        logged(&router, &[ADD, DELETE, ADD, DELETE]).await;
+        PAUSED_MOVE.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
+        let mut state = reach.state();
+        tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap();
+        reach.stop().await;
+        let turn = [TCP_ADD, ADD, DELETE];
+        assert_eq!(mapping_requests(&router), [&turn[..], &[ADD, DELETE, TCP_DELETE], &turn[..], &[TCP_DELETE]].concat(), "the new turn proves UDP and removes it: MediaMTX is paused");
     }
 
     static MOVING: AtomicU32 = AtomicU32::new(0xc0a8_0114);
@@ -741,7 +778,7 @@ mod tests {
         let s = Settings { lease: Duration::from_secs(1), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
         let reach = Reach::start(PORTS, SECRET.into(), s);
         mapped(&checked(&reach).await);
-        logged(&router, &["nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1", "nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1"]).await;
+        logged(&router, &["nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1", "nat-pmp map UDP 8189 0", "nat-pmp map TCP 8190 1", "nat-pmp map TCP 8190 1"]).await;
         reach.stop().await;
     }
 
