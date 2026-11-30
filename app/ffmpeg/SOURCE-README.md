@@ -1,6 +1,6 @@
-# Corresponding Source of Live6ix Local's ffmpeg.exe
+# Corresponding Source of Live6ix's ffmpeg.exe
 
-This archive is the Corresponding Source (GNU GPL version 3, section 6) of the `ffmpeg.exe` attached to the same release: FFmpeg built for Windows x64 with only the components Live6ix Local uses, licensed as a whole under the GPL version 3 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
+This archive is the Corresponding Source (GNU GPL version 3, section 6) of the `ffmpeg.exe` attached to the same release: FFmpeg built for Windows x64 with only the components Live6ix uses, licensed as a whole under the GPL version 3 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
 
 ## Contents
 

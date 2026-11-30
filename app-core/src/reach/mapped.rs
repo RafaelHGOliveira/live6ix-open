@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// How the mappings are named on the router's page.
-const DESCRIPTION: &str = "Live6ix Local";
+const DESCRIPTION: &str = "Live6ix";
 /// UPnP's OnlyPermanentLeasesSupported.
 const PERMANENT_ONLY: u16 = 725;
 

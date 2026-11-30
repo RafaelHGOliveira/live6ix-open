@@ -6,7 +6,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-local/releases/latest";
+pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest";
 /// The Ed25519 key update manifests are signed with (security-hardening spec 3). A placeholder: a key
 /// made for this snapshot whose private half was thrown away, so no manifest verifies until Live6ix
 /// Local's own key replaces it (ADR 0004).

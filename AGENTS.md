@@ -1,4 +1,4 @@
-# live6ix-local
+# live6ix-open
 
 - `AGENTS.md` holds the project instructions; `CLAUDE.md` is only `@AGENTS.md`. Edit `AGENTS.md` only.
 - The decisions are the GitHub issue labelled `wayfinder:map` and its sub-issues. The v1 spec is issue #22, and its sub-issues are the tickets.
@@ -22,7 +22,7 @@
 
 ### Issue tracker
 
-GitHub Issues of `RafaelHGOliveira/live6ix-local` through `gh`, with sub-issues and native dependencies for blocking. See `docs/agents/issue-tracker.md`.
+GitHub Issues of `RafaelHGOliveira/live6ix-open` through `gh`, with sub-issues and native dependencies for blocking. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

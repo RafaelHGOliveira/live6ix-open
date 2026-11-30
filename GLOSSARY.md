@@ -1,4 +1,4 @@
-# Live6ix Local
+# Live6ix
 
 Live screen sharing among friends with nothing hosted: the Broadcaster runs the App on a Windows PC, gets a link, and Viewers watch in a browser, the media going straight from that PC to each of them.
 
@@ -17,7 +17,7 @@ A person watching a Live through its link in a browser, with no app and no accou
 _Avoid_: watcher, client
 
 **App**:
-The Broadcaster's program, `Live6ix Local.exe`, with its sibling `ffmpeg.exe` and `mediamtx.exe` in the same folder: it captures, encodes, serves the Viewers and runs the Host page's server.
+The Broadcaster's program, `Live6ix.exe`, with its sibling `ffmpeg.exe` and `mediamtx.exe` in the same folder: it captures, encodes, serves the Viewers and runs the Host page's server.
 _Avoid_: client, server (for the whole)
 
 **Card**:
@@ -126,4 +126,4 @@ _Avoid_: token, invite, password
 
 ### Not used here
 
-Invite, Admin page, Server mode, Direct mode, Transport, Party, Party request, Group, Call, Call group, Announce, Discord name, Guest (every Viewer types a name), Grace on a VPS: live6ix terms for things Live6ix Local doesn't have.
+Invite, Admin page, Server mode, Direct mode, Transport, Party, Party request, Group, Call, Call group, Announce, Discord name, Guest (every Viewer types a name), Grace on a VPS: live6ix terms for things Live6ix doesn't have.
