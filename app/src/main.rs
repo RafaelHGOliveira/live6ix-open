@@ -146,8 +146,9 @@ async fn run() -> ExitCode {
     // Who can watch (issues #30, #31, #32): the Card and the Host page show the Reach text and the
     // link to send (the internet's once the Mapped path, or else the IPv6 path, holds; else the
     // LAN's), which follows a network change; headless prints both. `reach.stop()` below removes
-    // the router's mappings and pinholes.
-    let reach = Reach::start(reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP }, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
+    // the router's mappings and pinholes. The IPv6 path only when the listener serves on IPv6.
+    let ports = reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP, ipv6: network.on_ipv6() };
+    let reach = Reach::start(ports, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
     tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
     tokio::spawn(reach.follow(reach_events));
     ui::step("Checking monitors, windows, audio and encoders…");

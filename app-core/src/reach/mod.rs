@@ -39,11 +39,13 @@ pub const ANYWHERE_TEXT: &str = "Friends anywhere can watch";
 pub const LEASE: Duration = Duration::from_secs(3600);
 
 /// The App's local ports the Paths open to the internet: the network listener (TCP) and MediaMTX's
-/// WebRTC UDP port.
+/// WebRTC UDP port. `ipv6`: whether the network listener serves on IPv6 too
+/// (`Network::on_ipv6`); without it the IPv6 path isn't tried, as its link would lead nowhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ports {
     pub network: u16,
     pub media_udp: u16,
+    pub ipv6: bool,
 }
 
 /// Where the checks go and how long they wait. `new` is the App's; the tests point it at stand-ins.
@@ -357,6 +359,7 @@ async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Add
         held = mapped::map(g, ports, public).await;
     }
     if held.is_none()
+        && ports.ipv6
         && let Some(ipv6) = checks.ipv6
     {
         tried.push(Path::Ipv6);
@@ -451,7 +454,7 @@ mod tests {
 
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
     const SECRET: &str = "abcdefghijklmnopqrstuvwxyz";
-    const PORTS: Ports = Ports { network: 8190, media_udp: 8189 };
+    const PORTS: Ports = Ports { network: 8190, media_udp: 8189, ipv6: true };
 
     fn lan() -> Ipv4Addr {
         Ipv4Addr::new(192, 168, 1, 20)
@@ -972,6 +975,19 @@ mod tests {
         assert_eq!(state.tried, [Path::Mapped]);
         reach.stop().await;
         assert_eq!(mapping_requests(&router), [TCP_ADD]);
+    }
+
+    #[tokio::test]
+    async fn without_an_ipv6_listener_the_ipv6_path_is_not_tried() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::Refuses), pinhole: Some(Grants::All), pcp6: Some(Grants::All), ..Speaks::default() }).await;
+        let s = Settings { pcp6: router.pcp6, ipv6: || Some(V6), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
+        let reach = Reach::start(Ports { ipv6: false, ..PORTS }, SECRET.into(), s);
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert_eq!(state.tried, [Path::Mapped]);
+        assert_eq!(state.checks.as_ref().and_then(|c| c.ipv6), Some(V6), "the address is still reported");
+        reach.stop().await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD], "no pinhole for a listener that isn't there");
     }
 
     #[tokio::test]
