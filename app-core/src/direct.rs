@@ -34,8 +34,10 @@ pub struct Ports {
 /// reading and the API take `secret` (fresh per start), and no CORS origin is allowed, so neither
 /// another local process nor a web page in the browser can use them. Host candidates come only
 /// from the adapters `interfaces` names (Platform::lan_interfaces; `None` = unknown, every interface;
-/// `Some([])` = none, STUN only); `loopback` ignores it, as its one address is 127.0.0.1.
-pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>) -> String {
+/// `Some([])` = none, STUN only); `loopback` ignores it, as its one address is 127.0.0.1. `public`,
+/// the Mapped path's address (`reach::advertised`, issue #31), is offered too, on the UDP port the
+/// router maps.
+pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>, public: Option<std::net::Ipv4Addr>) -> String {
     let udp = if loopback { format!("127.0.0.1:{}", p.udp) } else { format!(":{}", p.udp) };
     let ips = match interfaces {
         Some([]) if !loopback => "webrtcIPsFromInterfaces: no\n".to_string(),
@@ -44,6 +46,10 @@ pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfa
             format!("webrtcIPsFromInterfaces: yes\nwebrtcIPsFromInterfacesList: [{}]\n", quoted.join(", "))
         }
         _ => "webrtcIPsFromInterfaces: yes\n".to_string(),
+    };
+    let hosts = match public {
+        Some(ip) if !loopback => format!("webrtcAdditionalHosts: [\"{ip}\"]\n"),
+        _ => String::new(),
     };
     let ice = if loopback { "webrtcICEServers2: []\n".to_string() } else { format!("webrtcICEServers2:\n  - url: {STUN}\n") };
     format!(
@@ -79,7 +85,7 @@ webrtcEncryption: no
 webrtcAllowOrigins: []
 webrtcLocalUDPAddress: {udp}
 webrtcLocalTCPAddress: ''
-{ips}{ice}paths:
+{ips}{hosts}{ice}paths:
   all_others:
 ",
         api = p.api,
@@ -321,7 +327,7 @@ impl Direct {
         // Read when MediaMTX starts: once per live (`ensure_direct` in app.rs reuses the running MediaMTX until
         // stop_stream or a switch to Replay only) or after it dies, not per viewer; `local_config` ignores it in loopback.
         let interfaces = P::lan_interfaces();
-        std::fs::write(&config, local_config(ports, token, &secret, loopback, interfaces.as_deref())).map_err(|e| Failure::Other(e.to_string()))?;
+        std::fs::write(&config, local_config(ports, token, &secret, loopback, interfaces.as_deref(), crate::reach::advertised())).map_err(|e| Failure::Other(e.to_string()))?;
         let mut command = Command::new(binary);
         command.arg(&config).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Windows: no console window (`app/src/platform.rs`).
@@ -499,7 +505,7 @@ mod tests {
 
     #[test]
     fn config_has_the_ports_the_token_and_stun() {
-        let c = local_config(PORTS, "TOK-en_1", SECRET, false, None);
+        let c = local_config(PORTS, "TOK-en_1", SECRET, false, None, None);
         for line in [
             "apiAddress: 127.0.0.1:41001",
             "rtspAddress: 127.0.0.1:41002",
@@ -525,7 +531,7 @@ mod tests {
     fn a_start_s_config_keeps_api_whep_and_rtsp_on_loopback_and_the_fixed_udp_port() {
         let ports = free_ports(WEBRTC_UDP).unwrap();
         assert_eq!(ports.udp, 8189);
-        let c = local_config(ports, "tok", SECRET, false, None);
+        let c = local_config(ports, "tok", SECRET, false, None, None);
         for line in [
             format!("apiAddress: 127.0.0.1:{}", ports.api),
             format!("webrtcAddress: 127.0.0.1:{}", ports.webrtc),
@@ -537,7 +543,7 @@ mod tests {
         }
         let listening: Vec<&str> = c.lines().filter(|l| l.contains("Address: ") && !l.ends_with("''")).collect();
         assert_eq!(listening.iter().filter(|l| !l.contains("127.0.0.1:")).copied().collect::<Vec<_>>(), ["webrtcLocalUDPAddress: :8189"], "nothing else leaves loopback");
-        assert!(local_config(ports, "tok", SECRET, true, None).lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:8189"), "loopback mode keeps the port");
+        assert!(local_config(ports, "tok", SECRET, true, None, None).lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:8189"), "loopback mode keeps the port");
     }
 
     /// The one place the MediaMTX release is pinned (issue #26): the notices, the zip and the
@@ -556,14 +562,23 @@ mod tests {
 
     #[test]
     fn nobody_is_anonymous() {
-        let c = local_config(PORTS, "t", SECRET, false, None);
+        let c = local_config(PORTS, "t", SECRET, false, None, None);
         assert!(!c.contains("user: any"), "no anonymous user:\n{c}");
         assert_eq!(c.matches("- user:").count(), 2, "only app (publish) and local (read, api):\n{c}");
     }
 
     #[test]
+    fn the_mapped_path_s_address_is_offered_outside_loopback_mode() {
+        let public = Some(std::net::Ipv4Addr::new(203, 0, 113, 7));
+        let c = local_config(PORTS, "t", SECRET, false, None, public);
+        assert!(c.lines().any(|l| l == "webrtcAdditionalHosts: [\"203.0.113.7\"]"), "{c}");
+        assert!(!local_config(PORTS, "t", SECRET, false, None, None).contains("webrtcAdditionalHosts"));
+        assert!(!local_config(PORTS, "t", SECRET, true, None, public).contains("webrtcAdditionalHosts"), "loopback mode has no outside");
+    }
+
+    #[test]
     fn loopback_mode_keeps_udp_on_loopback_without_stun() {
-        let c = local_config(PORTS, "t", SECRET, true, None);
+        let c = local_config(PORTS, "t", SECRET, true, None, None);
         assert!(c.lines().any(|l| l == "webrtcLocalUDPAddress: 127.0.0.1:41004"));
         assert!(c.lines().any(|l| l == "webrtcICEServers2: []"));
         assert!(!c.contains("stun:"));
@@ -571,7 +586,7 @@ mod tests {
 
     #[test]
     fn config_names_the_lan_adapters() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&["Ethernet".into(), "Wi-Fi".into()]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&["Ethernet".into(), "Wi-Fi".into()]), None);
         for line in ["webrtcIPsFromInterfaces: yes", "webrtcIPsFromInterfacesList: [\"Ethernet\", \"Wi-Fi\"]"] {
             assert!(c.lines().any(|l| l == line), "missing {line:?} in\n{c}");
         }
@@ -579,28 +594,28 @@ mod tests {
 
     #[test]
     fn no_lan_adapter_offers_no_host_candidate() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&[]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&[]), None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: no"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn unknown_adapters_keep_every_interface() {
-        let c = local_config(PORTS, "t", SECRET, false, None);
+        let c = local_config(PORTS, "t", SECRET, false, None, None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: yes"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn loopback_mode_ignores_the_adapter_list() {
-        let c = local_config(PORTS, "t", SECRET, true, Some(&["Ethernet".into()]));
+        let c = local_config(PORTS, "t", SECRET, true, Some(&["Ethernet".into()]), None);
         assert!(c.lines().any(|l| l == "webrtcIPsFromInterfaces: yes"), "{c}");
         assert!(!c.contains("webrtcIPsFromInterfacesList"), "{c}");
     }
 
     #[test]
     fn adapter_names_are_quoted() {
-        let c = local_config(PORTS, "t", SECRET, false, Some(&["a\"b\\c".into()]));
+        let c = local_config(PORTS, "t", SECRET, false, Some(&["a\"b\\c".into()]), None);
         assert!(c.lines().any(|l| l == r#"webrtcIPsFromInterfacesList: ["a\"b\\c"]"#), "{c}");
     }
 

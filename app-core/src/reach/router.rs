@@ -1,7 +1,7 @@
 //! The router's WAN address: UPnP IGD first (SSDP, its description, `GetExternalIPAddress`), then
 //! NAT-PMP (RFC 6886, opcode 0). Only the router that answered is believed: an IGD's description
 //! and control URL must be on the address its SSDP answer came from, a NAT-PMP answer from the
-//! gateway asked.
+//! gateway asked. The Mapped path (`mapped`) speaks to the same IGD and gateway.
 use super::Router;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -24,24 +24,58 @@ pub async fn wan(ssdp: SocketAddr, natpmp: Option<SocketAddr>, wait: Duration) -
 }
 
 async fn upnp(ssdp: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
-    let location = discover(ssdp, wait).await?;
-    let http = reqwest::Client::builder().no_proxy().timeout(wait).redirect(reqwest::redirect::Policy::none()).build().ok()?;
-    let description = body(http.get(location.clone()).send().await.ok()?).await?;
-    let (service, control) = control_url(&description)?;
-    let control = location.join(&control).ok().filter(|c| c.scheme() == "http" && c.host() == location.host() && c.port_or_known_default() == location.port_or_known_default())?;
-    let envelope = format!(
-        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetExternalIPAddress xmlns:u="{service}"></u:GetExternalIPAddress></s:Body></s:Envelope>"#
-    );
-    let answer = http
-        .post(control)
-        .header("Content-Type", r#"text/xml; charset="utf-8""#)
-        .header("SOAPAction", format!(r#""{service}#GetExternalIPAddress""#))
-        .body(envelope)
-        .send()
-        .await
-        .ok()
-        .filter(|r| r.status().is_success())?;
-    tag(&body(answer).await?, "NewExternalIPAddress")?.parse().ok()
+    Igd::find(ssdp, wait).await?.external_ip().await
+}
+
+/// A UPnP IGD's WAN connection service, found over SSDP: what its SOAP actions go to.
+pub(super) struct Igd {
+    http: reqwest::Client,
+    control: reqwest::Url,
+    service: String,
+}
+
+impl Igd {
+    /// The first IGD that answers an M-SEARCH to `ssdp` within `wait`, with its description and
+    /// control URL on the address that answered.
+    pub(super) async fn find(ssdp: SocketAddr, wait: Duration) -> Option<Igd> {
+        let location = discover(ssdp, wait).await?;
+        let http = reqwest::Client::builder().no_proxy().timeout(wait).redirect(reqwest::redirect::Policy::none()).build().ok()?;
+        let description = body(http.get(location.clone()).send().await.ok()?).await?;
+        let (service, control) = control_url(&description)?;
+        let control = location.join(&control).ok().filter(|c| c.scheme() == "http" && c.host() == location.host() && c.port_or_known_default() == location.port_or_known_default())?;
+        Some(Igd { http, control, service })
+    }
+
+    /// `action` with `args`: the answer's body, or the UPnP error code of its fault (0 when the
+    /// router named none or didn't answer).
+    pub(super) async fn call(&self, action: &str, args: &[(&str, String)]) -> Result<String, u16> {
+        let service = &self.service;
+        let args: String = args.iter().map(|(name, value)| format!("<{name}>{value}</{name}>")).collect();
+        let envelope = format!(
+            r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{service}">{args}</u:{action}></s:Body></s:Envelope>"#
+        );
+        let answer = self
+            .http
+            .post(self.control.clone())
+            .header("Content-Type", r#"text/xml; charset="utf-8""#)
+            .header("SOAPAction", format!(r#""{service}#{action}""#))
+            .body(envelope)
+            .send()
+            .await
+            .map_err(|_| 0u16)?;
+        let ok = answer.status().is_success();
+        let text = body(answer).await.ok_or(0u16)?;
+        if ok {
+            Ok(text)
+        } else {
+            Err(tag(&text, "errorCode").and_then(|c| c.parse().ok()).unwrap_or(0))
+        }
+    }
+
+    /// The WAN address, `GetExternalIPAddress`.
+    pub(super) async fn external_ip(&self) -> Option<Ipv4Addr> {
+        tag(&self.call("GetExternalIPAddress", &[]).await.ok()?, "NewExternalIPAddress")?.parse().ok()
+    }
 }
 
 /// The `LOCATION` of the first IGD that answers an M-SEARCH sent to `ssdp`, when it names the
@@ -97,7 +131,7 @@ fn control_url(description: &str) -> Option<(String, String)> {
 }
 
 /// The text of the first `<name>` element, trimmed, with or without a namespace prefix.
-fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     let open = xml.match_indices('<').map(|(i, _)| i).find(|&i| {
         let rest = &xml[i + 1..];
         let local = rest.split_once(':').filter(|(prefix, _)| !prefix.contains(['>', '/', ' '])).map_or(rest, |(_, after)| after);
@@ -109,18 +143,25 @@ fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// NAT-PMP's external address request; the answer must come from `gateway`.
-async fn nat_pmp(gateway: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
+pub(super) async fn nat_pmp(gateway: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
+    // Version 0, opcode 128, result 0 (success), the epoch, the address.
+    let answer = ask(gateway, &[0, 0], wait, |a| a.len() >= 12 && a[..2] == [0, 128]).await?;
+    (answer[2..4] == [0, 0]).then(|| Ipv4Addr::new(answer[8], answer[9], answer[10], answer[11]))
+}
+
+/// Sends `request` to `gateway` (NAT-PMP's and PCP's port), again every `RESEND`, until an answer
+/// from `gateway` that `answers` takes, within `wait`.
+pub(super) async fn ask(gateway: SocketAddr, request: &[u8], wait: Duration, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
     let deadline = tokio::time::Instant::now() + wait;
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; 1100];
     while tokio::time::Instant::now() < deadline {
-        socket.send_to(&[0, 0], gateway).await.ok()?;
+        socket.send_to(request, gateway).await.ok()?;
         let resend = (tokio::time::Instant::now() + RESEND).min(deadline);
         while let Ok(received) = tokio::time::timeout_at(resend, socket.recv_from(&mut buf)).await {
             let Ok((n, from)) = received else { continue };
-            // Version 0, opcode 128, result 0 (success), the epoch, the address.
-            if from == gateway && n >= 12 && buf[..4] == [0, 128, 0, 0] {
-                return Some(Ipv4Addr::new(buf[8], buf[9], buf[10], buf[11]));
+            if from == gateway && answers(&buf[..n]) {
+                return Some(buf[..n].to_vec());
             }
         }
     }

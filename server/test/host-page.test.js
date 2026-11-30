@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DRAWS } from '../public/host-model.js';
+import { DRAWS, reachLines } from '../public/host-model.js';
 import { fixture } from './helpers.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -62,13 +62,23 @@ test('every card the host model can draw has a drawer in page.js\'s apply', () =
   for (const card of named) assert.ok(DRAWS.includes(card), `host-model.js draws '${card}', missing from DRAWS`);
 });
 
-test('the Reach text sits in the link card, under the LAN link, from the App\'s reach message', () => {
+test('the Reach text sits in the link card, under the link, from the App\'s reach message', () => {
   const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
   assert.ok(card.indexOf('id="link"') < card.indexOf('<p id="reach"'), 'the Reach text is under the link');
-  assert.ok(page.includes("else if (m.type === 'reach') $('reach').textContent = m.text;"), 'page.js does not draw the Reach text');
+  assert.ok(card.indexOf('<p id="reach"') < card.indexOf('<p id="lan-link"'), 'the LAN link line is under the Reach text');
+  assert.ok(page.includes("$('reach').textContent = lines.text;") && page.includes('const lines = reachLines(m);'), 'page.js does not draw the Reach text');
   const reach = fixture('reach');
   assert.equal(reach.text, 'Only people on this Wi-Fi can watch');
   assert.equal(reach.links.find((l) => l.path === 'lan').url, fixture('link').url, 'the LAN link is the link field\'s');
+  assert.deepEqual(reachLines(reach), { text: 'Only people on this Wi-Fi can watch', lan: '' }, 'the LAN link is already in the field');
+});
+
+test('on the Mapped path the link field holds the internet link, and the LAN link stays under the Reach text', () => {
+  const reach = fixture('reach-mapped');
+  assert.equal(reach.text, 'Friends anywhere can watch');
+  assert.deepEqual(reach.tried, ['mapped']);
+  assert.equal(reach.links[0].url, 'http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the internet\'s');
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 
 test('the Host page has no setting for the STUN servers: they come from config.json', () => {
