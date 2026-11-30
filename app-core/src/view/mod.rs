@@ -60,6 +60,8 @@ pub enum Close {
     Wait,
 }
 
+/// Under the stopped line, only once the Card has the control page's link (`Event::Links`): until
+/// then there is no page to point at.
 pub const STOPPED_HINT: &str = "Pick what to share on the control page";
 /// Under `ui_text::PAUSED`: the Live and its link stay (issue #130).
 pub const PAUSED_HINT: &str = "The link still works; Resume on the control page";
@@ -126,6 +128,7 @@ impl View {
                         (s.trim_start_matches("● ").to_string(), d)
                     }
                     StreamState::Error => split(": "),
+                    StreamState::Stopped if self.host.is_empty() => (text.clone(), String::new()),
                     StreamState::Stopped if text == crate::ui_text::PAUSED => (text.clone(), PAUSED_HINT.to_string()),
                     StreamState::Stopped => (text.clone(), STOPPED_HINT.to_string()),
                     StreamState::Restarting | StreamState::Replay => (text.clone(), String::new()),
@@ -155,6 +158,16 @@ impl View {
         self.state = state;
         self.status = status;
         self.detail = detail;
+    }
+
+    /// The viewer link's row shows only with a link: Copy would copy nothing.
+    pub fn viewer_shown(&self) -> bool {
+        !self.viewer.is_empty()
+    }
+
+    /// The control page's row shows only with its link: Open and Copy would act on nothing.
+    pub fn host_shown(&self) -> bool {
+        !self.host.is_empty()
     }
 
     /// Update or Not now: back to Starting, where the download's progress (or the next step) shows.
@@ -256,6 +269,7 @@ mod tests {
     }
 
     fn live(v: &mut View) {
+        v.apply(Event::Links { viewer: "https://x/abc".into(), host: "https://x/abc#k".into() });
         v.apply(Event::Status { state: StreamState::Streaming, text: "● Live  AV1 · 1440p60 · 10 Mbit/s".into() });
     }
 
@@ -295,6 +309,19 @@ mod tests {
         assert_eq!((v.viewer.as_str(), v.host.as_str()), ("http://x/abc", "http://127.0.0.1:1/"));
         v.apply(Event::Step("Checking monitors, windows, audio and encoders…".into()));
         assert_eq!(v.screen, Screen::Card, "a step never takes the Card away");
+        assert!(v.viewer_shown() && v.host_shown());
+    }
+
+    #[test]
+    fn without_links_the_card_shows_no_link_rows_and_no_hint_about_the_control_page() {
+        let mut v = View::default();
+        v.apply(Event::Status { state: StreamState::Stopped, text: "■ Stopped".into() });
+        assert_eq!((v.screen, v.status.as_str(), v.detail.as_str()), (Screen::Card, "■ Stopped", ""));
+        assert!(!v.viewer_shown() && !v.host_shown(), "no rows to Copy or Open nothing");
+        v.apply(Event::Status { state: StreamState::Stopped, text: crate::ui_text::PAUSED.into() });
+        assert_eq!(v.detail, "", "no page to Resume on");
+        v.apply(Event::Links { viewer: "http://x/abc".into(), host: String::new() });
+        assert!(v.viewer_shown() && !v.host_shown(), "each row on its own link");
     }
 
     #[test]

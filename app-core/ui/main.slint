@@ -143,6 +143,9 @@ export component AppWindow inherits Window {
     in property <string> detail;
     in property <string> tone: "muted"; // muted | live | warning
     in property <string> viewer;
+    // The link rows show only once the core has the links: an empty row's Copy or Open acts on nothing.
+    in property <bool> viewer-shown;
+    in property <bool> host-shown;
     in property <string> warning;
     in property <string> end-message;
     in property <bool> confirming;
@@ -258,12 +261,12 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            LinkRow {
+            if root.viewer-shown: LinkRow {
                 label: "Viewer link";
                 value: root.viewer;
                 copy => { return root.copy-viewer(); }
             }
-            LinkRow {
+            if root.host-shown: LinkRow {
                 label: "Control page";
                 note: "Keep it to yourself";
                 openable: true;

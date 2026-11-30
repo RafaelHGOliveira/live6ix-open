@@ -70,7 +70,12 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     app.on_copy_viewer(move || copy(weak.upgrade().and_then(|a| hwnd(&a)), &VIEW.with_borrow(|v| v.viewer.clone())));
     let weak = app.as_weak();
     app.on_copy_host(move || copy(weak.upgrade().and_then(|a| hwnd(&a)), &VIEW.with_borrow(|v| v.host.clone())));
-    app.on_open_host(|| console::open_browser(&VIEW.with_borrow(|v| v.host.clone())));
+    app.on_open_host(|| {
+        let host = VIEW.with_borrow(|v| v.host.clone());
+        if !host.is_empty() {
+            console::open_browser(&host);
+        }
+    });
     let weak = app.as_weak();
     app.on_keep_streaming(move || update(&weak.unwrap(), View::keep_streaming));
     let weak = app.as_weak();
@@ -228,6 +233,10 @@ pub fn copy_text(text: &str) -> bool {
 /// which may hold the control page's secret URL. Another app can hold the clipboard for a moment
 /// (clipboard history, password managers), so opening is retried; the window owns what it sets.
 fn copy(owner: Option<HWND>, text: &str) -> bool {
+    // No link yet: nothing to copy, and "Copied ✓" must not show.
+    if text.is_empty() {
+        return false;
+    }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if !(0..5).any(|i| {
