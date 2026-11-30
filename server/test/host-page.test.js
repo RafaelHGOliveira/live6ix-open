@@ -48,6 +48,21 @@ test('an ended live hides Start and Pause with the form', () => {
   assert.match(page, /\$\('config'\)\.hidden = \$\('live-controls'\)\.hidden = true;/);
 });
 
+// Issue #28: the room runs in the App, and a Ban matches only the IP and the Browser mark.
+test('the room card and the Ban confirmation say a Ban can be dodged by changing network or browser', () => {
+  const room = html.slice(at('class="card room"'), html.indexOf('</section>', at('class="card room"')));
+  const help = room.match(/<p id="room-help" class="help">([^<]*)<\/p>/);
+  assert.ok(help, 'the room card has no help line that always shows');
+  assert.match(help[1], /Ban keeps them out for the rest of this live/);
+  assert.match(help[1], /changing network or browser gets past it/);
+  assert.match(help[1], /reloading the page brings them back/, 'and what a Kick does');
+  assert.match(page, /confirm\(`Ban \$\{v\.name\} from this live\?[^`]*changing network or browser gets past it\.`\)/);
+});
+
+test('the 16th Viewer reads a plain refusal: the live holds 15', () => {
+  assert.match(page, /4429: 'This live is full: 15 viewers at most\. Reload the page later to try again\.'/);
+});
+
 test('every card the host model can draw has a drawer in page.js\'s apply', () => {
   const map = page.match(/for \(const card of r\.draw\) \(\{([^}]*)\}\)\[card\]\(\);/);
   assert.ok(map, 'page.js has no apply map');

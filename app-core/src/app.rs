@@ -10,6 +10,7 @@ use crate::platform::{Media, Platform, Slot, Thumbnails, Transmitter};
 use crate::preview::Still;
 use crate::replay::{self, ClipSource, FfmpegRemux, Folder, Replay};
 use crate::protocol::{HostCount, Inventory, Source, State, StreamConfig, StreamState, Viewer};
+use crate::causes::Causes;
 use crate::reports::Reports;
 use crate::room::{self, Declared};
 use crate::stream::{Configure, Stream};
@@ -134,6 +135,8 @@ struct App<'a, P: Platform> {
     published_room: Option<(HostCount, Vec<Viewer>)>,
     /// The watching Viewers' last stats reports (`Command::Report`, issue #29): Auto-lower's signal.
     reports: Reports,
+    /// Their last minute, with the transmitter's samples: the Freeze cause (issue #28).
+    causes: Causes,
     /// The Replay buffer. Holds nothing unless the config's `replay` is on; a Restart keeps it.
     replay: Replay,
     /// The native picker is open.
@@ -200,13 +203,28 @@ impl<P: Platform> App<'_, P> {
             let _ = self.events.send(control::Event::State(state));
         }
         let on_air = self.stream.codec().filter(|_| self.reported_state() == StreamState::Streaming);
-        let count = room::host_count(&self.room, &crate::bitrate::inventory_codecs(&self.inventory), on_air);
-        let viewers = room::viewers(&self.room);
+        let mut count = room::host_count(&self.room, &crate::bitrate::inventory_codecs(&self.inventory), on_air);
+        let mut viewers = room::viewers(&self.room);
+        // The Freeze cause of each Viewer and the Broadcaster's side (issue #28).
+        self.follow_air();
+        let (fps, now) = (self.on_air.config().fps, Instant::now());
+        for viewer in &mut viewers {
+            if let Some(frozen) = self.causes.frozen(&viewer.id, fps, now) {
+                (viewer.freezes, viewer.freeze_ms, viewer.cause) = (Some(frozen.freezes), Some(frozen.freeze_ms), frozen.cause);
+            }
+        }
+        count.upstream = self.causes.upstream(fps, now);
         if self.published_room.as_ref() != Some(&(count.clone(), viewers.clone())) {
             self.published_room = Some((count.clone(), viewers.clone()));
             let _ = self.events.send(control::Event::Count(count));
             let _ = self.events.send(control::Event::Viewers { viewers });
         }
+    }
+
+    /// Tells the Freeze cause what is on air: the config and the codec (a change Restarts).
+    fn follow_air(&mut self) {
+        let key = serde_json::to_string(&(self.on_air.config(), self.stream.codec())).expect("the config serializes");
+        self.causes.air(&key);
     }
 
     /// Stops the current transmitter and drops what it queued on its way out (its final
@@ -515,7 +533,26 @@ impl<P: Platform> App<'_, P> {
                 self.room = room;
                 self.act(action).await;
             }
-            Command::Report { socket, report } => self.reports.take(socket, &report, Instant::now()),
+            Command::Report { socket, tab, report } => {
+                let now = Instant::now();
+                self.reports.take(socket, &report, now);
+                self.follow_air();
+                self.causes.report(&tab, &report, now);
+            }
+            // The room's own: the Host page's requests to the network listener, and back what the
+            // Host pages hear of it (issue #28).
+            Command::ToRoom(request) => {
+                let _ = self.events.send(control::Event::ToRoom(request));
+            }
+            Command::Chat(entry) => {
+                let _ = self.events.send(control::Event::Chat(entry));
+            }
+            Command::Bans(bans) => {
+                let _ = self.events.send(control::Event::Bans { bans });
+            }
+            Command::Kicked { ids, name, ban } => {
+                let _ = self.events.send(control::Event::Kicked { ids, name, ban });
+            }
             // `run_session` ends for it before it gets here.
             Command::Quit => {}
         }
@@ -525,6 +562,8 @@ impl<P: Platform> App<'_, P> {
         match status {
             // The window's encoder line (spec 2026-10-10-app-host-window 4.3), with the bitrate on air.
             Status::Stats { encoder, stats } => {
+                self.follow_air();
+                self.causes.stats(stats.fps, stats.send_wait, Instant::now());
                 let _ = self.events.send(stats_event(encoder, &stats, self.on_air.bitrate_on_air()));
                 return;
             }
@@ -611,6 +650,7 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
         room: Vec::new(),
         published_room: None,
         reports: Reports::default(),
+        causes: Causes::default(),
         replay,
         picking: Arc::new(AtomicBool::new(false)),
         hotkey_wanted: None,
@@ -1185,13 +1225,15 @@ mod tests {
             }
             let whep = |r: &&crate::platform::testing::WhepRequest| r.body == "v=0 app-boundary-offer";
             assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 0, "no offer without the secret reached MediaMTX");
-            let answer = offer(format!("/{secret}/direct?token=")).await.unwrap();
-            assert_eq!(answer.status(), 201, "the right secret: MediaMTX's answer");
-            assert!(answer.headers()["location"].to_str().unwrap().starts_with(&format!("/{secret}/direct/")));
-            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 1);
+            assert_eq!(offer(format!("/{secret}/direct?token=")).await.unwrap().status(), 403, "the right secret, but no Viewer's token");
 
             let mut stays = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["av1","h265","h264"]"#, "Bia").await;
+            let token = until(&mut stays, |m| m["type"] == "hello_ok").await["token"].as_str().unwrap().to_string();
             until(&mut stays, |m| m["type"] == "count" && m["watching"] == 1).await;
+            let answer = offer(format!("/{secret}/direct?token={token}")).await.unwrap();
+            assert_eq!(answer.status(), 201, "the right secret and a Viewer's token: MediaMTX's answer");
+            assert!(answer.headers()["location"].to_str().unwrap().starts_with(&format!("/{secret}/direct/")));
+            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 1);
             assert_eq!(host_count(&mut seen, 1).await.advice.best_common, Some(Codec::Av1));
             assert_eq!(job.codecs.lock().unwrap().len(), 1, "a Viewer that decodes everything changes nothing");
             let mut leaves = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["h264"]"#, "Ana").await;
@@ -1226,6 +1268,250 @@ mod tests {
         network.end().await;
         assert_eq!(until(&mut stays, |m| m["type"] == "ended").await, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the End reaches the Viewer");
         assert_eq!(until(&mut stays, |_| false).await, serde_json::json!({ "close": 1000 }));
+    }
+
+    /// The App headless on the test platform with both listeners wired as main.rs wires them, a
+    /// Host page on the local listener and scripted Viewers on the network listener (issue #28).
+    mod room_boundary {
+        use super::*;
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{Value, json};
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use tokio_tungstenite::tungstenite::Message;
+
+        pub type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+        pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
+        /// Another address of this machine: loopback too on Linux and Windows.
+        pub const ELSEWHERE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
+        pub struct Wired {
+            pub local: crate::local::Local,
+            pub network: crate::network::Network,
+            pub commands: mpsc::UnboundedSender<Command>,
+            pub control: Control,
+        }
+
+        pub async fn wired() -> Wired {
+            let (commands_tx, commands) = mpsc::unbounded_channel();
+            let (events, session_events) = mpsc::unbounded_channel();
+            let ((to_local, local_events), (to_network, network_events)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+            tokio::spawn(control::fan_out(session_events, vec![to_local, to_network]));
+            let local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
+            let network = crate::network::Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+            Wired { local, network, commands: commands_tx, control: Control { commands, events } }
+        }
+
+        /// The next text message as JSON within 2 s; a close comes back as `{"close": code}`.
+        pub async fn next(ws: &mut Ws) -> Value {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("a message in time") {
+                    Some(Ok(Message::Text(t))) => return serde_json::from_str(&t).unwrap(),
+                    Some(Ok(Message::Close(frame))) => return json!({ "close": frame.map(|f| u16::from(f.code)) }),
+                    Some(Ok(_)) => continue,
+                    other => panic!("the socket ended: {other:?}"),
+                }
+            }
+        }
+
+        /// The next message `want` takes, or the close.
+        pub async fn until(ws: &mut Ws, want: impl Fn(&Value) -> bool) -> Value {
+            loop {
+                let m = next(ws).await;
+                if want(&m) || m.get("close").is_some() {
+                    return m;
+                }
+            }
+        }
+
+        pub async fn send(ws: &mut Ws, text: &str) {
+            ws.send(Message::Text(text.into())).await.unwrap();
+        }
+
+        pub async fn host_page(local: &crate::local::Local) -> Ws {
+            let url = local.url();
+            let (path, key) = url.strip_prefix("http://").unwrap().split_once('#').unwrap();
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}", path.replacen('/', "/api/ws/", 1))).await.unwrap();
+            send(&mut ws, &fixture("hello-host").replace("HOST_KEY", key)).await;
+            assert_eq!(next(&mut ws).await["type"], "hello_ok");
+            ws
+        }
+
+        /// A Viewer's socket from `from`, its `hello` sent with the Browser mark `mark`.
+        pub async fn viewer(network: &crate::network::Network, from: Ipv4Addr, mark: Option<&str>) -> Ws {
+            let link = network.link_on(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            let secret = link.rsplit_once('/').unwrap().1;
+            let tcp = tokio::net::TcpSocket::new_v4().unwrap();
+            tcp.bind(SocketAddr::new(IpAddr::V4(from), 0)).unwrap();
+            let stream = tcp.connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), network.port())).await.unwrap();
+            let url = format!("ws://127.0.0.1:{}/api/ws/{secret}", network.port());
+            let (mut ws, _) = tokio_tungstenite::client_async(url, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await.unwrap();
+            let hello = match mark {
+                Some(mark) => json!({ "type": "hello", "role": "viewer", "browser": mark }),
+                None => json!({ "type": "hello", "role": "viewer" }),
+            };
+            send(&mut ws, &hello.to_string()).await;
+            ws
+        }
+
+        /// Past the Name gate: the name typed, the tab, watching.
+        pub fn gate(name: &str, tab: &str) -> String {
+            json!({ "type": "capabilities", "codecs": ["av1", "h265", "h264"], "whepFailed": false, "name": name, "tab": tab, "watching": true }).to_string()
+        }
+
+        pub fn chat(text: &str) -> String {
+            json!({ "type": "chat_send", "text": text }).to_string()
+        }
+
+        /// The Host page's `viewers`, once it lists exactly these names.
+        pub async fn listed(host: &mut Ws, names: &[&str]) -> Value {
+            let names: Vec<Value> = names.iter().map(|n| json!(n)).collect();
+            until(host, |m| m["type"] == "viewers" && m["viewers"].as_array().unwrap().iter().map(|v| v["name"].clone()).collect::<Vec<_>>() == names).await
+        }
+
+        /// Kicked (`false`) or banned (`true`): `removed`, then the close that keeps the page away.
+        pub async fn removed(ws: &mut Ws, banned: bool) {
+            assert_eq!(until(ws, |m| m["type"] == "removed").await, json!({ "type": "removed", "banned": banned }));
+            assert_eq!(next(ws).await, json!({ "close": 4403 }));
+        }
+
+        pub async fn session(wired_control: Control, name: &str, script: impl std::future::Future<Output = ()>) {
+            let env = env(name);
+            let (_shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+            let job = Arc::new(TestJob::default());
+            tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(session_loop(&env, job, wired_control, &mut shutdown), script) }).await.expect("End stream ended the session");
+        }
+    }
+
+    /// The room with no server (issue #28): the Name gate, the Live chat reaching the Host page and
+    /// every Viewer, Kick (and back on reload), Ban by IP and by Browser mark, and Unban.
+    #[tokio::test]
+    async fn the_room_runs_over_the_viewer_socket_name_gate_chat_kick_and_ban() {
+        use room_boundary::*;
+        use serde_json::{Value, json};
+        let Wired { local, network, commands, control } = wired().await;
+        let script = async {
+            let mut host = host_page(&local).await;
+            let mut ana = viewer(&network, HERE, Some("mark-ana")).await;
+            send(&mut ana, &chat("before the gate")).await;
+            send(&mut ana, &gate(" Ana\u{0007} ", "ana")).await;
+            let list = listed(&mut host, &["Ana"]).await;
+            assert_eq!(list["viewers"], json!([{ "id": "ana", "name": "Ana", "watching": true }]), "the name as typed, cleaned");
+            let mut bia = viewer(&network, HERE, Some("mark-bia")).await;
+            send(&mut bia, &gate("Bia", "bia")).await;
+            listed(&mut host, &["Ana", "Bia"]).await;
+
+            send(&mut ana, &chat("oi")).await;
+            let said = until(&mut host, |m| m["type"] == "chat").await;
+            assert_eq!((&said["name"], &said["text"], &said["tab"]), (&json!("Ana"), &json!("oi"), &json!("ana")), "nothing said before the gate; the Host page sees whose it is");
+            for ws in [&mut ana, &mut bia] {
+                let m = until(ws, |m| m["type"] == "chat").await;
+                assert_eq!((&m["name"], &m["text"], m.get("tab")), (&json!("Ana"), &json!("oi"), None), "every Viewer, never the tab");
+            }
+            send(&mut host, &fixture("chat_send")).await;
+            for ws in [&mut host, &mut ana, &mut bia] {
+                let m = until(ws, |m| m["type"] == "chat").await;
+                assert_eq!((&m["name"], &m["text"], &m["host"]), (&json!("Host"), &json!("que jogada"), &json!(true)));
+            }
+            let mut late = viewer(&network, ELSEWHERE, None).await;
+            let history = until(&mut late, |m| m["type"] == "chat_history").await;
+            let kept: Vec<(Value, Value, Option<&Value>)> = history["messages"].as_array().unwrap().iter().map(|m| (m["name"].clone(), m["text"].clone(), m.get("tab"))).collect();
+            assert_eq!(kept, [(json!("Ana"), json!("oi"), None), (json!("Host"), json!("que jogada"), None)], "held in memory for whoever joins");
+            let mut late_page = host_page(&local).await;
+            let history = until(&mut late_page, |m| m["type"] == "chat_history").await;
+            assert_eq!((&history["messages"][0]["tab"], &history["messages"][1]["host"]), (&json!("ana"), &json!(true)), "a Host page that joins later gets it too");
+
+            send(&mut host, r#"{"type":"kick","id":"ana","ban":false}"#).await;
+            removed(&mut ana, false).await;
+            assert_eq!(until(&mut host, |m| m["type"] == "kicked").await, json!({ "type": "kicked", "ids": ["ana"], "name": "Ana", "ban": false }));
+            listed(&mut host, &["Bia"]).await;
+            let mut ana = viewer(&network, HERE, Some("mark-ana")).await;
+            assert_eq!(next(&mut ana).await["type"], "hello_ok", "a reload brings a kicked Viewer back");
+            send(&mut ana, &gate("Ana", "ana")).await;
+            listed(&mut host, &["Bia", "Ana"]).await;
+
+            let mut bia_phone = viewer(&network, ELSEWHERE, Some("mark-bia")).await;
+            send(&mut bia_phone, &gate("Bia", "bia-2")).await;
+            listed(&mut host, &["Bia", "Ana", "Bia"]).await;
+            send(&mut host, r#"{"type":"kick","id":"bia","ban":true}"#).await;
+            removed(&mut bia, true).await;
+            removed(&mut bia_phone, true).await;
+            let bans = until(&mut host, |m| m["type"] == "bans").await;
+            assert_eq!((bans["bans"].as_array().unwrap().len(), &bans["bans"][0]["name"]), (1, &json!("Bia")));
+            assert_eq!(bans["bans"][0].as_object().unwrap().keys().collect::<Vec<_>>(), ["at", "id", "name"], "never the IP or the Browser mark");
+            assert_eq!(until(&mut host, |m| m["type"] == "kicked").await, json!({ "type": "kicked", "ids": ["bia", "bia-2"], "name": "Bia", "ban": true }), "the same browser's other tab too");
+            listed(&mut host, &["Ana"]).await;
+            for (from, mark) in [(HERE, None), (HERE, Some("new-browser")), (ELSEWHERE, Some("mark-bia"))] {
+                let mut again = viewer(&network, from, mark).await;
+                removed(&mut again, true).await;
+            }
+            send(&mut ana, &chat("still here")).await;
+            assert_eq!(until(&mut host, |m| m["type"] == "chat").await["text"], "still here", "the IP alone takes nobody already in");
+            let mut other = viewer(&network, ELSEWHERE, Some("another-browser")).await;
+            assert_eq!(next(&mut other).await["type"], "hello_ok", "another network and another browser get past a Ban");
+
+            send(&mut host, &json!({ "type": "unban", "id": bans["bans"][0]["id"] }).to_string()).await;
+            assert_eq!(until(&mut host, |m| m["type"] == "bans").await, json!({ "type": "bans", "bans": [] }));
+            let mut back = viewer(&network, HERE, Some("mark-bia")).await;
+            assert_eq!(next(&mut back).await["type"], "hello_ok", "unbanned");
+            commands.send(Command::Quit).unwrap();
+        };
+        session(control, "room", script).await;
+    }
+
+    /// The limits (issue #28): 15 Viewers per Live, the 16th refused; chat rate-limited per address.
+    /// And a frozen Viewer's cause reaches the Host page from its stats reports.
+    #[tokio::test]
+    async fn the_live_takes_15_viewers_limits_chat_per_address_and_names_a_freeze_cause() {
+        use room_boundary::*;
+        use serde_json::json;
+        let Wired { local, network, commands, control } = wired().await;
+        let script = async {
+            let mut host = host_page(&local).await;
+            let mut room = Vec::new();
+            let mut names = Vec::new();
+            for i in 0..crate::network::MAX_VIEWERS {
+                let mut ws = viewer(&network, if i % 2 == 0 { HERE } else { ELSEWHERE }, None).await;
+                assert_eq!(next(&mut ws).await["type"], "hello_ok", "Viewer {}", i + 1);
+                send(&mut ws, &gate(&format!("v{i}"), &format!("v{i}"))).await;
+                room.push(ws);
+                names.push(format!("v{i}"));
+            }
+            listed(&mut host, &names.iter().map(String::as_str).collect::<Vec<_>>()).await;
+            let mut sixteenth = viewer(&network, ELSEWHERE, None).await;
+            assert_eq!(next(&mut sixteenth).await, json!({ "close": 4429 }), "the 16th is refused");
+            room.pop().unwrap().close(None).await.unwrap();
+            names.pop();
+            listed(&mut host, &names.iter().map(String::as_str).collect::<Vec<_>>()).await;
+            let mut fifteenth = viewer(&network, ELSEWHERE, None).await;
+            assert_eq!(next(&mut fifteenth).await["type"], "hello_ok", "a place freed");
+
+            // a and b share an address, elsewhere has its own.
+            let [a, elsewhere, b, ..] = &mut room[..] else { panic!("the room") };
+            let chats = |m: &serde_json::Value| m["type"] == "chat";
+            for text in ["a1", "a2", "a3"] {
+                send(a, &chat(text)).await;
+            }
+            for _ in 0..3 {
+                until(b, chats).await;
+            }
+            for text in ["b1", "b2", "b3"] {
+                send(b, &chat(text)).await;
+            }
+            for text in ["b1", "b2"] {
+                assert_eq!(until(b, chats).await["text"], text);
+            }
+            send(elsewhere, &chat("elsewhere")).await;
+            assert_eq!(until(b, chats).await["text"], "elsewhere", "b3 was the address's sixth in 5 s; another address has its own");
+
+            send(a, &json!({ "type": "playback", "freezes": 2, "freezeMs": 1400, "lost": 11, "packets": 1400, "decodeMs": 4.0, "dropped": 0, "frames": 120 }).to_string()).await;
+            let frozen = until(&mut host, |m| m["type"] == "viewers" && m["viewers"][0].get("cause").is_some()).await;
+            assert_eq!((&frozen["viewers"][0]["freezes"], &frozen["viewers"][0]["freezeMs"], &frozen["viewers"][0]["cause"]), (&json!(2), &json!(1400), &json!({ "kind": "network", "lost": 11 })), "their network");
+            send(a, &json!({ "type": "playback", "freezes": 1, "freezeMs": 300, "lost": 0, "packets": 1400, "decodeMs": 74.1, "dropped": 30, "frames": 120 }).to_string()).await;
+            let frozen = until(&mut host, |m| m["type"] == "viewers" && m["viewers"][0]["cause"]["kind"] == "pc").await;
+            assert_eq!((&frozen["viewers"][0]["freezes"], &frozen["viewers"][0]["cause"]), (&json!(3), &json!({ "kind": "pc", "decodeMs": 74.1 })), "their PC, over the minute");
+            commands.send(Command::Quit).unwrap();
+        };
+        session(control, "room-limits", script).await;
     }
 
     #[tokio::test]
@@ -1289,6 +1575,7 @@ mod tests {
             room: Vec::new(),
             published_room: None,
             reports: Reports::default(),
+            causes: Causes::default(),
             replay: Replay::new(Duration::from_secs(300)),
             picking: Arc::new(AtomicBool::new(false)),
             hotkey_wanted: None,
@@ -1608,11 +1895,11 @@ mod tests {
         s.transmitter_status(sample()).await;
         assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "no Viewer reports: nothing moves");
         let lossy = crate::reports::Report { lost: Some(60), packets: Some(1500), ..Default::default() };
-        s.command(Command::Report { socket: 1, report: lossy.clone() }).await;
-        s.command(Command::Report { socket: 2, report: crate::reports::Report::default() }).await;
+        s.command(Command::Report { socket: 1, tab: "a".into(), report: lossy.clone() }).await;
+        s.command(Command::Report { socket: 2, tab: "b".into(), report: crate::reports::Report::default() }).await;
         s.transmitter_status(sample()).await;
         assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "one of two degrades: hold");
-        s.command(Command::Report { socket: 2, report: lossy }).await;
+        s.command(Command::Report { socket: 2, tab: "b".into(), report: lossy }).await;
         s.transmitter_status(sample()).await;
         assert_eq!(*s.transmitter.as_ref().unwrap().bitrates.lock().unwrap(), [6000]);
         s.transmitter_status(Status::Bitrate(6000)).await;
