@@ -123,16 +123,19 @@ own arrival). Viewers never get it.
 | `freezes` | optional, integer, 0–10 000 |
 | `freezeMs` | optional, integer, 0–600 000 |
 | `lost` | optional, integer, 0–10 000 000 |
+| `packets` | optional, integer, 0–10 000 000: video packets received in the window (issue #29) |
 | `jitterMs` | optional, finite number, 0–100 000 |
 | `rttMs` | optional, finite number, 0–100 000 |
 | `dropped` | optional, integer, 0–100 000 |
+| `frames` | optional, integer, 0–100 000: video frames received in the window (issue #29) |
 | `decodeMs` | optional, finite number, 0–10 000 |
 | `bufferMs` | optional, finite number, 0–100 000 |
 | `bufferTargetMs` | optional, finite number, 0–100 000 |
 | `bufferMinMs` | optional, finite number, 0–100 000 |
 
-Taken at most once per 5 s per viewer socket, and only while that viewer declared `watching`; the
-rest are dropped without an answer. Never forwarded as is: hosts see the last minute's `freezes` and
+Sent every 2 s while the viewer's WHEP plays, each over the 2 s since the last (issue #29). The App
+takes it only from a socket whose last `capabilities` declared `watching`, and keeps each socket's
+last one: Auto-lower counts the sockets that reported within 6 s (`app-core/src/reports.rs`). Never forwarded as is: hosts see the last minute's `freezes` and
 `freezeMs` per tab in `viewers`.
 
 The host `count` (control → host page or host app with `host: true`) always carries `upstream`

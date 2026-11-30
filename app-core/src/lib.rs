@@ -16,6 +16,7 @@ pub mod headless;
 pub mod local;
 pub mod network;
 pub mod room;
+pub mod reports;
 pub mod direct;
 pub mod update;
 pub mod app;

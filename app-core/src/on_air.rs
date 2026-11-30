@@ -187,11 +187,12 @@ impl OnAir {
         Action::Reconfigure { kbps, audio }
     }
 
-    /// A transmitter's stats step: Auto-lower's next bitrate, as a Reconfigure. Nothing while the
-    /// stream isn't streaming. A Restart starts over at the Ceiling (`start`); the transmitter's own
-    /// retry keeps the bitrate last set, and so does the controller.
-    pub fn stats(&mut self, send_wait: Option<f64>, streaming: bool, now: Instant) -> Action {
-        match self.auto_lower.as_mut().filter(|_| streaming).and_then(|a| a.update(now.into_std(), send_wait)) {
+    /// A transmitter's stats step: Auto-lower's next bitrate from the Viewers' reports
+    /// (`reports::Reports::saturated`), as a Reconfigure. Nothing while the stream isn't streaming.
+    /// A Restart starts over at the Ceiling (`start`); the transmitter's own retry keeps the
+    /// bitrate last set, and so does the controller.
+    pub fn stats(&mut self, saturated: Option<bool>, streaming: bool, now: Instant) -> Action {
+        match self.auto_lower.as_mut().filter(|_| streaming).and_then(|a| a.update(now.into_std(), saturated)) {
             Some(kbps) => Action::Reconfigure { kbps, audio: false },
             None => Action::Keep,
         }
@@ -324,6 +325,8 @@ mod tests {
 
     /// The fixture's inventory (AV1, H.265 and H.264 approved) and its default config: Auto, 1080p60,
     /// AV1's 7000 from the table.
+    use crate::reports::Reports;
+
     fn on_air() -> (OnAir, Inventory) {
         let inventory = inventory();
         (OnAir::new(config::default_config(&config::approved(&inventory), &[])), inventory)
@@ -611,23 +614,23 @@ mod tests {
         let now = Instant::now();
         let at = |s| now + Duration::from_secs(s);
         p.start(&inv); // av1_nvenc at 7000, the box on by default
-        assert_eq!(p.stats(Some(0.9), STOPPED, now), Action::Keep, "not while restarting");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now), Action::Reconfigure { kbps: 5300, audio: false });
-        assert_eq!(p.stats(None, RUNNING, at(10)), Action::Keep, "Direct");
+        assert_eq!(p.stats(Some(true), STOPPED, now), Action::Keep, "not while restarting");
+        assert_eq!(p.stats(Some(true), RUNNING, now), Action::Reconfigure { kbps: 5300, audio: false });
+        assert_eq!(p.stats(None, RUNNING, at(10)), Action::Keep, "nobody reports");
 
         let off = StreamConfig { lower_bitrate: false, ..p.config().clone() };
         assert_eq!(p.configure(off.clone(), &inv, RUNNING), Action::Reconfigure { kbps: 7000, audio: false }, "off puts the Ceiling back at once");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(20)), Action::Keep, "and never steps");
+        assert_eq!(p.stats(Some(true), RUNNING, at(20)), Action::Keep, "and never steps");
         assert_eq!(p.configure(StreamConfig { lower_bitrate: true, ..off }, &inv, RUNNING), Action::Keep, "on again, from the Ceiling");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(30)), Action::Reconfigure { kbps: 5300, audio: false });
+        assert_eq!(p.stats(Some(true), RUNNING, at(30)), Action::Reconfigure { kbps: 5300, audio: false });
 
         let typed = StreamConfig { bitrate_kbps: 8000, bitrate_from_table: false, ..p.config().clone() };
         assert_eq!(p.configure(typed, &inv, RUNNING), Action::Reconfigure { kbps: 8000, audio: false }, "a manual bitrate goes on air at once");
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(31)), Action::Reconfigure { kbps: 6000, audio: false }, "from the new Ceiling, without the 4 s wait");
+        assert_eq!(p.stats(Some(true), RUNNING, at(31)), Action::Reconfigure { kbps: 6000, audio: false }, "from the new Ceiling, without the 4 s wait");
 
         p.reconfigure_failed();
         p.start(&inv);
-        assert_eq!(p.stats(Some(0.9), RUNNING, at(60)), Action::Keep, "an encoder off the set never steps");
+        assert_eq!(p.stats(Some(true), RUNNING, at(60)), Action::Keep, "an encoder off the set never steps");
     }
 
     #[test]
@@ -688,6 +691,66 @@ mod tests {
         assert_eq!(p.configure(both, &inv, RUNNING), Action::Restart);
     }
 
+    /// Viewer report sequences (issue #29): every 2 s from `t0`, each step one report per Viewer
+    /// (true: degraded, none: silent), then the transmitter's stats step. What each step put on air.
+    fn fed(p: &mut OnAir, reports: &mut Reports, t0: Instant, from: u64, steps: &[impl AsRef<[Option<bool>]>]) -> Vec<Option<u32>> {
+        use crate::reports::tests::{clean, lossy};
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, viewers)| {
+                let now = t0 + Duration::from_secs(from + 2 * i as u64);
+                for (socket, degraded) in viewers.as_ref().iter().enumerate() {
+                    if let Some(d) = degraded {
+                        reports.take(socket as u64, &if *d { lossy() } else { clean() }, now);
+                    }
+                }
+                match p.stats(reports.saturated(now), RUNNING, now) {
+                    Action::Reconfigure { kbps, audio: false } => Some(kbps),
+                    Action::Keep => None,
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    const D: Option<bool> = Some(true);
+    const C: Option<bool> = Some(false);
+
+    #[test]
+    fn viewer_reports_lower_when_most_degrade_hold_for_one_and_raise_when_clean_up_to_the_ceiling() {
+        let (mut p, inv) = on_air();
+        p.start(&inv); // av1_nvenc at 7000, the Ceiling
+        let t0 = Instant::now();
+        let mut r = Reports::default();
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D, C, C], &[D, C, C], &[D, C, C], &[C, D, C]]), [None; 4], "one of three degrades: hold");
+        assert_eq!(fed(&mut p, &mut r, t0, 8, &[&[D, D, C], &[D, D, C], &[D, D, D]]), [Some(5300), None, Some(4000)], "two of three, then all: down every 4 s");
+        assert_eq!(fed(&mut p, &mut r, t0, 14, &[&[D, D, D]; 3]), [None, Some(3500), None], "down to half the Ceiling, the floor");
+        let clean: Vec<Vec<Option<bool>>> = (0..31).map(|i| vec![C, C, if i % 2 == 0 { D } else { C }]).collect();
+        let raised = fed(&mut p, &mut r, t0, 20, &clean);
+        assert_eq!(raised.iter().flatten().copied().collect::<Vec<_>>(), [4200, 4900], "one lossy Viewer doesn't hold the raise back: +10 % every 30 s");
+        let up = fed(&mut p, &mut r, t0, 82, &[[C, C, C]; 60]);
+        assert_eq!(up.iter().flatten().copied().collect::<Vec<_>>(), [5600, 6300, 7000], "back to the Ceiling and never above it");
+        assert_eq!(p.bitrate_on_air(), Some(7000), "the stats steps don't apply the bitrate: the transmitter's answer does");
+    }
+
+    #[test]
+    fn viewer_reports_move_nothing_with_auto_lower_off_and_a_silent_room_moves_nothing() {
+        let (mut p, inv) = on_air();
+        p.start(&inv);
+        let t0 = Instant::now();
+        let mut r = Reports::default();
+        let off = StreamConfig { lower_bitrate: false, ..p.config().clone() };
+        assert_eq!(p.configure(off, &inv, RUNNING), Action::Keep);
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D, D]; 10]), [None; 10], "the checkbox off");
+
+        let (mut p, _) = on_air();
+        p.start(&inv);
+        let mut r = Reports::default();
+        assert_eq!(fed(&mut p, &mut r, t0, 0, &[&[D]]), [Some(5300)], "a single Viewer is its own majority");
+        assert_eq!(fed(&mut p, &mut r, t0, 6, &[&[None]; 40]), [None; 40], "it stops reporting: no signal, the bitrate stays");
+    }
+
     #[test]
     fn replay_only_never_auto_lowers_and_stays_at_the_ceiling() {
         let (mut p, inv) = on_air();
@@ -695,17 +758,17 @@ mod tests {
         p.configure(only, &inv, STOPPED);
         assert!(p.start(&inv).reconfigures, "an encoder that could");
         let now = Instant::now();
-        assert_eq!(p.stats(Some(0.9), RUNNING, now), Action::Keep, "no upload to hold it back");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(30)), Action::Keep);
+        assert_eq!(p.stats(Some(true), RUNNING, now), Action::Keep, "no upload to hold it back");
+        assert_eq!(p.stats(Some(true), RUNNING, now + Duration::from_secs(30)), Action::Keep);
         assert_eq!(p.bitrate_on_air(), Some(7000));
         let typed = StreamConfig { bitrate_kbps: 9000, bitrate_from_table: false, ..p.config().clone() };
         assert_eq!(p.configure(typed, &inv, RUNNING), Action::Reconfigure { kbps: 9000, audio: false }, "a new Ceiling still lands");
-        assert_eq!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(60)), Action::Keep);
+        assert_eq!(p.stats(Some(true), RUNNING, now + Duration::from_secs(60)), Action::Keep);
 
         let back = StreamConfig { transmit: true, ..p.config().clone() };
         assert_eq!(p.configure(back, &inv, RUNNING), Action::Restart);
         p.start(&inv);
-        assert!(matches!(p.stats(Some(0.9), RUNNING, now + Duration::from_secs(90)), Action::Reconfigure { .. }), "on air, Auto-lower is back");
+        assert!(matches!(p.stats(Some(true), RUNNING, now + Duration::from_secs(90)), Action::Reconfigure { .. }), "on air, Auto-lower is back");
     }
 
     #[test]

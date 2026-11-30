@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encoderLabel, statsLine, statsParts, freezeNote, upstreamLine, STATS_FRESH_MS } from '../public/stats.js';
+import { encoderLabel, statsLine, statsParts, freezeNote, upstreamLine, uploadEstimate, STATS_FRESH_MS } from '../public/stats.js';
 
 test('encoder labels come from the suffix', () => {
   assert.equal(encoderLabel('av1_nvenc'), 'NVENC');
@@ -44,6 +44,18 @@ test('Auto-lower holding the bitrate down: a yellow part after the upload, nothi
   assert.ok(!statsLine({ message: { ...m, bitrateKbps: 8000 }, at: 0 }, true, 0, 90, 8000).includes('bitrate'), 'on the Ceiling');
   assert.ok(!statsLine({ message: { ...m, bitrateKbps: undefined }, at: 0 }, true, 0, 90, 8000).includes('bitrate'), 'an app without the field');
   assert.ok(!statsLine({ message: m, at: 0 }, true, 0, 90, undefined).includes('bitrate'), 'no config known');
+});
+
+test('the upload in use: the bitrate on air × 1.46 × the Viewers watching (issue #29)', () => {
+  assert.equal(uploadEstimate(8000, 3), 'upload in use ~35.0 Mbit/s (3 viewers)');
+  assert.equal(uploadEstimate(6000, 1), 'upload in use ~8.8 Mbit/s (1 viewer)');
+  assert.equal(uploadEstimate(8000, 0), null, 'nobody watching');
+  assert.equal(uploadEstimate(undefined, 2), null, 'no bitrate known');
+  const m = { type: 'stats', encoder: 'av1_nvenc', fps: 90, dropped: 0, bitrateKbps: 6000 };
+  assert.equal(statsLine({ message: m, at: 0 }, true, 0, 90, 8000, 2), 'NVENC · 90.0/90 fps · 0 dropped · bitrate 6.0 of 8.0 Mbit/s (auto) · upload in use ~17.5 Mbit/s (2 viewers)', 'while lowered, from the bitrate on air');
+  assert.equal(statsLine({ message: { ...m, bitrateKbps: undefined }, at: 0 }, true, 0, 90, 8000, 2), 'NVENC · 90.0/90 fps · 0 dropped · upload in use ~23.4 Mbit/s (2 viewers)', 'an app without the field: the Ceiling');
+  assert.equal(statsParts({ message: m, at: 0 }, true, 0, 90, 8000, 2).at(-1).level, null, 'no color of its own');
+  assert.ok(!statsLine({ message: m, at: 0 }, true, 0, 90, 8000, 0).includes('upload in use'), 'nobody watching');
 });
 
 test('the freeze note', () => {
