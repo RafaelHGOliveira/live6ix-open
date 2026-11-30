@@ -1291,6 +1291,7 @@ function hostMode(key) {
       chat.online(true);
       if (document.hidden) ctl.send({ type: 'visible', visible: false }); // the server starts every host as visible
     } else if (m.type === 'link') $('link').value = m.url;
+    else if (m.type === 'reach') $('reach').textContent = m.text; // who can watch (reach.json), by the LAN link
     else if (m.type === 'preview') previewToken = m.token;
     else if (m.type === 'chat_history') {
       chat.history(m.messages);

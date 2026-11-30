@@ -113,6 +113,11 @@ impl Network {
         self.addr.port()
     }
 
+    /// This Live's Link secret, for the links the Reach module builds.
+    pub fn secret(&self) -> &str {
+        &self.shared.secret
+    }
+
     /// The link on `ip`.
     pub fn link_on(&self, ip: IpAddr) -> String {
         let host = SocketAddr::new(ip, self.port());

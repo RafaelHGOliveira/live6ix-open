@@ -21,6 +21,7 @@ pub use screen_share_core::control;
 pub use screen_share_core::headless;
 pub use screen_share_core::local;
 pub use screen_share_core::network;
+pub use screen_share_core::reach;
 pub use screen_share_core::room;
 pub mod console;
 pub mod bundled;
