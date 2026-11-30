@@ -1,0 +1,154 @@
+//! The router's WAN address: UPnP IGD first (SSDP, its description, `GetExternalIPAddress`), then
+//! NAT-PMP (RFC 6886, opcode 0). Only the router that answered is believed: an IGD's description
+//! and control URL must be on the address its SSDP answer came from, a NAT-PMP answer from the
+//! gateway asked.
+use super::Router;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+use tokio::net::UdpSocket;
+
+/// The IGD's description and SOAP answer: more is no router's.
+const MAX_BODY: usize = 64 * 1024;
+/// SSDP's search for an IGD (IGD v2 routers answer it too).
+const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+const RESEND: Duration = Duration::from_millis(500);
+/// The WAN connection services that answer `GetExternalIPAddress`.
+const WAN_SERVICES: [&str; 3] = ["urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"];
+
+/// The router's WAN address and how it was learned; none when no router answered within `wait`.
+pub async fn wan(ssdp: SocketAddr, natpmp: Option<SocketAddr>, wait: Duration) -> Option<(Router, Ipv4Addr)> {
+    if let Some(ip) = upnp(ssdp, wait).await {
+        return Some((Router::Upnp, ip));
+    }
+    nat_pmp(natpmp?, wait).await.map(|ip| (Router::NatPmp, ip))
+}
+
+async fn upnp(ssdp: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
+    let location = discover(ssdp, wait).await?;
+    let http = reqwest::Client::builder().no_proxy().timeout(wait).redirect(reqwest::redirect::Policy::none()).build().ok()?;
+    let description = body(http.get(location.clone()).send().await.ok()?).await?;
+    let (service, control) = control_url(&description)?;
+    let control = location.join(&control).ok().filter(|c| c.scheme() == "http" && c.host() == location.host() && c.port_or_known_default() == location.port_or_known_default())?;
+    let envelope = format!(
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetExternalIPAddress xmlns:u="{service}"></u:GetExternalIPAddress></s:Body></s:Envelope>"#
+    );
+    let answer = http
+        .post(control)
+        .header("Content-Type", r#"text/xml; charset="utf-8""#)
+        .header("SOAPAction", format!(r#""{service}#GetExternalIPAddress""#))
+        .body(envelope)
+        .send()
+        .await
+        .ok()
+        .filter(|r| r.status().is_success())?;
+    tag(&body(answer).await?, "NewExternalIPAddress")?.parse().ok()
+}
+
+/// The `LOCATION` of the first IGD that answers an M-SEARCH sent to `ssdp`, when it names the
+/// address that answered.
+async fn discover(ssdp: SocketAddr, wait: Duration) -> Option<reqwest::Url> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut buf = [0u8; 2048];
+    while tokio::time::Instant::now() < deadline {
+        socket.send_to(SEARCH.as_bytes(), ssdp).await.ok()?;
+        let resend = (tokio::time::Instant::now() + RESEND).min(deadline);
+        while let Ok(received) = tokio::time::timeout_at(resend, socket.recv_from(&mut buf)).await {
+            let Ok((n, from)) = received else { continue };
+            if let Some(location) = location(&String::from_utf8_lossy(&buf[..n]))
+                && location.scheme() == "http"
+                && location.host_str().and_then(|h| h.parse::<IpAddr>().ok()) == Some(from.ip())
+            {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
+fn location(answer: &str) -> Option<reqwest::Url> {
+    let mut lines = answer.lines();
+    lines.next().filter(|status| status.starts_with("HTTP/1.1 200"))?;
+    let value = lines.filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("location"))?.1;
+    reqwest::Url::parse(value.trim()).ok()
+}
+
+async fn body(mut response: reqwest::Response) -> Option<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_BODY {
+            return None;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The first WAN connection service in an IGD's description: its type and control URL.
+fn control_url(description: &str) -> Option<(String, String)> {
+    description.split("<service>").skip(1).find_map(|block| {
+        let block = block.split("</service>").next()?;
+        let service = tag(block, "serviceType")?;
+        if !WAN_SERVICES.contains(&service) {
+            return None;
+        }
+        Some((service.to_string(), tag(block, "controlURL")?.to_string()))
+    })
+}
+
+/// The text of the first `<name>` element, trimmed, with or without a namespace prefix.
+fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let open = xml.match_indices('<').map(|(i, _)| i).find(|&i| {
+        let rest = &xml[i + 1..];
+        let local = rest.split_once(':').filter(|(prefix, _)| !prefix.contains(['>', '/', ' '])).map_or(rest, |(_, after)| after);
+        local.strip_prefix(name).is_some_and(|after| after.starts_with('>'))
+    })?;
+    let start = open + xml[open..].find('>')? + 1;
+    let end = start + xml[start..].find("</")?;
+    Some(xml[start..end].trim())
+}
+
+/// NAT-PMP's external address request; the answer must come from `gateway`.
+async fn nat_pmp(gateway: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut buf = [0u8; 16];
+    while tokio::time::Instant::now() < deadline {
+        socket.send_to(&[0, 0], gateway).await.ok()?;
+        let resend = (tokio::time::Instant::now() + RESEND).min(deadline);
+        while let Ok(received) = tokio::time::timeout_at(resend, socket.recv_from(&mut buf)).await {
+            let Ok((n, from)) = received else { continue };
+            // Version 0, opcode 128, result 0 (success), the epoch, the address.
+            if from == gateway && n >= 12 && buf[..4] == [0, 128, 0, 0] {
+                return Some(Ipv4Addr::new(buf[8], buf[9], buf[10], buf[11]));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wan_service_and_its_control_url_come_out_of_the_description() {
+        let description = super::super::stand_ins::description("/ctl/IPConn");
+        assert_eq!(control_url(&description), Some(("urn:schemas-upnp-org:service:WANIPConnection:1".into(), "/ctl/IPConn".into())));
+        assert_eq!(control_url("<root><service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service></root>"), None);
+    }
+
+    #[test]
+    fn tags_are_read_with_or_without_a_prefix() {
+        assert_eq!(tag("<s:Body><u:R><NewExternalIPAddress> 203.0.113.7 </NewExternalIPAddress></u:R>", "NewExternalIPAddress"), Some("203.0.113.7"));
+        assert_eq!(tag("<m:NewExternalIPAddress>1.2.3.4</m:NewExternalIPAddress>", "NewExternalIPAddress"), Some("1.2.3.4"));
+        assert_eq!(tag("<NewExternalIPAddressX>1.2.3.4</NewExternalIPAddressX>", "NewExternalIPAddress"), None);
+    }
+
+    #[test]
+    fn an_ssdp_answer_gives_its_location() {
+        let answer = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nlocation: http://192.168.1.1:5000/rootDesc.xml\r\nST: x\r\n\r\n";
+        assert_eq!(location(answer).unwrap().as_str(), "http://192.168.1.1:5000/rootDesc.xml");
+        assert!(location("NOTIFY * HTTP/1.1\r\nLOCATION: http://192.168.1.1/\r\n\r\n").is_none(), "only an answer to the search");
+    }
+}

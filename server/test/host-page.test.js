@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DRAWS } from '../public/host-model.js';
+import { fixture } from './helpers.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const page = readFileSync(new URL('../public/page.js', import.meta.url), 'utf8');
@@ -59,4 +60,17 @@ test('every card the host model can draw has a drawer in page.js\'s apply', () =
     .flatMap((l) => [...l.matchAll(/'(\w+)'/g)].map((y) => y[1]));
   assert.ok(['encoder', 'formAgain', 'room', 'ended'].every((c) => named.includes(c)), 'the scan found the draw lists');
   for (const card of named) assert.ok(DRAWS.includes(card), `host-model.js draws '${card}', missing from DRAWS`);
+});
+
+test('the Reach text sits in the link card, under the LAN link, from the App\'s reach message', () => {
+  const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
+  assert.ok(card.indexOf('id="link"') < card.indexOf('<p id="reach"'), 'the Reach text is under the link');
+  assert.ok(page.includes("else if (m.type === 'reach') $('reach').textContent = m.text;"), 'page.js does not draw the Reach text');
+  const reach = fixture('reach');
+  assert.equal(reach.text, 'Only people on this Wi-Fi can watch');
+  assert.equal(reach.links.find((l) => l.path === 'lan').url, fixture('link').url, 'the LAN link is the link field\'s');
+});
+
+test('the Host page has no setting for the STUN servers: they come from config.json', () => {
+  for (const text of [html, page]) assert.ok(!/stun/i.test(text), 'a STUN setting on the Host page');
 });

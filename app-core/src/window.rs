@@ -30,6 +30,7 @@ pub fn show(app: &AppWindow, v: &View) {
     app.set_tone(tone.into());
     app.set_viewer(elide_middle(&v.viewer, LINK_CHARS).into());
     app.set_viewer_shown(v.viewer_shown());
+    app.set_reach(v.reach.as_str().into());
     app.set_host_shown(v.host_shown());
     app.set_warning(v.warning.as_deref().unwrap_or("").into());
     app.set_end_message(v.end_message.as_str().into());

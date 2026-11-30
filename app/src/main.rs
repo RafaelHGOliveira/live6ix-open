@@ -3,7 +3,8 @@ use screen_share::app::{self, Env};
 use screen_share::control::{self, Control, Event};
 use screen_share::local::Local;
 use screen_share::network::{self, Network};
-use screen_share::{bundled, config, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
+use screen_share::reach::{self, Reach};
+use screen_share::{bundled, config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -140,8 +141,10 @@ async fn run() -> ExitCode {
     } else {
         let _ = events.send(Event::HostPage { url: host });
     }
-    // The Host page shows it with Copy; headless prints it.
-    let _ = events.send(Event::Link { url: link });
+    // Who can watch (issue #30): the Card and the Host page show the Reach text and the LAN link,
+    // which follows a network change; headless prints both.
+    let reach = Reach::start(reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP }, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
+    tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
     ui::step("Checking monitors, windows, audio and encoders…");
     let mut inventory = inventory::collect(&env.ffmpeg, &job).await;
     inventory.replay = Some(true);
@@ -150,7 +153,7 @@ async fn run() -> ExitCode {
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
     // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
-    tokio::join!(local.end(), network.end());
+    tokio::join!(local.end(), network.end(), reach.stop());
     let _ = done.send(());
     ExitCode::SUCCESS
 }
