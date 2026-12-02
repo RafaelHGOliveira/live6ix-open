@@ -1,9 +1,13 @@
 //! Who is in the Live (issue #27): each Viewer socket's `capabilities`, and what follows from them:
 //! Auto's Audience, the host `count` with its Codec advice, the host `viewers` list and each
-//! Viewer's own `count`. live-control's server/src/count.js, moved into the App.
+//! Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
+//! own messages (issue #28): the Live chat, Kick and Ban, as the Host page sends and reads them.
 use crate::protocol::{Advice, Blocked, Codec, HostCount, Viewer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::VecDeque;
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// The codecs, best first (server/public/codecs.js `CODECS`).
 const CODECS: [Codec; 3] = [Codec::Av1, Codec::H265, Codec::H264];
@@ -13,6 +17,111 @@ const MAX_NAME: usize = 40;
 const MAX_TAB: usize = 64;
 /// At most this many entries in `viewers` and a Viewer's `count` (LIMITS.md, `maxViewerSockets`).
 pub const MAX_LISTED: usize = 20;
+
+/// `chat_send.text` (LIMITS.md, public/chat.js `MAX_CHAT`): UTF-16 code units, as the pages count.
+pub const MAX_CHAT: usize = 300;
+/// Chat messages a sender may send in `CHAT_WINDOW` (public/chat.js `CHAT_BURST`, `CHAT_WINDOW_MS`):
+/// per address for the Viewers, per page for the Host pages.
+pub const CHAT_BURST: usize = 5;
+pub const CHAT_WINDOW: Duration = Duration::from_secs(5);
+/// What the App keeps of the chat for whoever joins later (public/chat.js `CHAT_HISTORY`).
+pub const CHAT_HISTORY: usize = 100;
+/// The Host page's name in the chat: there is no login.
+pub const HOST_NAME: &str = "Host";
+/// `kick.id`, `unban.id` (LIMITS.md).
+pub const MAX_ID: usize = 64;
+
+/// One chat message (chat-host.json): `tab` goes to the Host pages only, `host` marks the Host page's.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct ChatEntry {
+    pub id: u64,
+    /// The App's clock, ms since the epoch.
+    pub at: u64,
+    pub name: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+}
+
+impl ChatEntry {
+    /// What a Viewer gets (chat.json): never another Viewer's tab.
+    pub fn for_viewers(&self) -> ChatEntry {
+        ChatEntry { tab: None, ..self.clone() }
+    }
+}
+
+/// A ban as the Host page sees it (bans.json): never its IP or Browser mark.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct PublicBan {
+    pub id: String,
+    pub name: String,
+    pub at: u64,
+}
+
+/// What the Host page asks of the room (kick.json, unban.json, chat_send.json), through the session
+/// to the network listener, which holds the Viewers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToRoom {
+    /// Out now (`ban`: and kept out for the rest of the Live): every socket of the tab `id`.
+    Kick { id: String, ban: bool },
+    Unban { id: String },
+    /// The Host page's chat message, already cleaned and not blank.
+    Say { text: String },
+}
+
+/// A raw `chat_send.text` as one line: line breaks, control and format characters and odd spaces
+/// become spaces, then trimmed (public/chat.js `cleanChat`). The zero-width joiners and the tag
+/// characters of emoji sequences stay. None when it is out of the limits or blank.
+pub fn clean_chat(text: &str) -> Option<String> {
+    if !(1..=MAX_CHAT).contains(&text.encode_utf16().count()) {
+        return None;
+    }
+    let joins = |c: char| matches!(c, '\u{200C}' | '\u{200D}' | '\u{E0020}'..='\u{E007F}');
+    let odd = |c: char| c.is_control() || c.is_whitespace() || format_char(c) || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}');
+    let spaced: String = text.chars().map(|c| if odd(c) && !joins(c) { ' ' } else { c }).collect();
+    let out = spaced.trim();
+    let visible = out.chars().any(|c| !joins(c) && !c.is_whitespace() && !mark(c));
+    visible.then(|| out.to_string())
+}
+
+/// Unicode's format characters (Cf), but for the joiners and tags `clean_chat` keeps.
+fn format_char(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}')
+}
+
+/// The combining marks that draw nothing on their own: a text of only these is blank.
+fn mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// At most `burst` in any `window` (sliding): what one address may send.
+#[derive(Debug, Clone, Default)]
+pub struct RateLimit {
+    times: VecDeque<Instant>,
+}
+
+impl RateLimit {
+    /// Records `now` when it fits.
+    pub fn allow(&mut self, burst: usize, window: Duration, now: Instant) -> bool {
+        while self.times.front().is_some_and(|t| now.saturating_duration_since(*t) >= window) {
+            self.times.pop_front();
+        }
+        let ok = self.times.len() < burst;
+        if ok {
+            self.times.push_back(now);
+        }
+        ok
+    }
+
+    /// Nothing left in `window`: the address can be forgotten.
+    pub fn idle(&self, window: Duration, now: Instant) -> bool {
+        self.times.back().is_none_or(|t| now.saturating_duration_since(*t) >= window)
+    }
+}
 
 /// One Viewer socket's last `capabilities`, cleaned.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +245,33 @@ mod tests {
 
     fn viewer(tab: &str, name: &str, codecs: &[Codec], watching: bool) -> Declared {
         Declared { tab: tab.into(), name: name.into(), codecs: codecs.to_vec(), whep_failed: false, network_failure: false, watching }
+    }
+
+    #[test]
+    fn a_chat_text_is_one_line_within_300_and_never_blank() {
+        assert_eq!(clean_chat(" que\njogada\u{0007}! "), Some("que jogada !".into()));
+        assert_eq!(clean_chat("a\u{200B}b\u{202E}c\u{3164}"), Some("a b c".into()), "format characters and blank-looking letters");
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(clean_chat(family).as_deref(), Some(family), "an emoji sequence keeps its joiners");
+        for blank in ["", " \n\t ", "\u{200D}\u{0301}", "\u{2800}"] {
+            assert_eq!(clean_chat(blank), None, "{blank:?}");
+        }
+        assert!(clean_chat(&"x".repeat(MAX_CHAT)).is_some());
+        assert_eq!(clean_chat(&"x".repeat(MAX_CHAT + 1)), None);
+        assert_eq!(clean_chat(&"\u{1F600}".repeat(151)), None, "UTF-16 code units, as the pages count");
+    }
+
+    #[test]
+    fn a_rate_limit_lets_a_burst_through_per_sliding_window() {
+        let (mut limit, t0) = (RateLimit::default(), Instant::now());
+        for i in 0..CHAT_BURST {
+            assert!(limit.allow(CHAT_BURST, CHAT_WINDOW, t0 + Duration::from_millis(i as u64)), "{i}");
+        }
+        assert!(!limit.allow(CHAT_BURST, CHAT_WINDOW, t0 + Duration::from_secs(4)));
+        assert!(!limit.idle(CHAT_WINDOW, t0 + Duration::from_secs(4)));
+        assert!(limit.allow(CHAT_BURST, CHAT_WINDOW, t0 + CHAT_WINDOW), "the first one left the window");
+        assert!(!limit.allow(CHAT_BURST, CHAT_WINDOW, t0 + CHAT_WINDOW), "a refusal isn't counted, but the window is full again");
+        assert!(limit.idle(CHAT_WINDOW, t0 + CHAT_WINDOW * 2));
     }
 
     #[test]

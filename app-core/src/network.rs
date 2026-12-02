@@ -6,27 +6,35 @@
 //! under it: the page at `/<secret>`, its files at `/<secret>/static/`, WHEP at `/<secret>/direct`
 //! and the socket at `/api/ws/<secret>` (where page.js opens it). A request without it, or with a
 //! wrong one, gets an empty 404, the same as a path that doesn't exist.
+//!
+//! It also runs the room with no server (issue #28): the Viewers past the Name gate, the Live chat
+//! (kept in memory for the Live), Kick and Ban, and the limits: 15 Viewers per Live, signaling and
+//! chat rate-limited per address. A Ban matches the IP or the Browser mark only, so changing network
+//! or browser gets past it (accepted for v1). WHEP takes only the token of an open Viewer socket
+//! past the Name gate, so a Kick or a Ban cuts the media too, not only the page's goodwill.
 use crate::control::{Command, Event};
 use crate::direct::{self, Reader};
-use crate::local::{base32, close, file, not_found, same_secret, FILES};
+use crate::local::{base32, close, file, not_found, random_bytes, same_secret, FILES};
 use crate::protocol::{self, StreamState};
 use crate::reports::Report;
-use crate::room::{self, Declared};
+use crate::room::{self, ChatEntry, Declared, PublicBan, RateLimit, ToRoom};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
+use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 /// The port the listener asks for first; taken, any free one (a new Live is a new link anyway).
 pub const PORT: u16 = 8190;
@@ -38,10 +46,27 @@ const HELLO_WAIT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE: usize = 1 << 20;
 /// A WHEP offer (LIMITS.md): more is 413.
 const MAX_SDP: usize = 65_536;
-/// Viewer sockets at once (LIMITS.md, `maxViewerSockets`): one more closes with `FULL`.
-const MAX_SOCKETS: usize = 20;
+/// Viewers in one Live (live6ix's `maxViewers`): the 16th socket closes with `FULL`, which the
+/// Viewer page says in plain words.
+pub const MAX_VIEWERS: usize = 15;
+/// Signaling per address: WHEP offers and hang-ups and Viewer sockets opened, together, in
+/// `SIGNALING_WINDOW` (live6ix's `directPerMinute`); more get an empty 429.
+pub const SIGNALING: usize = 120;
+pub const SIGNALING_WINDOW: Duration = Duration::from_secs(60);
+/// Bans kept for the Live; the oldest goes first.
+pub const MAX_BANS: usize = 100;
+/// WHEP sessions kept per tab, for a Kick to cut: a page holds one at a time, so a ninth live one
+/// isn't the page, and the oldest is cut (live6ix's removal.js). Tabs kept: the least recent goes.
+const SESSIONS_PER_TAB: usize = 8;
+const MAX_TABS: usize = 256;
+/// `hello.browser`, the Browser mark (LIMITS.md).
+const MAX_BROWSER: usize = 64;
+/// Addresses the rate limits remember before they forget the idle ones.
+const MAX_ADDRESSES: usize = 1024;
 /// No viewer `hello` in time, or another message first.
 const NO_HELLO: u16 = 4400;
+/// Kicked or banned (after `removed`): the page shows why and doesn't reconnect.
+const REMOVED: u16 = 4403;
 const FULL: u16 = 4429;
 /// How long `end` waits for the Viewers to get their `ended`.
 const END_WAIT: Duration = Duration::from_secs(1);
@@ -69,31 +94,76 @@ struct Hub {
     reader: Option<Reader>,
     /// What the session was last told (`Command::Room`).
     room: Vec<Declared>,
+    /// This Live's bans, oldest first.
+    bans: Vec<Ban>,
+    /// The Live chat's last messages, with their tabs, and the last id given.
+    chat: VecDeque<ChatEntry>,
+    chat_id: u64,
+    /// Per address: chat sent, and signaling.
+    chat_rate: HashMap<IpAddr, RateLimit>,
+    signaling: HashMap<IpAddr, RateLimit>,
+    /// The WHEP sessions of each tab, the least recently used tab first.
+    sessions: Vec<(String, Vec<String>)>,
+}
+
+/// A ban, and what it matches: the IP and the Browser mark never leave the App.
+struct Ban {
+    public: PublicBan,
+    ip: IpAddr,
+    browser: Option<String>,
 }
 
 struct Socket {
     id: u64,
     out: mpsc::UnboundedSender<Out>,
+    /// Its last `capabilities`: none until the Name gate let it in. Its tab stays the first one's.
     declared: Option<Declared>,
+    ip: IpAddr,
+    browser: Option<String>,
+    /// What its WHEP offers carry (`hello_ok.token`).
+    token: String,
+    /// Kicked or banned: out of the room now, while its socket closes.
+    removed: bool,
 }
 
 enum Out {
     Text(String),
     /// The Live ends: `ended`, then the socket closes.
     End,
+    /// Kicked (`false`) or banned (`true`): `removed`, then the socket closes with `REMOVED`.
+    Removed(bool),
+}
+
+/// Why a Viewer can't join.
+enum Refused {
+    Banned,
+    Full,
 }
 
 impl Network {
     /// Binds every IPv4 interface on `port` (taken: any free port; 0: any) and serves until dropped
-    /// or `end`ed. The session's `events` give the Viewers their `state` and WHEP its MediaMTX;
-    /// the Viewers' declarations go to the session as `Command::Room`.
+    /// or `end`ed. The session's `events` give the Viewers their `state`, WHEP its MediaMTX and the
+    /// room the Host page's requests; the Viewers' declarations go to the session as `Command::Room`,
+    /// and what the Host pages hear of the room as `Command::Chat`, `Bans` and `Kicked`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {
         let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
             Err(_) if port != 0 => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?,
             bound => bound?,
         };
         let addr = listener.local_addr()?;
-        let hub = Hub { next: 0, sockets: Vec::new(), state: waiting(), reader: None, room: Vec::new() };
+        let hub = Hub {
+            next: 0,
+            sockets: Vec::new(),
+            state: waiting(),
+            reader: None,
+            room: Vec::new(),
+            bans: Vec::new(),
+            chat: VecDeque::new(),
+            chat_id: 0,
+            chat_rate: HashMap::new(),
+            signaling: HashMap::new(),
+            sessions: Vec::new(),
+        };
         let shared = Arc::new(Shared { secret: base32(SECRET_CHARS), commands, hub: Mutex::new(hub) });
         let app = Router::new()
             .route("/{secret}", get(viewer_page))
@@ -104,7 +174,7 @@ impl Network {
             .method_not_allowed_fallback(|| async { not_found() })
             .with_state(shared.clone());
         let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
         });
         let forward = tokio::spawn(forward(events, shared.clone()));
         Ok(Network { addr, shared, server, forward })
@@ -165,6 +235,17 @@ fn waiting() -> String {
     r#"{"type":"state","state":"waiting"}"#.into()
 }
 
+/// 256 random bits as 43 characters of base64url: a WHEP token, a ban's id.
+fn token() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(32))
+}
+
+/// The App's clock in ms since the epoch: a chat message's and a ban's `at`.
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 /// The `state` a Viewer gets (state-viewer.json, live-control's `viewerState`): `streaming` with
 /// the codec on air, `restarting` while it starts or Restarts (the page drops its WHEP and connects
 /// again on the next `streaming`), `waiting` otherwise (stopped, Replay only, an error).
@@ -176,8 +257,40 @@ fn viewer_state(state: &protocol::State) -> String {
     }
 }
 
-fn viewer_hello(text: &str) -> bool {
-    serde_json::from_str::<Value>(text).is_ok_and(|m| m["type"] == "hello" && m["role"] == "viewer")
+/// A viewer `hello` (hello-viewer.json): its Browser mark, when it carries one of 1 to 64 characters.
+/// None for anything else.
+fn viewer_hello(text: &str) -> Option<Option<String>> {
+    let m: Value = serde_json::from_str(text).ok()?;
+    if m["type"] != "hello" || m["role"] != "viewer" {
+        return None;
+    }
+    Some(m["browser"].as_str().filter(|b| (1..=MAX_BROWSER).contains(&b.chars().count())).map(String::from))
+}
+
+/// A `chat_send` (chat_send.json), cleaned; None for any other message, or an invalid or blank text.
+fn chat_send(text: &str) -> Option<Option<String>> {
+    let m: Value = serde_json::from_str(text).ok()?;
+    (m["type"] == "chat_send").then(|| m["text"].as_str().and_then(room::clean_chat))
+}
+
+/// A message as it goes on the wire, from its event.
+fn wire(event: &Event) -> String {
+    serde_json::to_string(event).expect("events serialize")
+}
+
+/// The query's `token`, if any.
+fn query_token(uri: &Uri) -> &str {
+    uri.query().unwrap_or_default().split('&').find_map(|pair| pair.strip_prefix("token=")).unwrap_or_default()
+}
+
+/// Counts one more `at` for `ip` in `limits`; false past `burst` per `window`. Idle addresses are
+/// forgotten once many are kept.
+fn allow(limits: &mut HashMap<IpAddr, RateLimit>, ip: IpAddr, burst: usize, window: Duration) -> bool {
+    let now = Instant::now();
+    if limits.len() >= MAX_ADDRESSES {
+        limits.retain(|_, limit| !limit.idle(window, now));
+    }
+    limits.entry(ip).or_default().allow(burst, window, now)
 }
 
 async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>) {
@@ -194,6 +307,7 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
                 }
             }
             Event::Reader(reader) => hub.reader = reader,
+            Event::ToRoom(request) => shared.to_room(&mut hub, request),
             _ => {}
         }
     }
@@ -204,19 +318,32 @@ impl Shared {
         same_secret(secret, &self.secret)
     }
 
-    /// A Viewer joins: `hello_ok`, the `state` and the `count`. None when the Live is full.
-    fn join(&self, out: mpsc::UnboundedSender<Out>) -> Option<u64> {
+    /// One more signaling request from `ip`; false past its rate.
+    fn signal(&self, ip: IpAddr) -> bool {
+        allow(&mut self.hub.lock().unwrap().signaling, ip, SIGNALING, SIGNALING_WINDOW)
+    }
+
+    /// A Viewer joins: `hello_ok` with its WHEP token, the `state`, the chat so far and the `count`.
+    /// Refused when a ban matches its IP or Browser mark, or when the Live is full.
+    fn join(&self, out: mpsc::UnboundedSender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
         let mut hub = self.hub.lock().unwrap();
-        if hub.sockets.len() >= MAX_SOCKETS {
-            return None;
+        if hub.bans.iter().any(|b| b.ip == ip || (browser.is_some() && b.browser == browser)) {
+            return Err(Refused::Banned);
         }
-        for text in [r#"{"type":"hello_ok"}"#.to_string(), hub.state.clone(), room::viewer_count(&hub.room, None)] {
+        if hub.sockets.iter().filter(|socket| !socket.removed).count() >= MAX_VIEWERS {
+            return Err(Refused::Full);
+        }
+        let token = token();
+        let history: Vec<ChatEntry> = hub.chat.iter().map(ChatEntry::for_viewers).collect();
+        let hello_ok = serde_json::json!({ "type": "hello_ok", "token": token }).to_string();
+        let history = serde_json::json!({ "type": "chat_history", "messages": history }).to_string();
+        for text in [hello_ok, hub.state.clone(), history, room::viewer_count(&hub.room, None)] {
             let _ = out.send(Out::Text(text));
         }
         hub.next += 1;
         let id = hub.next;
-        hub.sockets.push(Socket { id, out, declared: None });
-        Some(id)
+        hub.sockets.push(Socket { id, out, declared: None, ip, browser, token, removed: false });
+        Ok(id)
     }
 
     fn leave(&self, id: u64) {
@@ -225,37 +352,175 @@ impl Shared {
         self.changed(&mut hub);
     }
 
-    /// A Viewer's message: its `capabilities`, or its `playback` report while it declares
-    /// `watching` (issue #29); anything else is ignored (chat: #28).
+    /// A Viewer's message: its `capabilities` (the Name gate passed), its `playback` report while it
+    /// declares `watching` (issue #29), or its chat; anything else is ignored, and everything from a
+    /// socket being removed.
     fn take(&self, id: u64, text: &str) {
         let mut hub = self.hub.lock().unwrap();
+        let Some(index) = hub.sockets.iter().position(|socket| socket.id == id && !socket.removed) else { return };
         if let Some(report) = Report::parse(text) {
-            let watching = hub.sockets.iter().any(|socket| socket.id == id && socket.declared.as_ref().is_some_and(|d| d.watching));
-            if watching {
-                let _ = self.commands.send(Command::Report { socket: id, report });
+            if let Some(declared) = hub.sockets[index].declared.as_ref().filter(|d| d.watching) {
+                let _ = self.commands.send(Command::Report { socket: id, tab: declared.tab.clone(), report });
             }
             return;
         }
-        let Some(declared) = Declared::parse(text, &format!("c{id}")) else { return };
-        if let Some(socket) = hub.sockets.iter_mut().find(|socket| socket.id == id) {
-            socket.declared = Some(declared);
+        if let Some(said) = chat_send(text) {
+            if let Some(text) = said {
+                self.viewer_says(&mut hub, index, text);
+            }
+            return;
         }
+        let pinned = hub.sockets[index].declared.as_ref().map(|d| d.tab.clone());
+        let Some(mut declared) = Declared::parse(text, &format!("c{id}")) else { return };
+        // The page's tab is a constant for its life: a later one can't move what a Kick finds.
+        if let Some(tab) = pinned {
+            declared.tab = tab;
+        }
+        hub.sockets[index].declared = Some(declared);
         self.changed(&mut hub);
     }
 
     /// When what the Viewers declare changed: the session hears it, every Viewer gets its `count`.
+    /// A socket being removed is out of the room already.
     fn changed(&self, hub: &mut Hub) {
-        let room: Vec<Declared> = hub.sockets.iter().filter_map(|socket| socket.declared.clone()).collect();
+        let room: Vec<Declared> = hub.sockets.iter().filter(|socket| !socket.removed).filter_map(|socket| socket.declared.clone()).collect();
         if room == hub.room {
             return;
         }
         let _ = self.commands.send(Command::Room(room.clone()));
         hub.room = room;
-        for socket in &hub.sockets {
+        for socket in hub.sockets.iter().filter(|socket| !socket.removed) {
             let tab = socket.declared.as_ref().map(|d| d.tab.as_str());
             let _ = socket.out.send(Out::Text(room::viewer_count(&hub.room, tab)));
         }
     }
+
+    /// A Viewer's chat: only past the Name gate, under the name it declared, within its address's rate.
+    fn viewer_says(&self, hub: &mut Hub, index: usize, text: String) {
+        let socket = &hub.sockets[index];
+        let Some(declared) = &socket.declared else { return };
+        let (ip, name, tab) = (socket.ip, declared.name.clone(), declared.tab.clone());
+        if allow(&mut hub.chat_rate, ip, room::CHAT_BURST, room::CHAT_WINDOW) {
+            self.say(hub, ChatEntry { id: 0, at: 0, name, text, host: false, tab: Some(tab) });
+        }
+    }
+
+    /// One chat message to every Viewer and the Host pages, kept for whoever joins later.
+    fn say(&self, hub: &mut Hub, entry: ChatEntry) {
+        hub.chat_id += 1;
+        let entry = ChatEntry { id: hub.chat_id, at: epoch_ms(), ..entry };
+        hub.chat.push_back(entry.clone());
+        if hub.chat.len() > room::CHAT_HISTORY {
+            hub.chat.pop_front();
+        }
+        let text = wire(&Event::Chat(entry.for_viewers()));
+        for socket in hub.sockets.iter().filter(|socket| !socket.removed) {
+            let _ = socket.out.send(Out::Text(text.clone()));
+        }
+        let _ = self.commands.send(Command::Chat(entry));
+    }
+
+    /// The Host page's Kick, Ban, Unban or chat.
+    fn to_room(&self, hub: &mut Hub, request: ToRoom) {
+        match request {
+            ToRoom::Kick { id, ban } => self.kick(hub, &id, ban),
+            ToRoom::Unban { id } => {
+                let before = hub.bans.len();
+                hub.bans.retain(|b| b.public.id != id);
+                if hub.bans.len() != before {
+                    self.tell_bans(hub);
+                }
+            }
+            ToRoom::Say { text } => self.say(hub, ChatEntry { id: 0, at: 0, name: room::HOST_NAME.into(), text, host: true, tab: None }),
+        }
+    }
+
+    fn tell_bans(&self, hub: &Hub) {
+        let _ = self.commands.send(Command::Bans(hub.bans.iter().map(|b| b.public.clone()).collect()));
+    }
+
+    /// Every socket of the tab out now, with `removed`; their WHEP sessions cut; the Host pages hear
+    /// `kicked`. A Ban also keeps the IP and the Browser mark out for the rest of the Live, and takes
+    /// the same browser's other tabs; the IP alone takes nobody already in (a home network shares
+    /// one). A tab with no socket left does nothing.
+    fn kick(&self, hub: &mut Hub, tab: &str, ban: bool) {
+        let mut out: Vec<usize> = (0..hub.sockets.len()).filter(|&i| !hub.sockets[i].removed && hub.sockets[i].declared.as_ref().is_some_and(|d| d.tab == tab)).collect();
+        let Some(&first) = out.first() else { return };
+        let name = hub.sockets[first].declared.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        let mut tabs = vec![tab.to_string()];
+        if ban {
+            let browser = out.iter().find_map(|&i| hub.sockets[i].browser.clone());
+            hub.bans.push(Ban { public: PublicBan { id: token(), name: name.clone(), at: epoch_ms() }, ip: hub.sockets[first].ip, browser: browser.clone() });
+            if hub.bans.len() > MAX_BANS {
+                hub.bans.remove(0);
+            }
+            self.tell_bans(hub);
+            for (i, socket) in hub.sockets.iter().enumerate() {
+                if socket.removed || out.contains(&i) || browser.is_none() || socket.browser != browser {
+                    continue;
+                }
+                out.push(i);
+                if let Some(other) = socket.declared.as_ref().map(|d| &d.tab)
+                    && !tabs.contains(other)
+                {
+                    tabs.push(other.clone());
+                }
+            }
+        }
+        for &i in &out {
+            hub.sockets[i].removed = true;
+            let _ = hub.sockets[i].out.send(Out::Removed(ban));
+        }
+        let cut: Vec<String> = tabs.iter().flat_map(|t| take_sessions(&mut hub.sessions, t)).collect();
+        cut_sessions(hub.reader.clone(), cut);
+        let _ = self.commands.send(Command::Kicked { ids: tabs, name, ban });
+        self.changed(hub);
+    }
+
+    /// The tab of an open Viewer socket past the Name gate whose token this is.
+    fn tab_of(&self, token: &str) -> Option<String> {
+        let hub = self.hub.lock().unwrap();
+        let socket = hub.sockets.iter().find(|socket| !token.is_empty() && same_secret(token, &socket.token) && !socket.removed)?;
+        socket.declared.as_ref().map(|d| d.tab.clone())
+    }
+
+    /// A WHEP session under its tab, for a Kick; a tab's ninth is cut.
+    fn record_session(&self, tab: String, session: String) {
+        let mut hub = self.hub.lock().unwrap();
+        let mut sessions = take_sessions(&mut hub.sessions, &tab);
+        sessions.push(session);
+        let extra = sessions.len().saturating_sub(SESSIONS_PER_TAB);
+        let cut: Vec<String> = sessions.drain(..extra).collect();
+        hub.sessions.push((tab, sessions));
+        if hub.sessions.len() > MAX_TABS {
+            hub.sessions.remove(0);
+        }
+        cut_sessions(hub.reader.clone(), cut);
+    }
+
+    /// A session the page hung up on: nothing left to cut.
+    fn forget_session(&self, session: &str) {
+        for (_, sessions) in &mut self.hub.lock().unwrap().sessions {
+            sessions.retain(|s| s != session);
+        }
+    }
+}
+
+fn take_sessions(by_tab: &mut Vec<(String, Vec<String>)>, tab: &str) -> Vec<String> {
+    match by_tab.iter().position(|(t, _)| t == tab) {
+        Some(i) => by_tab.remove(i).1,
+        None => Vec::new(),
+    }
+}
+
+/// Ends these WHEP sessions in MediaMTX, in the background; one it no longer knows is done already.
+fn cut_sessions(reader: Option<Reader>, sessions: Vec<String>) {
+    let Some(reader) = reader.filter(|_| !sessions.is_empty()) else { return };
+    tokio::spawn(async move {
+        for session in sessions {
+            reader.endpoint.delete(&reader.path, &session).await;
+        }
+    });
 }
 
 async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<String>) -> Response {
@@ -280,14 +545,31 @@ async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Pa
 }
 
 /// A Viewer's WHEP offer, to MediaMTX's WHEP on loopback with its read secret; the answer comes back
-/// with a `Location` under the Link secret. No MediaMTX running: 404, as a path not ready.
-async fn offer(State(shared): State<Arc<Shared>>, Path(secret): Path<String>, body: Bytes) -> Response {
+/// with a `Location` under the Link secret. No MediaMTX running: 404, as a path not ready. Only with
+/// the `?token=` of an open Viewer socket past the Name gate, else 403 (the page tries again); past
+/// the address's signaling rate, 429. A socket kicked while MediaMTX answered gets its session cut.
+async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, uri: Uri, body: Bytes) -> Response {
+    if !shared.ours(&secret) {
+        return not_found();
+    }
+    if !shared.signal(peer.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let reader = shared.hub.lock().unwrap().reader.clone();
-    let Some(reader) = reader.filter(|_| shared.ours(&secret)) else { return not_found() };
+    let Some(reader) = reader else { return not_found() };
+    let token = query_token(&uri);
+    if shared.tab_of(token).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Ok(sdp) = String::from_utf8(body.to_vec()) else { return StatusCode::BAD_REQUEST.into_response() };
     let answer = reader.endpoint.offer(&reader.path, sdp).await;
     match (answer.sdp, answer.session) {
         (Some(sdp), Some(session)) if answer.status == 201 => {
+            let Some(tab) = shared.tab_of(token) else {
+                cut_sessions(Some(reader), vec![session]);
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            shared.record_session(tab, session.clone());
             let headers = [(header::CONTENT_TYPE, "application/sdp".to_string()), (header::LOCATION, format!("/{}/direct/{session}", shared.secret))];
             (StatusCode::CREATED, headers, sdp).into_response()
         }
@@ -296,29 +578,50 @@ async fn offer(State(shared): State<Arc<Shared>>, Path(secret): Path<String>, bo
 }
 
 /// A Viewer leaving: its WHEP session ends in MediaMTX.
-async fn hang_up(State(shared): State<Arc<Shared>>, Path((secret, session)): Path<(String, String)>) -> Response {
+async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path((secret, session)): Path<(String, String)>) -> Response {
+    if !shared.ours(&secret) || !direct::valid_session(&session) {
+        return not_found();
+    }
+    if !shared.signal(peer.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let reader = shared.hub.lock().unwrap().reader.clone();
-    let Some(reader) = reader.filter(|_| shared.ours(&secret) && direct::valid_session(&session)) else { return not_found() };
+    let Some(reader) = reader else { return not_found() };
+    shared.forget_session(&session);
     reader.endpoint.delete(&reader.path, &session).await;
     StatusCode::OK.into_response()
 }
 
-async fn socket(State(shared): State<Arc<Shared>>, Path(secret): Path<String>, upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Response {
+async fn socket(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Response {
     let (true, Ok(upgrade)) = (shared.ours(&secret), upgrade) else { return not_found() };
-    upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |ws| run_viewer(ws, shared))
+    if !shared.signal(peer.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |ws| run_viewer(ws, shared, peer.ip()))
 }
 
-/// One Viewer's socket, from its `hello` until either side closes or the Live ends.
-async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>) {
+/// The `removed` message (removed.json), then the close that tells the page not to come back.
+async fn remove(ws: &mut (impl SinkExt<Message> + Unpin), banned: bool) {
+    let _ = ws.send(Message::Text(serde_json::json!({ "type": "removed", "banned": banned }).to_string().into())).await;
+    close(ws, REMOVED).await;
+}
+
+/// One Viewer's socket, from its `hello` until either side closes, the Live ends or the Host page
+/// removes it.
+async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
     let hello = tokio::time::timeout(HELLO_WAIT, ws.recv()).await;
-    if !matches!(&hello, Ok(Some(Ok(Message::Text(t)))) if viewer_hello(t)) {
+    let Some(browser) = (match &hello {
+        Ok(Some(Ok(Message::Text(t)))) => viewer_hello(t),
+        _ => None,
+    }) else {
         close(&mut ws, NO_HELLO).await;
         return;
-    }
+    };
     let (out_tx, mut out) = mpsc::unbounded_channel();
-    let Some(id) = shared.join(out_tx) else {
-        close(&mut ws, FULL).await;
-        return;
+    let id = match shared.join(out_tx, ip, browser) {
+        Ok(id) => id,
+        Err(Refused::Banned) => return remove(&mut ws, true).await,
+        Err(Refused::Full) => return close(&mut ws, FULL).await,
     };
     let (mut sink, mut stream) = ws.split();
     loop {
@@ -328,6 +631,10 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>) {
                     if sink.send(Message::Text(text.into())).await.is_err() {
                         break;
                     }
+                }
+                Some(Out::Removed(banned)) => {
+                    remove(&mut sink, banned).await;
+                    break;
                 }
                 Some(Out::End) | None => {
                     let _ = sink.send(Message::Text(r#"{"type":"ended","reason":"app_closed"}"#.into())).await;
@@ -387,16 +694,44 @@ mod tests {
         }
     }
 
+    /// The next message `want` takes, skipping the others.
+    async fn until(ws: &mut Ws, want: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let m = next(ws).await;
+            if want(&m) || m.get("close").is_some() {
+                return m;
+            }
+        }
+    }
+
     async fn send(ws: &mut Ws, text: &str) {
         ws.send(tungstenite::Message::Text(text.into())).await.unwrap();
     }
 
-    async fn viewer(network: &Network) -> Ws {
-        let (base, secret) = parts(network);
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}/api/ws/{secret}", base.replace("http", "ws"))).await.unwrap();
-        send(&mut ws, &fixture("hello-viewer")).await;
-        assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "hello_ok" }));
+    /// A socket to the Viewer socket from `from` (127.0.0.2 is loopback too on Linux and Windows).
+    async fn connect(network: &Network, from: Ipv4Addr) -> Ws {
+        let (_, secret) = parts(network);
+        let tcp = tokio::net::TcpSocket::new_v4().unwrap();
+        tcp.bind(SocketAddr::new(IpAddr::V4(from), 0)).unwrap();
+        let stream = tcp.connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), network.port())).await.unwrap();
+        let url = format!("ws://127.0.0.1:{}/api/ws/{secret}", network.port());
+        let (ws, _) = tokio_tungstenite::client_async(url, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await.unwrap();
         ws
+    }
+
+    /// A Viewer past `hello`, from 127.0.0.1 with the fixture's Browser mark: its socket and WHEP token.
+    async fn viewer_with_token(network: &Network) -> (Ws, String) {
+        let mut ws = connect(network, Ipv4Addr::LOCALHOST).await;
+        send(&mut ws, &fixture("hello-viewer")).await;
+        let hello_ok = next(&mut ws).await;
+        assert_eq!(hello_ok["type"], "hello_ok");
+        let token = hello_ok["token"].as_str().unwrap().to_string();
+        assert!(token.len() == 43 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{token}");
+        (ws, token)
+    }
+
+    async fn viewer(network: &Network) -> Ws {
+        viewer_with_token(network).await.0
     }
 
     #[tokio::test]
@@ -441,10 +776,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_viewer_gets_the_state_its_count_and_the_end() {
+    async fn a_viewer_gets_the_state_the_chat_its_count_and_the_end() {
         let (network, events, mut commands) = started().await;
         let mut ws = viewer(&network).await;
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "state", "state": "waiting" }));
+        assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "chat_history", "messages": [] }));
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "count", "watching": 0, "viewers": [] }));
         send(&mut ws, &fixture("capabilities")).await;
         let Some(Command::Room(room)) = commands.recv().await else { panic!("the room") };
@@ -464,19 +800,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_watching_viewer_s_stats_reports_reach_the_session() {
+    async fn a_watching_viewer_s_stats_reports_reach_the_session_under_its_first_tab() {
         let (network, _events, mut commands) = started().await;
         let mut ws = viewer(&network).await;
         send(&mut ws, &fixture("playback")).await;
         send(&mut ws, &fixture("capabilities").replace(r#""watching": true"#, r#""watching": false"#)).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(room)) if !room[0].watching), "the report before it was dropped");
         send(&mut ws, &fixture("playback")).await;
-        send(&mut ws, &fixture("capabilities")).await;
-        assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room[0].watching), "nor one while it doesn't watch");
+        send(&mut ws, &fixture("capabilities").replace("1b9d6bcd", "another0")).await;
+        let Some(Command::Room(room)) = commands.recv().await else { panic!("the room") };
+        assert!(room[0].watching, "nor one while it doesn't watch");
+        assert_eq!(room[0].tab, "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "a later tab doesn't move the first");
         send(&mut ws, &fixture("playback")).await;
         let report = Report::parse(&fixture("playback")).unwrap();
-        let Some(Command::Report { socket, report: got }) = commands.recv().await else { panic!("the report") };
-        assert_eq!(got, report);
+        let Some(Command::Report { socket, tab, report: got }) = commands.recv().await else { panic!("the report") };
+        assert_eq!((got, tab.as_str()), (report, "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"));
         let mut other = viewer(&network).await;
         send(&mut other, &fixture("capabilities").replace("Dalua", "tavinho").replace("1b9d6bcd", "7c0e2f4a")).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(_))));
@@ -488,37 +826,81 @@ mod tests {
     #[tokio::test]
     async fn a_socket_must_say_hello_as_a_viewer() {
         let (network, _events, mut commands) = started().await;
-        let (base, secret) = parts(&network);
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}/api/ws/{secret}", base.replace("http", "ws"))).await.unwrap();
+        let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
         send(&mut ws, &fixture("hello-host").replace("HOST_KEY", "x")).await;
         assert_eq!(next(&mut ws).await, serde_json::json!({ "close": NO_HELLO }));
         assert!(commands.try_recv().is_err());
     }
 
+    /// WHEP takes only an open Viewer socket's token past the Name gate (issue #28), so a Kick cuts
+    /// the media too: the kicked tab's sessions end in MediaMTX, and its token admits nothing more.
     #[tokio::test]
-    async fn whep_goes_to_mediamtx_only_while_one_runs() {
+    async fn whep_goes_to_mediamtx_only_while_one_runs_and_with_a_viewers_token() {
         use crate::platform::testing::{FAKE_WHEP, FAKE_WHEP_SECRET, WHEP_REQUESTS};
-        let (network, events, _commands) = started().await;
+        let (network, events, mut commands) = started().await;
         let (base, secret) = parts(&network);
         let http = client();
-        assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no MediaMTX yet");
+        let (mut ws, token) = viewer_with_token(&network).await;
+        let post = |query: String, body: &'static str| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
+        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 404, "no MediaMTX yet");
         let path = "network-whep-test";
         events.send(Event::Reader(Some(Reader { endpoint: direct::Endpoint::new(0, *FAKE_WHEP, FAKE_WHEP_SECRET), path: path.into() }))).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let answer = http.post(format!("{base}/{secret}/direct?token=")).header("Content-Type", "application/sdp").body("v=0 offer").send().await.unwrap();
+        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "before the Name gate");
+        send(&mut ws, &fixture("capabilities")).await;
+        assert!(matches!(commands.recv().await, Some(Command::Room(_))));
+        for query in ["".to_string(), "?token=".into(), format!("?token={}", &token[1..]), format!("?token=x{}", &token[1..])] {
+            assert_eq!(post(query.clone(), "v=0").await.unwrap().status(), 403, "{query}");
+        }
+        let answer = post(format!("?token={token}"), "v=0 offer").await.unwrap();
         assert_eq!(answer.status(), 201);
         let location = answer.headers()["location"].to_str().unwrap().to_string();
         assert!(location.starts_with(&format!("/{secret}/direct/0b1c2d3e-")), "{location}");
         assert_eq!(answer.text().await.unwrap(), "v=0\r\no=- answer\r\n");
-        assert_eq!(http.post(format!("{base}/{secret}/direct")).body("refuse").send().await.unwrap().status(), 400, "MediaMTX's refusal, as it is: the codec");
+        assert_eq!(post(format!("?token={token}"), "refuse").await.unwrap().status(), 400, "MediaMTX's refusal, as it is: the codec");
         assert_eq!(http.delete(format!("{base}{location}")).send().await.unwrap().status(), 200);
-        let seen: Vec<_> = WHEP_REQUESTS.lock().unwrap().iter().filter(|r| r.path.starts_with(&format!("/{path}/"))).cloned().collect();
-        assert_eq!(seen.iter().map(|r| (r.method.as_str(), r.path.split('/').nth(2).unwrap())).collect::<Vec<_>>(), [("POST", "whep"), ("POST", "whep"), ("DELETE", "whep")]);
-        assert_eq!(seen[0].body, "v=0 offer");
-        assert!(seen.iter().all(|r| r.authorization.starts_with("Basic ")), "with MediaMTX's read secret");
-        assert_eq!(seen[2].path, format!("/{path}/whep/{}", location.rsplit('/').next().unwrap()));
+        let kept = post(format!("?token={token}"), "v=0 kept").await.unwrap();
+        let kept = kept.headers()["location"].to_str().unwrap().rsplit('/').next().unwrap().to_string();
+        let seen = || -> Vec<crate::platform::testing::WhepRequest> { WHEP_REQUESTS.lock().unwrap().iter().filter(|r| r.path.starts_with(&format!("/{path}/"))).cloned().collect() };
+        assert_eq!(seen().iter().map(|r| (r.method.as_str(), r.path.split('/').nth(2).unwrap())).collect::<Vec<_>>(), [("POST", "whep"), ("POST", "whep"), ("DELETE", "whep"), ("POST", "whep")]);
+        assert_eq!(seen()[0].body, "v=0 offer");
+        assert!(seen().iter().all(|r| r.authorization.starts_with("Basic ")), "with MediaMTX's read secret");
+        assert_eq!(seen()[2].path, format!("/{path}/whep/{}", location.rsplit('/').next().unwrap()));
+
+        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
+        assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
+        for _ in 0..100 {
+            if seen().len() == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(seen().last().map(|r| (r.method.clone(), r.path.clone())), Some(("DELETE".into(), format!("/{path}/whep/{kept}"))), "the Kick cut the session the page kept");
+        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "and its token admits nothing more");
         events.send(Event::Reader(None)).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "MediaMTX stopped");
+        assert_eq!(post(String::new(), "v=0").await.unwrap().status(), 404, "MediaMTX stopped");
+    }
+
+    /// Signaling is rate-limited per address (issue #28): WHEP offers and hang-ups and Viewer
+    /// sockets opened, together; another address keeps its own count.
+    #[tokio::test]
+    async fn signaling_past_its_rate_gets_429_per_address() {
+        let (network, _events, _commands) = started().await;
+        let (base, secret) = parts(&network);
+        let http = client();
+        for _ in 0..SIGNALING - 1 {
+            assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no MediaMTX: counted all the same");
+        }
+        let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
+        send(&mut ws, &fixture("hello-viewer")).await;
+        assert_eq!(next(&mut ws).await["type"], "hello_ok", "the socket was the last one in the minute");
+        assert_eq!(http.delete(format!("{base}/{secret}/direct/0b1c2d3e")).send().await.unwrap().status(), 429);
+        assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 429);
+        let refused = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/api/ws/{secret}", network.port())).await;
+        assert!(matches!(refused, Err(tungstenite::Error::Http(r)) if r.status() == 429), "the socket too");
+        let mut elsewhere = connect(&network, Ipv4Addr::new(127, 0, 0, 2)).await;
+        send(&mut elsewhere, &fixture("hello-viewer")).await;
+        assert_eq!(next(&mut elsewhere).await["type"], "hello_ok", "another address");
     }
 }

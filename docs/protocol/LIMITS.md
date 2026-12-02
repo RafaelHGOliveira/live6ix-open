@@ -33,10 +33,12 @@ The App serves the Viewers itself: `app-core/src/network.rs`, on every IPv4 inte
 |---|---|
 | Link | `http://<LAN address>:<port>/<secret>`. The Link secret is 26 chars of `[a-z2-7]` (130 bits from the OS's CSPRNG), new for each Live, compared in constant time |
 | Routes | `GET /<secret>` the Viewer page (its `/static/` references rewritten to `/<secret>/static/`), `GET /<secret>/static/<file>`, `POST /<secret>/direct` and `DELETE /<secret>/direct/<session>` (WHEP), `GET /api/ws/<secret>` (the Viewer socket). Anything else, a wrong or missing secret, or another method: 404 with an empty body |
-| WHEP | the offer (≤ 65 536 bytes, more → 413) goes to MediaMTX's WHEP on 127.0.0.1 with its read secret; a 201 comes back with `Location: /<secret>/direct/<session>`, any other status as MediaMTX gave it, with an empty body; 404 while no MediaMTX runs. `?token=` is ignored |
-| `hello` | the first message, within 5 s, `role: "viewer"`; anything else closes with 4400. Then `hello_ok`, the Viewer `state`, the Viewer `count`. A 21st socket closes with 4429 |
-| viewer → App | `capabilities` (below): every socket's last one is the room (`Command::Room`): Auto's Audience is what all of them declare (none: nothing restricts), and the host gets `count` and `viewers` from it. Anything else is ignored |
-| App → viewer | `state` (`state-viewer.json`): `streaming` with `codec`, `restarting` while it starts or Restarts, `waiting` otherwise (stopped, Replay only, error); sent when it changes. `count` (Viewer `count`, below) when the room changes. At End stream, `ended` with `reason: "app_closed"`, then close 1000 |
+| WHEP | the offer (≤ 65 536 bytes, more → 413) goes to MediaMTX's WHEP on 127.0.0.1 with its read secret; a 201 comes back with `Location: /<secret>/direct/<session>`, any other status as MediaMTX gave it, with an empty body; 404 while no MediaMTX runs. `?token=` must be an open Viewer socket's (`hello_ok.token`) that has passed the Name gate (sent `capabilities`) and isn't being removed, else 403 with an empty body (the page tries again); a 201 for a socket kicked meanwhile is cut and answered 403 (issue #28) |
+| Signaling | `POST /<secret>/direct`, `DELETE /<secret>/direct/<session>` and `GET /api/ws/<secret>` together: 120 a minute per client IP (`network::SIGNALING`, live6ix's `directPerMinute`); more → 429 with an empty body |
+| `hello` | the first message, within 5 s, `role: "viewer"`, `browser` (the Browser mark) optional, 1–64 chars (longer: none); anything else closes with 4400. A ban matching the IP or the mark: `removed {banned: true}`, close 4403. The Live already holding 15 Viewers (`network::MAX_VIEWERS`, live6ix's `maxViewers`): close 4429, which the Viewer page says in plain words ("This live is full: 15 viewers at most.") Else `hello_ok` with `token` (43 chars base64url, one per socket, for WHEP), the Viewer `state`, `chat_history` (as to a viewer, below), the Viewer `count` |
+| viewer → App | `capabilities` (below): the Name gate passed; every socket's last one is the room (`Command::Room`): Auto's Audience is what all of them declare (none: nothing restricts), and the host gets `count` and `viewers` from it. The socket's tab is its first `capabilities`' (a later one can't move it). `playback` while it declares `watching` (below). `chat_send` (Live chat, below). Anything else is ignored, and everything from a socket being removed |
+| App → viewer | `state` (`state-viewer.json`): `streaming` with `codec`, `restarting` while it starts or Restarts, `waiting` otherwise (stopped, Replay only, error); sent when it changes. `count` (Viewer `count`, below) when the room changes. `chat` (below). `removed` then close 4403 on a Kick or Ban. At End stream, `ended` with `reason: "app_closed"`, then close 1000 |
+| host → App, room | `kick`, `unban` and `chat_send` from a Host page (local listener) go through the session (`Command::ToRoom`, `Event::ToRoom`) to this listener; `chat`, `bans` and `kicked` come back (`Command::Chat`, `Bans`, `Kicked`) to every Host page. A Host page that joins gets `bans` (`[]` without any) and `chat_history` after the kept messages |
 
 ## `inventory` (app → control)
 
@@ -136,13 +138,15 @@ own arrival). Viewers never get it.
 Sent every 2 s while the viewer's WHEP plays, each over the 2 s since the last (issue #29). The App
 takes it only from a socket whose last `capabilities` declared `watching`, and keeps each socket's
 last one: Auto-lower counts the sockets that reported within 6 s (`app-core/src/reports.rs`). Never forwarded as is: hosts see the last minute's `freezes` and
-`freezeMs` per tab in `viewers`.
+`freezeMs` per tab in `viewers`, with the Freeze cause (`app-core/src/causes.rs`, issue #28).
 
-The host `count` (control → host page or host app with `host: true`) always carries `upstream`
-(freeze-causes spec 3.2): `null`, or when every viewer that reported froze in the last 60 s and the
+The host `count` (control → host page or host app with `host: true`) carries `upstream`
+(freeze-causes spec 3.2): absent or `null`, or when every tab's last report (within 6 s) froze and the
 host's side explains it, `{ kind: "upload", blocked }` (integer %, 25–100) or
 `{ kind: "encoder", fps, target }` (`fps` one decimal, `target` the config's
-fps). Readers ignore a `kind` they don't know; the app keeps it as sent.
+fps), judged on the transmitter's samples since the oldest of those reports began, under what is on
+air now. Readers ignore a `kind` they don't know. The App names it itself (`causes.rs`, issue #28);
+with no relay, live6ix's `server` kind (the relay's discards) is never sent.
 
 ## Host thumbnail (spec 2026-10-09-host-thumbnail 3)
 
@@ -168,8 +172,8 @@ fps). Readers ignore a `kind` they don't know; the app keeps it as sent.
 
 ## `viewers` (control → host page, or host app with `host: true`)
 
-One entry `{id, name, watching}` (plus optional `freezes`, integer, and `freezeMs`, integer ms: the last minute's freezes from the tab's `playback` reports; absent until one arrives) per `tab`, in order of first appearance; two sockets of one tab are
-one entry. With `freezes` above 0, an entry may carry `cause` (freeze-causes spec 3.1): `{ kind: "pc", decodeMs }` (the window's worst, one decimal) or `{ kind: "network", lost }` (integer); readers ignore a `kind` they don't know. At most 20 entries (`maxViewerSockets`), names as `capabilities.name` after cleaning. Sent when the list
+One entry `{id, name, watching}` (plus optional `freezes`, integer, and `freezeMs`, integer ms: the last minute's freezes from the tab's `playback` reports; absent until one with `freezes` arrives) per `tab`, in order of first appearance; two sockets of one tab are
+one entry. With `freezes` above 0, an entry may carry `cause` (freeze-causes spec 3.1), judged only on the minute's reports under what is on air now (the config and the codec): `{ kind: "pc", decodeMs }` (the window's worst, one decimal, rounded above one frame's time `1000 / config.fps`, and frames dropped) or else `{ kind: "network", lost }` (integer, above 0); readers ignore a `kind` they don't know. At most 20 entries (`maxViewerSockets`), names as `capabilities.name` after cleaning. Sent when the list
 changes (batched over 250 ms) and to a host page or host app that joins.
 
 ## Viewer `count` (control → viewer page)
@@ -182,14 +186,22 @@ differ for a tick: the number comes from MediaMTX, the names from the pages (Raf
 
 ## Kick and ban (kick-ban spec 3)
 
+The App runs them itself (`app-core/src/network.rs`, issue #28). A Kick takes every socket of the
+tab out now (`removed`, close 4403, its WHEP sessions cut in MediaMTX, its token dead), and a reload
+brings the Viewer back. A Ban does the same and keeps out, for the rest of the Live, any new socket
+from the same IP or with the same Browser mark; it also takes the same Browser mark's other open tabs,
+while a socket already in that shares only the IP stays (a home network shares one). **A Ban is easy
+to dodge:** another network (mobile data instead of the Wi-Fi) together with another browser or a
+private window gets past it. Accepted for v1; the Host page's room card says so.
+
 | What | Limit | Who keeps it |
 |---|---|---|
-| `kick` (host page → control) | `id` 1–64 chars (a `viewers` tab); `ban` boolean; never forwarded to the app | server checks |
-| `unban` (host page → control) | `id` 1–64 chars (a `bans` entry) | server checks |
-| `bans` (control → host page) | at most 100 entries (`MAX_BANS`, oldest dropped); `{id, name, at}`, never the IP or browser mark; not sent to the app | server |
-| `kicked` (control → host page) | `ids` the tabs removed (the kicked one first), `name`, `ban`; only after a kick that removed a socket; not sent to the app | server |
-| `removed` (control → viewer) | `banned` boolean; always followed by close 4403 | server |
-| ids kept per tab | at most 8 per tab (a 9th cuts the oldest), at most 256 tabs | server (`removal.js`) |
+| `kick` (host page → App) | `id` 1–64 chars (a `viewers` tab); `ban` boolean; anything else ignored. A tab with no socket left does nothing | `local.rs` checks |
+| `unban` (host page → App) | `id` 1–64 chars (a `bans` entry); an unknown one does nothing | `local.rs` checks |
+| `bans` (App → host page) | at most 100 entries (`network::MAX_BANS`, oldest dropped); `{id, name, at}`, never the IP or browser mark | `network.rs` |
+| `kicked` (App → host page) | `ids` the tabs removed (the kicked one first), `name`, `ban`; only after a kick that removed a socket | `network.rs` |
+| `removed` (App → viewer) | `banned` boolean; always followed by close 4403 | `network.rs` |
+| WHEP sessions kept per tab | at most 8 per tab (a 9th cuts the oldest), at most 256 tabs | `network.rs` |
 
 ## `rejected` (control → host)
 
@@ -200,13 +212,16 @@ answer, since the page redraws its settings form on a `rejected`.
 
 ## Live chat (spec 2026-10-14-live-chat)
 
+The App holds the chat itself, in memory for the Live (`network.rs`, issue #28): the limits below
+are the App's, `local.rs` for the Host pages' and `network.rs` for the Viewers'. The Host page's name
+is "Host" (no login). Nothing of it is written to disk.
+
 `chat_send` (viewer or host page → control, `chat_send.json`): `text`, 1 to 300 UTF-16 code units
 (`MAX_CHAT`, `public/chat.js`). The server cleans it (`cleanChat`: line breaks, control and format
 characters and odd spaces become spaces, then trim; the zero-width joiners and tag characters of
 emoji sequences stay) and drops it when blank, from a viewer that hasn't sent `capabilities` yet,
 from a socket being closed, or past 5 per 5 s (`CHAT_BURST`, `CHAT_WINDOW_MS`) per IP for viewers
-(their sockets share it, a reopened one too) and per socket for host pages, with a `logLimited` line
-without the text. The pages hold back the same 5 over 6 s (`CHAT_PAGE_WINDOW_MS`: they count send
+(their sockets share it, a reopened one too) and per socket for host pages, without a word. The pages hold back the same 5 over 6 s (`CHAT_PAGE_WINDOW_MS`: they count send
 times, the server arrival times). An invalid `chat_send` gets no answer, from a host page either (no
 `rejected`: the host page redraws its settings form on one). The app's role can't send it and never
 receives chat.
@@ -220,8 +235,8 @@ counter for the whole process (only increasing, continuing past the restored one
 
 `chat_history` (control → a joining viewer or host, after `hello_ok` and `state`,
 `chat_history.json`): `messages`, the last 100 (`CHAT_HISTORY`) of the session, oldest first, each a
-`chat` without `type` (`tab` only to a host); `[]` when empty. Kept in memory and in the restart snapshot, so an
-orderly restart of live-control keeps it.
+`chat` without `type` (`tab` only to a host); `[]` when empty. In the App it is kept in memory only:
+it ends with the Live.
 
 ## WHEP (`POST /<id>/direct`)
 
@@ -242,6 +257,9 @@ orderly restart of live-control keeps it.
 | Sockets without `hello` yet, all sessions | 50; more get HTTP 503 at the upgrade | `maxPendingSockets` |
 | WHEP viewers per session (preview not counted) | 15 | `maxViewers` |
 
+In the App (issue #28) one limit replaces these: 15 Viewer sockets per Live past `hello`
+(`network::MAX_VIEWERS`), the 16th closed with 4429; WHEP needs one of their tokens.
+
 ## Close codes
 
 | Code | Meaning | Page |
@@ -251,5 +269,5 @@ orderly restart of live-control keeps it.
 | 4401 | wrong token or key | host page falls back to viewer |
 | 4403 | removed by the host (after `removed`): kicked or banned | viewer: final, no reconnect |
 | 4404 | no such session | final |
-| 4429 | room full, or too many sockets from one IP | final |
+| 4429 | room full (in the App: the Live holds 15 Viewers), or too many sockets from one IP | final: "This live is full: 15 viewers at most." |
 | other (1001, 1006…) | network, Caddy reload, server going away | page reconnects with growing waits |

@@ -3,7 +3,7 @@
 use crate::direct::Reader;
 use crate::preview::Still;
 use crate::reports::Report;
-use crate::room::Declared;
+use crate::room::{ChatEntry, Declared, PublicBan, ToRoom};
 use crate::protocol::{HostCount, Inventory, State, StreamConfig, Viewer};
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -27,8 +27,18 @@ pub enum Command {
     /// Every Viewer socket's last `capabilities`, in the order they joined (`network`, issue #27):
     /// Auto's Audience and the host `count` and `viewers`.
     Room(Vec<Declared>),
-    /// A watching Viewer socket's stats report (`network`, issue #29): Auto-lower's signal.
-    Report { socket: u64, report: Report },
+    /// A watching Viewer socket's stats report (`network`, issue #29): Auto-lower's signal, and the
+    /// Freeze cause of its tab (issue #28).
+    Report { socket: u64, tab: String, report: Report },
+    /// The Host page's Kick, Ban, Unban or chat (`local`, issue #28): the session hands it to the
+    /// network listener as `Event::ToRoom`.
+    ToRoom(ToRoom),
+    /// A chat message the room took (`network`): to the Host pages as `Event::Chat`.
+    Chat(ChatEntry),
+    /// This Live's bans, after a change (`network`): to the Host pages as `Event::Bans`.
+    Bans(Vec<PublicBan>),
+    /// A Kick or Ban removed these tabs (`network`): to the Host pages as `Event::Kicked`.
+    Kicked { ids: Vec<String>, name: String, ban: bool },
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the
@@ -78,6 +88,15 @@ pub enum Event {
     /// The preview's latest still (spec 5.4). Never printed: a JPEG is no stdout line.
     #[serde(skip)]
     Thumbnail(Still),
+    /// One chat message (chat-host.json), for the Host pages and the headless stdout.
+    Chat(ChatEntry),
+    /// This Live's bans (bans.json).
+    Bans { bans: Vec<PublicBan> },
+    /// A Kick or Ban took these tabs out (kicked.json): the Host page's Presence log line.
+    Kicked { ids: Vec<String>, name: String, ban: bool },
+    /// The Host page's Kick, Ban, Unban or chat, for the network listener. Never printed nor sent.
+    #[serde(skip)]
+    ToRoom(ToRoom),
 }
 
 /// Both ends a session gets: the commands it takes, the events it tells.
@@ -134,5 +153,20 @@ mod tests {
         assert_eq!(serde_json::to_value(Event::ClipsFolder { path: "C:\\Users\\ana\\Videos\\Live6ix".into() }).unwrap(), serde_json::json!({ "type": "clips_folder", "path": "C:\\Users\\ana\\Videos\\Live6ix" }));
         let still = crate::preview::Still { source: crate::protocol::Source::Monitor { index: 0 }, jpeg: None, at: 0 };
         assert!(serde_json::to_value(Event::Thumbnail(still)).is_err(), "a still is never a stdout line");
+        assert!(serde_json::to_value(Event::ToRoom(ToRoom::Unban { id: "x".into() })).is_err(), "nor a Host page's request");
+    }
+
+    #[test]
+    fn the_rooms_events_serialize_as_their_wire_messages() {
+        let chat = ChatEntry { id: 17, at: 1760450000000, name: "Dalua".into(), text: "que jogada".into(), host: false, tab: Some("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into()) };
+        assert_eq!(serde_json::to_value(Event::Chat(chat.clone())).unwrap(), value("chat-host"));
+        assert_eq!(serde_json::to_value(Event::Chat(chat.for_viewers())).unwrap(), value("chat"), "a Viewer never gets the tab");
+        let host = ChatEntry { id: 16, at: 1760449990000, name: "Rafael".into(), text: "bora".into(), host: true, tab: None };
+        assert_eq!(serde_json::to_value(&host).unwrap(), value("chat_history")["messages"][0]);
+        let bans: Vec<PublicBan> = value("bans")["bans"].as_array().unwrap().iter().map(|b| PublicBan { id: b["id"].as_str().unwrap().into(), name: b["name"].as_str().unwrap().into(), at: b["at"].as_u64().unwrap() }).collect();
+        assert_eq!(serde_json::to_value(Event::Bans { bans }).unwrap(), value("bans"));
+        let kicked = value("kicked");
+        let ids = kicked["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect();
+        assert_eq!(serde_json::to_value(Event::Kicked { ids, name: "Dalua".into(), ban: true }).unwrap(), kicked);
     }
 }
