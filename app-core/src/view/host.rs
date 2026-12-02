@@ -150,7 +150,7 @@ impl HostView {
             }
             Event::Thumbnail(still) => self.still = Some(still),
             // The result reaches the Card through `Ui::warn`; this screen has no Replay (#33, parked).
-            Event::ReplayResult { .. } | Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Link { .. } | Event::Reader(_) => {}
+            Event::ReplayResult { .. } | Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Link { .. } | Event::Reach(_) | Event::Reader(_) => {}
             // The Live chat, Kick and Ban are the Host page's (issue #28).
             Event::Chat(_) | Event::Bans { .. } | Event::Kicked { .. } | Event::ToRoom(_) => {}
         }

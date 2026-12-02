@@ -108,6 +108,7 @@ struct Hub {
     count: Option<String>,
     viewers: Option<String>,
     link: Option<String>,
+    reach: Option<String>,
     /// This Live's last `bans`, and its last chat messages (issue #28): a page that joins gets both.
     bans: Option<String>,
     chat: VecDeque<ChatEntry>,
@@ -208,6 +209,7 @@ fn wire(event: &Event) -> Option<(Option<&'static str>, String)> {
         Event::Count(_) => Some("count"),
         Event::Viewers { .. } => Some("viewers"),
         Event::Link { .. } => Some("link"),
+        Event::Reach(_) => Some("reach"),
         Event::Bans { .. } => Some("bans"),
         Event::Stats { .. } | Event::ReplayResult { .. } | Event::Chat(_) | Event::Kicked { .. } => None,
         Event::Thumbnail(still) => return preview::to_page(still).map(|m| (None, serde_json::to_string(&m).expect("messages serialize"))),
@@ -230,6 +232,7 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
             Some("count") => hub.count = Some(text.clone()),
             Some("viewers") => hub.viewers = Some(text.clone()),
             Some("link") => hub.link = Some(text.clone()),
+            Some("reach") => hub.reach = Some(text.clone()),
             Some("bans") => hub.bans = Some(text.clone()),
             _ => {}
         }
@@ -272,7 +275,7 @@ impl Shared {
     fn join(&self, page: mpsc::UnboundedSender<Out>) -> u64 {
         let mut hub = self.hub.lock().unwrap();
         let _ = page.send(Out::Text(r#"{"type":"hello_ok"}"#.into()));
-        for kept in [&hub.inventory, &hub.state, &hub.count, &hub.viewers, &hub.link].into_iter().flatten() {
+        for kept in [&hub.inventory, &hub.state, &hub.count, &hub.viewers, &hub.link, &hub.reach].into_iter().flatten() {
             let _ = page.send(Out::Text(kept.clone()));
         }
         let bans = hub.bans.clone().unwrap_or_else(|| r#"{"type":"bans","bans":[]}"#.into());
@@ -582,6 +585,9 @@ mod tests {
         events.send(Event::ClipsFolder { path: "C:\\clips".into() }).unwrap();
         let link: Value = serde_json::from_str(&fixture("link")).unwrap();
         events.send(Event::Link { url: link["url"].as_str().unwrap().into() }).unwrap();
+        let lan = crate::reach::Link { path: crate::reach::Path::Lan, url: link["url"].as_str().unwrap().into() };
+        let reach = crate::reach::State { reach: crate::reach::Scope::Lan, text: crate::reach::LAN_TEXT.into(), tried: vec![], links: vec![lan], checks: None };
+        events.send(Event::Reach(reach)).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut ws = hello(&local).await;
         assert_eq!(next(&mut ws).await["type"], "inventory");
@@ -589,6 +595,8 @@ mod tests {
         wire["connected"] = Value::Bool(true);
         assert_eq!(next(&mut ws).await, wire, "the state, with the App connected");
         assert_eq!(next(&mut ws).await, link, "the viewer link, for the link field");
+        let reach = next(&mut ws).await;
+        assert_eq!((&reach["type"], &reach["text"], &reach["links"][0]["url"]), (&"reach".into(), &"Only people on this Wi-Fi can watch".into(), &link["url"]), "the Reach, for the text by the link");
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "bans", "bans": [] }), "no ban yet");
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "chat_history", "messages": [] }));
         assert_eq!(commands.recv().await, Some(Command::Visible(true)), "a page starts visible");

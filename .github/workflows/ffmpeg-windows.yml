@@ -1,43 +1,34 @@
-# Spec 2026-10-14-own-ffmpeg-build-design.md section 7: the Windows app's FFmpeg, built on Linux (1x
-# minutes) inside Debian forky and published as a release of this repo. A release is only used once
-# Rafael's PC has checked it and app/ffmpeg/release.txt names it (section 8), so adopting one (that
-# file, ffmpeg.exe.sha256) or changing fetch.ps1 doesn't rebuild, and neither does merging the branch
-# that built it into main.
+# The App's ffmpeg.exe (ADR 0004), built on Linux (1x minutes) inside the pinned Debian forky
+# container of app/ffmpeg/container.txt, from upstream's sources pinned in app/ffmpeg/sources.txt.
+# It publishes nothing: the run's artifacts are what the release script (#39) attaches to a release.
+#   ffmpeg-exe:    ffmpeg.exe, ffmpeg.exe.sha256, LICENSE.txt, buildconf.txt
+#   ffmpeg-source: ffmpeg-source.tar and ffmpeg-source.tar.sha256, the Corresponding Source
+#                  (app/ffmpeg/pack-source.sh; its README.md says how to rebuild)
+# Two runs from the same commit should give the same ffmpeg.exe.sha256 (build.sh says how).
 name: ffmpeg-windows
-# By hand only until #36 rebuilds it from sources this repo publishes (ADR 0004).
+# By hand only: Actions minutes are limited while the repo is private.
 on:
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      # ~360 MB of sources (opus's packed tree is 268 MB), from the URLs in sources.txt. They are
-      # fetched and checked here, outside the build, and cached at once, so a failing build doesn't
-      # download them again.
+      # ~570 MB of sources (AMF's archive is 398 MB), fetched and checked here, outside the build,
+      # and cached at once, so a failing build doesn't download them again.
       - id: sources-cache
         uses: actions/cache/restore@v4
         with:
           path: ffbuild-sources
           key: ffmpeg-sources-${{ hashFiles('app/ffmpeg/sources.txt') }}
       - name: Sources
-        run: |
-          mkdir -p ffbuild-sources
-          grep -v '^#' app/ffmpeg/sources.txt | while read -r url sha; do
-            [ -n "$url" ] || continue
-            f="ffbuild-sources/${url##*/}"
-            if [ ! -f "$f" ]; then
-              curl -fsSL -o "$f.part" "$url"
-              mv "$f.part" "$f"
-            fi
-            echo "$sha  $f" | sha256sum -c --quiet -
-          done
+        run: bash app/ffmpeg/fetch-sources.sh ffbuild-sources
       - if: steps.sources-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -46,15 +37,29 @@ jobs:
       - name: Build in Debian forky
         run: >-
           docker run --rm -v "$PWD:/repo" -w /repo -e FFBUILD_SOURCES=/repo/ffbuild-sources
-          debian:forky@sha256:716a7ceeaf1557c357a3c484839176dab750fbda0c5d0530dbbb18f94ccf826b
-          bash app/ffmpeg/build.sh
+          "$(cat app/ffmpeg/container.txt)" bash app/ffmpeg/build.sh
       - run: sudo chown -R "$(id -u):$(id -g)" app/ffmpeg/out
-      - name: Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="ffmpeg-${GITHUB_SHA::7}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" \
-            --notes "app/ffmpeg at $GITHUB_SHA ($GITHUB_REF_NAME). Not used until app/ffmpeg/release.txt names it." \
-            app/ffmpeg/out/ffmpeg.exe app/ffmpeg/out/LICENSE.txt app/ffmpeg/out/ffmpeg.exe.sha256 app/ffmpeg/out/buildconf.txt
-          echo "release: $tag"
+      - name: Corresponding Source
+        run: bash app/ffmpeg/pack-source.sh ffbuild-sources source-out/ffmpeg-source.tar
+      - run: cat app/ffmpeg/out/ffmpeg.exe.sha256 source-out/ffmpeg-source.tar.sha256
+      # Kept a week: the source is ~570 MB of a private repo's artifact storage, and the release
+      # attaches its own copy.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-exe
+          path: |
+            app/ffmpeg/out/ffmpeg.exe
+            app/ffmpeg/out/ffmpeg.exe.sha256
+            app/ffmpeg/out/LICENSE.txt
+            app/ffmpeg/out/buildconf.txt
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-source
+          path: |
+            source-out/ffmpeg-source.tar
+            source-out/ffmpeg-source.tar.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

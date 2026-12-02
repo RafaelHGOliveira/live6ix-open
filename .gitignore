@@ -7,3 +7,4 @@ target/
 !app-core/tests/fixtures/manifest-signed.key
 app/ffmpeg/out/
 ffbuild-sources/
+source-out/

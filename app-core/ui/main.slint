@@ -143,6 +143,8 @@ export component AppWindow inherits Window {
     in property <string> detail;
     in property <string> tone: "muted"; // muted | live | warning
     in property <string> viewer;
+    // Who can watch (the Reach text), above the viewer link.
+    in property <string> reach;
     // The link rows show only once the core has the links: an empty row's Copy or Open acts on nothing.
     in property <bool> viewer-shown;
     in property <bool> host-shown;
@@ -260,6 +262,11 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                 }
+            }
+            if root.reach != "": Text {
+                text: root.reach;
+                color: Palette.text;
+                wrap: word-wrap;
             }
             if root.viewer-shown: LinkRow {
                 label: "Viewer link";
