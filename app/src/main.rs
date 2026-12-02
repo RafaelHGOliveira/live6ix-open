@@ -3,7 +3,8 @@ use screen_share::app::{self, Env};
 use screen_share::control::{self, Control, Event};
 use screen_share::local::Local;
 use screen_share::network::{self, Network};
-use screen_share::{bundled, config, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
+use screen_share::reach::{self, Reach};
+use screen_share::{bundled, config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -112,10 +113,12 @@ async fn run() -> ExitCode {
         });
         page_events
     };
-    // Every event to both listeners: the Host pages' and the Viewers' (issue #27).
+    // Every event to both listeners, the Host pages' and the Viewers' (issue #27), and to the Reach
+    // module, whose MediaMTX mapping follows MediaMTX (issue #31).
     let (to_local, local_events) = tokio::sync::mpsc::unbounded_channel();
     let (to_network, network_events) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network]));
+    let (to_reach, reach_events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network, to_reach]));
     let local = match Local::start(0, local_events, commands_tx.clone()).await {
         Ok(local) => local,
         Err(e) => {
@@ -140,8 +143,12 @@ async fn run() -> ExitCode {
     } else {
         let _ = events.send(Event::HostPage { url: host });
     }
-    // The Host page shows it with Copy; headless prints it.
-    let _ = events.send(Event::Link { url: link });
+    // Who can watch (issues #30, #31): the Card and the Host page show the Reach text and the link
+    // to send (the internet's once the Mapped path holds, else the LAN's), which follows a network
+    // change; headless prints both. `reach.stop()` below removes the router's mappings.
+    let reach = Reach::start(reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP }, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
+    tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
+    tokio::spawn(reach.follow(reach_events));
     ui::step("Checking monitors, windows, audio and encoders…");
     let mut inventory = inventory::collect(&env.ffmpeg, &job).await;
     inventory.replay = Some(true);
@@ -150,7 +157,7 @@ async fn run() -> ExitCode {
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
     // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
-    tokio::join!(local.end(), network.end());
+    tokio::join!(local.end(), network.end(), reach.stop());
     let _ = done.send(());
     ExitCode::SUCCESS
 }

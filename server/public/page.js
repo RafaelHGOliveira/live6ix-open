@@ -10,7 +10,7 @@ import { whepPath, ICE_SERVERS, keepsWhep, validId } from './whep.js';
 import { NONE, pinch, pan } from './zoom.js';
 import { titleWith, CHAT_TONE_GAP_MS, nameColor } from './chat.js';
 import { chatPanel } from './chat-panel.js';
-import { createHostModel, replayStatus, videoStatus, audioStatus } from './host-model.js';
+import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines } from './host-model.js';
 import { REASONS } from './ended.js';
 import { endScreen } from './end-screen.js';
 import { foldCard, foldDetails } from './fold.js';
@@ -1296,6 +1296,11 @@ function hostMode(key) {
       chat.online(true);
       if (document.hidden) ctl.send({ type: 'visible', visible: false }); // the server starts every host as visible
     } else if (m.type === 'link') $('link').value = m.url;
+    else if (m.type === 'reach') { // who can watch (reach.json), by the link; the LAN link under an internet one
+      const lines = reachLines(m);
+      $('reach').textContent = lines.text;
+      $('lan-link').textContent = lines.lan && `On this Wi-Fi: ${lines.lan}`;
+    }
     else if (m.type === 'preview') previewToken = m.token;
     else if (m.type === 'chat_history') {
       chat.history(m.messages);

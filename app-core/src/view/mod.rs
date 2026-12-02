@@ -23,6 +23,9 @@ pub enum Event {
     Warn(String),
     /// The viewer link and the Host page's: the Card shows them as they come.
     Links { viewer: String, host: String },
+    /// The Reach text and the link to send (`reach::State::link`: the internet's when a Path holds,
+    /// else the LAN's), on each change: a new network moves the link.
+    Reach { text: String, link: String },
     /// The first one opens the Card.
     Status { state: StreamState, text: String },
     AskUpdate { current: String, available: String },
@@ -81,6 +84,8 @@ pub struct View {
     pub detail: String,
     pub tone: Tone,
     pub viewer: String,
+    /// Who can watch (`reach::State::text`), by the viewer link.
+    pub reach: String,
     /// Secret: copied or opened, never shown.
     pub host: String,
     pub warning: Option<String>,
@@ -115,6 +120,10 @@ impl View {
             Event::Links { viewer, host } => {
                 self.viewer = viewer;
                 self.host = host;
+            }
+            Event::Reach { text, link } => {
+                self.reach = text;
+                self.viewer = link;
             }
             Event::Status { state, text } => {
                 self.screen = Screen::Card;
@@ -322,6 +331,24 @@ mod tests {
         assert_eq!(v.detail, "", "no page to Resume on");
         v.apply(Event::Links { viewer: "http://x/abc".into(), host: String::new() });
         assert!(v.viewer_shown() && !v.host_shown(), "each row on its own link");
+    }
+
+    #[test]
+    fn the_reach_text_sits_by_the_lan_link_and_a_new_network_moves_the_link() {
+        let mut v = View::default();
+        v.apply(Event::Links { viewer: "http://192.168.1.20:8190/abc".into(), host: "http://127.0.0.1:1/".into() });
+        v.apply(Event::Reach { text: crate::reach::LAN_TEXT.into(), link: "http://192.168.1.20:8190/abc".into() });
+        assert_eq!((v.reach.as_str(), v.viewer.as_str()), ("Only people on this Wi-Fi can watch", "http://192.168.1.20:8190/abc"));
+        v.apply(Event::Reach { text: crate::reach::LAN_TEXT.into(), link: "http://10.0.0.5:8190/abc".into() });
+        assert_eq!((v.viewer.as_str(), v.host.as_str()), ("http://10.0.0.5:8190/abc", "http://127.0.0.1:1/"), "the control page stays");
+    }
+
+    #[test]
+    fn the_card_shows_the_internet_link_and_friends_anywhere_once_the_mapped_path_holds() {
+        let mut v = View::default();
+        v.apply(Event::Links { viewer: "http://192.168.1.20:8190/abc".into(), host: "http://127.0.0.1:1/".into() });
+        v.apply(Event::Reach { text: crate::reach::ANYWHERE_TEXT.into(), link: "http://203.0.113.7:8190/abc".into() });
+        assert_eq!((v.reach.as_str(), v.viewer.as_str()), ("Friends anywhere can watch", "http://203.0.113.7:8190/abc"));
     }
 
     #[test]

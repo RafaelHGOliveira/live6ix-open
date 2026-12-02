@@ -78,6 +78,9 @@ pub enum Event {
     /// The viewer link (`network::Network::link`, issue #27): the Host page shows it with Copy, and
     /// headless prints it.
     Link { url: String },
+    /// Who can watch, the Paths tried and the links (`reach::State`, reach.json, issue #30): the
+    /// Host page shows its text by the link.
+    Reach(crate::reach::State),
     /// Where a Viewer's WHEP goes: the running MediaMTX, or none while nothing runs (`network`).
     /// Never printed nor sent: it holds MediaMTX's read secret.
     #[serde(skip)]

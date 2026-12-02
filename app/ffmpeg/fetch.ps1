@@ -10,7 +10,7 @@ if ($adopted) { $Tag = (Get-Content "$PSScriptRoot\release.txt" -Raw).Trim() }
 $tmp = "$dest.download"
 if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 New-Item -ItemType Directory -Force $tmp | Out-Null
-gh release download $Tag -R RafaelHGOliveira/live6ix-local -p ffmpeg.exe -p LICENSE.txt -D $tmp
+gh release download $Tag -R RafaelHGOliveira/live6ix-open -p ffmpeg.exe -p LICENSE.txt -D $tmp
 if ($LASTEXITCODE) { throw "gh release download $Tag failed" }
 $hash = (Get-FileHash "$tmp\ffmpeg.exe").Hash.ToLower()
 if ($adopted) {
