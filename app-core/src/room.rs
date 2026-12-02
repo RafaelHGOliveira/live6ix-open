@@ -2,7 +2,7 @@
 //! Auto's Audience, the host `count` with its Codec advice, the host `viewers` list and each
 //! Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
 //! own messages (issue #28): the Live chat, Kick and Ban, as the Host page sends and reads them.
-use crate::protocol::{Advice, Blocked, Codec, HostCount, Viewer};
+use crate::protocol::{Advice, Blocked, Codec, HostCount, Viewer, ViewerState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -203,17 +203,31 @@ pub fn advice(room: &[Declared], available: &[Codec], current: Option<Codec>) ->
 }
 
 /// One entry per tab, in order of first appearance: watching if any of its sockets is, with the
-/// newest socket's name (count.js `viewerList`).
+/// newest socket's name (count.js `viewerList`). Its state (issue #34): watching; else couldn't
+/// connect directly when a socket's last failure was the network (`unreachable`, which a connection
+/// clears on the page); else connecting.
 pub fn viewers(room: &[Declared]) -> Vec<Viewer> {
     let mut list: Vec<Viewer> = Vec::new();
+    let mut unreachable: Vec<bool> = Vec::new();
     for v in room {
-        match list.iter_mut().find(|e| e.id == v.tab) {
-            Some(entry) => {
-                entry.name = v.name.clone();
-                entry.watching |= v.watching;
+        match list.iter().position(|e| e.id == v.tab) {
+            Some(i) => {
+                list[i].name = v.name.clone();
+                list[i].watching |= v.watching;
+                unreachable[i] |= v.network_failure;
             }
-            None => list.push(Viewer { id: v.tab.clone(), name: v.name.clone(), watching: v.watching, freezes: None, freeze_ms: None, cause: None }),
+            None => {
+                list.push(Viewer { id: v.tab.clone(), name: v.name.clone(), watching: v.watching, state: ViewerState::Connecting, freezes: None, freeze_ms: None, cause: None });
+                unreachable.push(v.network_failure);
+            }
         }
+    }
+    for (entry, unreachable) in list.iter_mut().zip(unreachable) {
+        entry.state = match (entry.watching, unreachable) {
+            (true, _) => ViewerState::Watching,
+            (false, true) => ViewerState::Unreachable,
+            (false, false) => ViewerState::Connecting,
+        };
     }
     list.truncate(MAX_LISTED);
     list
@@ -315,5 +329,22 @@ mod tests {
         assert_eq!(count, serde_json::json!({ "type": "count", "watching": 2, "viewers": [{ "name": "Ana B" }, { "name": "Bia", "you": true }] }));
         let shape: Value = serde_json::from_str(&fixture("count-viewer")).unwrap();
         assert_eq!(count.as_object().unwrap().keys().collect::<Vec<_>>(), shape.as_object().unwrap().keys().collect::<Vec<_>>(), "count-viewer.json's fields");
+    }
+
+    /// Issue #34: joined, then reported `unreachable` (the page's `whepFailure: "network"`), then
+    /// connected; a codec refusal is no network failure.
+    #[test]
+    fn each_viewer_is_connecting_watching_or_couldn_t_connect_directly() {
+        let state = |room: &[Declared]| viewers(room).iter().map(|v| v.state).collect::<Vec<_>>();
+        let joined = viewer("a", "Ana", &[Codec::H264], false);
+        assert_eq!(state(std::slice::from_ref(&joined)), [ViewerState::Connecting]);
+        let unreachable = Declared::parse(r#"{"type":"capabilities","codecs":["h264"],"whepFailed":true,"whepFailure":"network","name":"Ana","tab":"a","watching":false}"#, "a").unwrap();
+        assert_eq!(state(std::slice::from_ref(&unreachable)), [ViewerState::Unreachable]);
+        let refused = Declared { whep_failed: true, ..joined.clone() };
+        assert_eq!(state(&[refused]), [ViewerState::Connecting], "the codec, not the network");
+        assert_eq!(state(&[unreachable.clone(), viewer("a", "Ana", &[Codec::H264], true)]), [ViewerState::Watching], "another socket of the tab plays");
+        assert_eq!(state(&[viewer("a", "Ana", &[Codec::H264], true)]), [ViewerState::Watching], "connected after the failure");
+        let wire = serde_json::to_value(&viewers(&[unreachable])[0]).unwrap();
+        assert_eq!((&wire["state"], &wire["watching"]), (&serde_json::json!("unreachable"), &serde_json::json!(false)));
     }
 }

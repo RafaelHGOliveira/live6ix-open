@@ -6,11 +6,11 @@ import { initialDeclaration, nextDeclaration, declaredCapabilities, codecFailure
 import { statsParts, freezeNote, upstreamLine } from './stats.js';
 import { PLAYBACK_EVERY_MS, SLOW_WINDOW_MS, QUALITY_EVERY_MS, readStats, readQuality, qualityView, playbackReport, tooSlow } from './playback.js';
 import { thumbView } from './thumbnail.js';
-import { whepPath, ICE_SERVERS, keepsWhep, validId } from './whep.js';
+import { whepPath, ICE_SERVERS, keepsWhep, validId, followConnection, UNREACHABLE_TEXT } from './whep.js';
 import { NONE, pinch, pan } from './zoom.js';
 import { titleWith, CHAT_TONE_GAP_MS, nameColor } from './chat.js';
 import { chatPanel } from './chat-panel.js';
-import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines } from './host-model.js';
+import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines, roomGroups } from './host-model.js';
 import { REASONS } from './ended.js';
 import { endScreen } from './end-screen.js';
 import { foldCard, foldDetails } from './fold.js';
@@ -320,6 +320,10 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   let attempt = null; // the AbortController of the connectWhep in flight: stopWhep ends it instead of waiting for the fetch
   let epoch = 0; // bumped by stopWhep: a connection still negotiating from before is discarded
   let retryTimer = null;
+  let unfollow = null; // ends followConnection on the current WHEP
+  // This page's connection failed or timed out on the network and hasn't played since (issue #34):
+  // its message stays through the retries until the video plays.
+  let cantReach = false;
   // The playback report (live-diagnostics spec 4.2): every 2 s while this WHEP plays (issue #29). Two
   // windows of 10 s in a row too slow to decode `codec` take it out of the declaration (auto-codec-by-audience spec 5);
   // a hidden tab isn't judged: its drops cost nobody a frame, and must not move the room's codec.
@@ -416,6 +420,8 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   }
   function stopWhep() {
     stopPlayback();
+    unfollow?.();
+    unfollow = null;
     epoch++;
     attempt?.abort();
     clearTimeout(retryTimer);
@@ -436,7 +442,7 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     connecting = true;
     const mine = epoch;
     const codec = state.codec;
-    show('Connecting…');
+    show(cantReach ? UNREACHABLE_TEXT : 'Connecting…');
     let current = null;
     let error = null;
     const url = `${whepPath(id)}?token=${encodeURIComponent(token)}`;
@@ -452,29 +458,37 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     if (error) {
       if (error.status === 401) return retry('Room full. Trying again…');
       // the control socket reconnected meanwhile: the next try carries the new token
-      if (error.status === 403) return retry('Could not connect. Trying again…');
+      if (error.status === 403) return retry(cantReach ? UNREACHABLE_TEXT : 'Could not connect. Trying again…');
       // never connected: a refused offer is the codec, anything else the path or the network
       report({ type: codecFailure(error) ? 'failed' : 'unreachable', codec });
-      return retry(connectFailureText(error));
+      return retry(cantReach && !codecFailure(error) ? UNREACHABLE_TEXT : connectFailureText(error));
     }
     whep = current;
-    let connected = false;
-    current.pc.addEventListener('connectionstatechange', () => {
-      if (whep !== current) return;
-      const c = current.pc.connectionState;
-      if (c === 'connected') {
-        connected = true;
+    // The answer is in: from now on the connection is ICE's, which is the network (issue #34).
+    unfollow = followConnection(current.pc, {
+      connected: () => {
+        if (whep !== current) return;
+        cantReach = false;
         failures = 0;
         show('');
         play();
         report({ type: 'connected', codec });
         startPlayback(current, codec);
-      } else if (c === 'failed') {
+      },
+      // failed, or not connected 15 s after the answer: the codec was accepted, so the network
+      // can't be reached directly. It keeps retrying underneath, under the same message.
+      unreachable: () => {
+        if (whep !== current) return;
         stopWhep();
-        if (connected) return retry('Connection lost. Reconnecting…'); // the network, not the codec
-        report({ type: 'unreachable', codec }); // the codec was accepted: ICE is the network
-        retry('Could not connect. Trying again…');
-      }
+        cantReach = true;
+        report({ type: 'unreachable', codec });
+        retry(UNREACHABLE_TEXT);
+      },
+      lost: () => {
+        if (whep !== current) return;
+        stopWhep();
+        retry('Connection lost. Reconnecting…'); // the network, not the codec
+      },
     });
   }
   function applyState() {
@@ -1088,8 +1102,8 @@ function hostMode(key) {
   function drawRoom() {
     const list = host.room ?? [];
     $('room-empty').hidden = list.length > 0;
-    for (const [group, watchingGroup] of [['room-watching', true], ['room-page', false]]) {
-      const names = list.filter((v) => v.watching === watchingGroup);
+    const groups = roomGroups(list);
+    for (const [group, names] of [['room-watching', groups.watching], ['room-connecting', groups.connecting], ['room-unreachable', groups.unreachable]]) {
       $(group).hidden = names.length === 0;
       $(group).querySelector('ul').replaceChildren(...names.map((v) => {
         const li = document.createElement('li');
@@ -1299,6 +1313,7 @@ function hostMode(key) {
     else if (m.type === 'reach') { // who can watch (reach.json), by the link; the LAN link under an internet one
       const lines = reachLines(m);
       $('reach').textContent = lines.text;
+      $('reach-step').textContent = lines.step;
       $('lan-link').textContent = lines.lan && `On this Wi-Fi: ${lines.lan}`;
     }
     else if (m.type === 'preview') previewToken = m.token;

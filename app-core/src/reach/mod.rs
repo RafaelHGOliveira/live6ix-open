@@ -31,6 +31,13 @@ pub const STUN_SERVERS: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare
 pub const LAN_TEXT: &str = "Only people on this Wi-Fi can watch";
 /// What they say when a Path reaches every Viewer: the Mapped one.
 pub const ANYWHERE_TEXT: &str = "Friends anywhere can watch";
+/// What they say when a Path reaches most Viewers but not all; no Path gives it yet (#32, #33).
+pub const TRY_TEXT: &str = "Friends anywhere can try; some networks may not connect";
+/// The one next step under each Reach text (issue #34, worded by Rafael): no jargon, and never the
+/// router or UPnP, which only the README's troubleshooting may mention.
+pub const LAN_STEP: &str = "Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.";
+pub const ANYWHERE_STEP: &str = "Copy the link and send it to your friends.";
+pub const TRY_STEP: &str = "Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data.";
 /// How long a mapping is asked for, renewed at half: a mapping left by an App that died goes by
 /// itself, unless the router grants only permanent ones.
 pub const LEASE: Duration = Duration::from_secs(3600);
@@ -84,11 +91,13 @@ impl Settings {
     }
 }
 
-/// Who can watch: the Reach text's case. Each Path adds its own (#31, #32, #33).
+/// Who can watch: the Reach text's case. Each Path picks one (#31, #32, #33).
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Lan,
+    /// Friends anywhere can try: a Path that some networks can't get through.
+    Try,
     Anywhere,
 }
 
@@ -96,7 +105,17 @@ impl Scope {
     pub fn text(self) -> &'static str {
         match self {
             Scope::Lan => LAN_TEXT,
+            Scope::Try => TRY_TEXT,
             Scope::Anywhere => ANYWHERE_TEXT,
+        }
+    }
+
+    /// The next step the Card and the Host page show under the text.
+    pub fn step(self) -> &'static str {
+        match self {
+            Scope::Lan => LAN_STEP,
+            Scope::Try => TRY_STEP,
+            Scope::Anywhere => ANYWHERE_STEP,
         }
     }
 }
@@ -160,12 +179,13 @@ pub struct Checks {
     pub ipv6: Option<Ipv6Addr>,
 }
 
-/// The Reach as the Host page gets it (reach.json): who can watch and its text, the Paths tried,
-/// the links, and the checks (none while they run).
+/// The Reach as the Host page gets it (reach.json): who can watch, its text and next step, the
+/// Paths tried, the links, and the checks (none while they run).
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct State {
     pub reach: Scope,
     pub text: String,
+    pub step: String,
     pub tried: Vec<Path>,
     pub links: Vec<Link>,
     pub checks: Option<Checks>,
@@ -173,7 +193,7 @@ pub struct State {
 
 impl State {
     fn lan(url: String, checks: Option<Checks>) -> State {
-        State { reach: Scope::Lan, text: Scope::Lan.text().into(), tried: Vec::new(), links: vec![Link { path: Path::Lan, url }], checks }
+        State { reach: Scope::Lan, text: Scope::Lan.text().into(), step: Scope::Lan.step().into(), tried: Vec::new(), links: vec![Link { path: Path::Lan, url }], checks }
     }
 
     /// The Reach once the checks are done: `mapped`, the Mapped path's link when it holds, comes
@@ -182,7 +202,7 @@ impl State {
         let reach = if mapped.is_some() { Scope::Anywhere } else { Scope::Lan };
         let mut links: Vec<Link> = mapped.map(|url| Link { path: Path::Mapped, url }).into_iter().collect();
         links.push(Link { path: Path::Lan, url: lan });
-        State { reach, text: reach.text().into(), tried, links, checks: Some(checks) }
+        State { reach, text: reach.text().into(), step: reach.step().into(), tried, links, checks: Some(checks) }
     }
 
     /// The LAN link: always among the links.
@@ -821,6 +841,23 @@ mod tests {
         assert_eq!(Settings::new(None).stun, ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]);
         assert_eq!(Settings::new(Some(&[])).stun, STUN_SERVERS, "an empty list is no override");
         assert_eq!(Settings::new(Some(&["stun.example.net:3478".to_string()])).stun, ["stun.example.net:3478"]);
+    }
+
+    /// Each Reach text with its next step, word for word (issue #34), from this one source.
+    #[test]
+    fn each_reach_text_has_its_next_step_and_neither_mentions_the_router() {
+        let pairs: Vec<(&str, &str)> = [Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().map(|s| (s.text(), s.step())).collect();
+        assert_eq!(pairs, [
+            ("Friends anywhere can watch", "Copy the link and send it to your friends."),
+            ("Friends anywhere can try; some networks may not connect", "Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data."),
+            ("Only people on this Wi-Fi can watch", "Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection."),
+        ]);
+        for line in pairs.iter().flat_map(|(text, step)| [text, step]) {
+            let lower = line.to_lowercase();
+            assert!(!lower.contains("upnp") && !lower.contains("router"), "{line}");
+        }
+        let lan = State::lan("http://192.168.1.20:8190/abc".into(), None);
+        assert_eq!((lan.text.as_str(), lan.step.as_str()), (LAN_TEXT, LAN_STEP), "the state carries the step beside its text");
     }
 
     #[test]

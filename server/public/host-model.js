@@ -15,12 +15,21 @@ export const DRAWS = ['room', 'bans', 'form', 'formAgain', 'start', 'encoder', '
 const ENDED = ['ended', 'stats', 'preview'];
 const RECONNECTING = { badge: 'reconnecting', label: 'Reconnecting', log: null };
 
-// The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31): who can watch,
-// and the LAN link under the link field once the field holds an internet one (the first link is
-// the one to send), so people in the house keep theirs.
+// The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31, #34): who can
+// watch, its one next step as the App words it, and the LAN link under the link field once the
+// field holds an internet one (the first link is the one to send), so people in the house keep theirs.
 export function reachLines(reach) {
   const lan = reach.links?.find((l) => l.path === 'lan')?.url ?? '';
-  return { text: reach.text, lan: reach.links?.[0]?.path === 'lan' ? '' : lan };
+  return { text: reach.text, step: reach.step ?? '', lan: reach.links?.[0]?.path === 'lan' ? '' : lan };
+}
+
+// The Room's groups from `viewers` (viewers.json, issue #34): each Viewer by its state, playing,
+// joined and not yet playing, or reported `unreachable` and not playing since. An entry without a
+// state reads from `watching`.
+export function roomGroups(list) {
+  const groups = { watching: [], connecting: [], unreachable: [] };
+  for (const v of list ?? []) (groups[v.state ?? (v.watching ? 'watching' : 'connecting')] ?? groups.connecting).push(v);
+  return groups;
 }
 
 // The folded Replay settings' heading (issue #87): "Off", or the minutes kept and the Save hotkey.

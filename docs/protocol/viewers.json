@@ -1,8 +1,9 @@
 {
   "type": "viewers",
   "viewers": [
-    { "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "name": "Dalua", "watching": true, "freezes": 2, "freezeMs": 1400, "cause": { "kind": "pc", "decodeMs": 74.1 } },
-    { "id": "7c0e2f4a-5d8b-4e1f-9a3c-2b6d8f0e1a47", "name": "tavinho", "watching": true },
-    { "id": "c1", "name": "Viewer", "watching": false }
+    { "id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "name": "Dalua", "watching": true, "state": "watching", "freezes": 2, "freezeMs": 1400, "cause": { "kind": "pc", "decodeMs": 74.1 } },
+    { "id": "7c0e2f4a-5d8b-4e1f-9a3c-2b6d8f0e1a47", "name": "tavinho", "watching": true, "state": "watching" },
+    { "id": "c1", "name": "Viewer", "watching": false, "state": "connecting" },
+    { "id": "e5a8d2c0-4f1b-4c7e-8a9d-3b2f1e0c9d84", "name": "Bia", "watching": false, "state": "unreachable" }
   ]
 }

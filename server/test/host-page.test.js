@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DRAWS, reachLines } from '../public/host-model.js';
+import { DRAWS, reachLines, roomGroups, createHostModel } from '../public/host-model.js';
+import { UNREACHABLE_TEXT } from '../public/whep.js';
 import { fixture } from './helpers.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -85,7 +86,46 @@ test('the Reach text sits in the link card, under the link, from the App\'s reac
   const reach = fixture('reach');
   assert.equal(reach.text, 'Only people on this Wi-Fi can watch');
   assert.equal(reach.links.find((l) => l.path === 'lan').url, fixture('link').url, 'the LAN link is the link field\'s');
-  assert.deepEqual(reachLines(reach), { text: 'Only people on this Wi-Fi can watch', lan: '' }, 'the LAN link is already in the field');
+  assert.deepEqual(reachLines(reach), { text: 'Only people on this Wi-Fi can watch', step: 'Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.', lan: '' }, 'the LAN link is already in the field');
+});
+
+// Issue #34: the core's reach::Scope gives each Reach text its next step; the page shows it as sent.
+test('the next step sits under the Reach text, word for word from the App\'s reach message', () => {
+  const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
+  assert.ok(card.indexOf('<p id="reach"') < card.indexOf('<p id="reach-step"'), 'the next step is under the Reach text');
+  assert.ok(card.indexOf('<p id="reach-step"') < card.indexOf('<p id="lan-link"'), 'and above the LAN link line');
+  assert.ok(page.includes("$('reach-step').textContent = lines.step;"), 'page.js does not draw the next step');
+  assert.deepEqual([fixture('reach'), fixture('reach-mapped')].map((m) => [m.text, reachLines(m).step]), [
+    ['Only people on this Wi-Fi can watch', 'Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.'],
+    ['Friends anywhere can watch', 'Copy the link and send it to your friends.'],
+  ]);
+});
+
+test('no Reach text, next step or connection message sends anyone to the router or UPnP', () => {
+  const whep = readFileSync(new URL('../public/whep.js', import.meta.url), 'utf8');
+  const reach = [fixture('reach'), fixture('reach-mapped')].flatMap((m) => [m.text, m.step]);
+  for (const [name, text] of [['index.html', html], ['page.js', page], ['whep.js', whep], ['the reach fixtures', reach.join(' ')]]) {
+    assert.ok(!/upnp|router/i.test(text), `${name} mentions the router or UPnP`);
+  }
+  assert.ok(!/upnp|router/i.test(UNREACHABLE_TEXT));
+});
+
+test('the Room shows each Viewer as watching, connecting or couldn\'t connect directly', () => {
+  const room = html.slice(at('id="room-title"'), at('id="room-banned"'));
+  const label = (id) => room.match(new RegExp(`id="${id}-label">([^<]*)</span>`))?.[1];
+  assert.deepEqual(['room-watching', 'room-connecting', 'room-unreachable'].map((id) => [room.indexOf(`id="${id}"`) >= 0, label(id)]), [[true, 'Watching'], [true, 'Connecting'], [true, 'Couldn\'t connect directly']]);
+  assert.ok(page.includes('roomGroups(list)'), 'page.js does not draw the Room from roomGroups');
+  const names = (g) => Object.fromEntries(Object.entries(g).map(([k, list]) => [k, list.map((v) => v.name)]));
+  assert.deepEqual(names(roomGroups(fixture('viewers').viewers)), { watching: ['Dalua', 'tavinho'], connecting: ['Viewer'], unreachable: ['Bia'] });
+  assert.deepEqual(names(roomGroups([{ id: 'a', name: 'Old', watching: false }, { id: 'b', name: 'Older', watching: true }])), { watching: ['Older'], connecting: ['Old'], unreachable: [] }, 'an App without `state`');
+});
+
+test('the mark comes with the viewers message that carries it: the Room draws at once', () => {
+  const host = createHostModel();
+  host.receive({ type: 'viewers', viewers: [{ id: 'a', name: 'Ana', watching: false, state: 'connecting' }] }, { now: 0 });
+  const held = host.receive({ type: 'viewers', viewers: [{ id: 'a', name: 'Ana', watching: false, state: 'unreachable' }] }, { now: 100 });
+  assert.ok(held.draw.includes('room'), 'drawn on this message, not later');
+  assert.deepEqual(roomGroups(host.room).unreachable.map((v) => v.name), ['Ana']);
 });
 
 test('on the Mapped path the link field holds the internet link, and the LAN link stays under the Reach text', () => {
@@ -93,7 +133,7 @@ test('on the Mapped path the link field holds the internet link, and the LAN lin
   assert.equal(reach.text, 'Friends anywhere can watch');
   assert.deepEqual(reach.tried, ['mapped']);
   assert.equal(reach.links[0].url, 'http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the internet\'s');
-  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 
 test('the Host page has no setting for the STUN servers: they come from config.json', () => {

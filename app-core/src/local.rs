@@ -586,7 +586,7 @@ mod tests {
         let link: Value = serde_json::from_str(&fixture("link")).unwrap();
         events.send(Event::Link { url: link["url"].as_str().unwrap().into() }).unwrap();
         let lan = crate::reach::Link { path: crate::reach::Path::Lan, url: link["url"].as_str().unwrap().into() };
-        let reach = crate::reach::State { reach: crate::reach::Scope::Lan, text: crate::reach::LAN_TEXT.into(), tried: vec![], links: vec![lan], checks: None };
+        let reach = crate::reach::State { reach: crate::reach::Scope::Lan, text: crate::reach::LAN_TEXT.into(), step: crate::reach::LAN_STEP.into(), tried: vec![], links: vec![lan], checks: None };
         events.send(Event::Reach(reach)).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut ws = hello(&local).await;

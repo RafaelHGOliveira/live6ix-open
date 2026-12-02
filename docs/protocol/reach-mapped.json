@@ -2,6 +2,7 @@
   "type": "reach",
   "reach": "anywhere",
   "text": "Friends anywhere can watch",
+  "step": "Copy the link and send it to your friends.",
   "tried": ["mapped"],
   "links": [
     { "path": "mapped", "url": "http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz" },
