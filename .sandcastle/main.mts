@@ -1,9 +1,9 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
-import { bwrap } from "@ai-hero/sandcastle/sandboxes/bwrap";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { agentSandbox } from "./sandbox.mts";
 
 // One ticket (label Sandcastle) per run, up to a reviewed PR:
 //   0. host picks the ticket and the base: dependencies closed -> starts from main;
@@ -23,12 +23,13 @@ import { join } from "node:path";
 //      review repeats a blocker. Nits stay in the review on the PR for the owner.
 //   Suite fixes and review fixes share FIX_ROUNDS.
 //
-// Needs @ai-hero/sandcastle and tsx installed (npm), plus gh logged in and .sandcastle/.env.
+// Needs @ai-hero/sandcastle and tsx installed (npm), plus gh logged in and the agents' tokens in
+// .sandcastle/secrets.env, never in .sandcastle/.env (sandbox.mts).
 // Run:                 npx tsx .sandcastle/main.mts
 // Resume a branch/PR:  SANDCASTLE_BRANCH=<branch> npx tsx .sandcastle/main.mts
 // Only rerun the suite: SANDCASTLE_BRANCH=<branch> SANDCASTLE_RETEST=1 npx tsx .sandcastle/main.mts
 
-const MODEL = "claude-opus-5-5"; // every agent: implementer, reviewer and fixer
+const MODEL = "opus"; // every agent: implementer, reviewer and fixer. An alias, never a pinned model id
 // Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else high.
 type Effort = "low" | "medium" | "high";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high"];
@@ -53,6 +54,8 @@ const SUITE: Step[] = [
   { name: "pages test", cmd: "node --test server/test/*.test.js" },
   { name: "app-core clippy", cmd: "cd app-core && cargo clippy --locked --all-targets -- -D warnings" },
   { name: "app-core test", cmd: "cd app-core && cargo test --locked" },
+  // the loop's own test (no token on a command line) needs the host checkout's node_modules
+  { name: "sandcastle test", cmd: `ln -s '${join(process.cwd(), "node_modules")}' node_modules && node --import tsx --test .sandcastle/*.test.mts`, when: [".sandcastle/"] },
 ];
 // Said in every PR body: what the suite above cannot cover on this Linux VPS
 const NOT_ON_LINUX = "`app/` (the Windows App: its build, clippy and `cargo test`), the FFmpeg build in `app/ffmpeg/` (a GitHub Actions workflow) and anything else that needs Windows cannot run on this VPS. If this PR touches them, check them on Windows before merging.";
@@ -63,8 +66,8 @@ const SUITE_LOCK = "/run/lock/sandcastle-suite.lock";
 const TARGET = join(process.cwd(), "target");
 mkdirSync(join(TARGET, "cargo-home"), { recursive: true });
 const CARGO_ENV = { CARGO_TARGET_DIR: TARGET, CARGO_BUILD_JOBS: "1" };
-// running as root: claude requires IS_SANDBOX=1 to skip permission prompts
-const sandbox = () => bwrap({
+// running as root: claude requires IS_SANDBOX=1 to skip permission prompts. The tokens: sandbox.mts
+const sandbox = () => agentSandbox(process.cwd(), {
   env: { IS_SANDBOX: "1", ...CARGO_ENV, CARGO_HOME: join(TARGET, "cargo-home") },
   mounts: [{ hostPath: TARGET, sandboxPath: TARGET }],
 });

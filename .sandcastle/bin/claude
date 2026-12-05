@@ -1,0 +1,22 @@
+#!/bin/sh
+# First on the PATH of Sandcastle's sandboxes (sandbox.mts): loads the agents' tokens from the
+# read-only file that SANDCASTLE_SECRETS names into this process's environment, then runs the
+# real claude, whose tools (gh) inherit them. Read with `read` and set with the `export`
+# builtin, they never reach a command line: bwrap's would show them to every user (issue #53).
+set -eu
+: "${SANDCASTLE_SECRETS:?SANDCASTLE_SECRETS is not set}"
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in '' | '#'*) continue ;; *=*) ;; *) continue ;; esac
+  value=${line#*=}
+  case $value in \"*\" | \'*\') value=${value#?}; value=${value%?} ;; esac
+  export "${line%%=*}=$value"
+done <"$SANDCASTLE_SECRETS"
+self=$(readlink -f "$0")
+IFS=:
+for dir in $PATH; do
+  if [ -x "$dir/claude" ] && [ "$(readlink -f "$dir/claude")" != "$self" ]; then
+    exec "$dir/claude" "$@"
+  fi
+done
+echo "$0: no claude on PATH besides this shim" >&2
+exit 127
