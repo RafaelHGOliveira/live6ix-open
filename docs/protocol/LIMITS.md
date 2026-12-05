@@ -165,7 +165,7 @@ with no relay, live6ix's `server` kind (the relay's discards) is never sent.
 |---|---|
 | `codecs` | each in `av1`, `h265`, `h264` |
 | `whepFailed` | boolean |
-| `whepFailure` | optional, `codec` or `network`, only with `whepFailed: true` (the last failure's kind) |
+| `whepFailure` | optional, `codec`, `network` or `path`, only with `whepFailed: true` (the last failure's kind; `path`: a WHEP request that never got an answer for a reason other than the codec, which the host's advice lists with `network` but which never makes the Viewer `unreachable`) |
 | `name` | optional, ≤ 40 chars (`public/names.js` `MAX_NAME`); control and format characters, line and paragraph separators, other spaces and blank-looking letters turned to spaces and trimmed by the server; missing or blank becomes "Viewer"; the page sends it already cleaned and cut to 40 (blank → browser label) |
 | `tab` | optional, 1–64 chars; the page sends a `crypto.randomUUID()` made once per page load; missing → `c1`, `c2`… from a per-session counter |
 | `watching` | optional boolean, true while the page's WHEP connection is up; missing counts as false |

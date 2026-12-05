@@ -12,8 +12,8 @@ export function initialDeclaration(supported) {
 // Whether a connectWhep error says something about the codec: the offer refused (400, MediaMTX's
 // "codecs not supported by client", R3) or an answer this browser can't take (`answer`, tagged by
 // connectWhep). A 404 or 5xx is the path (not ready, restarting), a fetch TypeError the network, and
-// a failure before the offer left (RTCPeerConnection, createOffer) this browser: the page reports none
-// of those; `unreachable` is the connection after the answer (issue #34).
+// a failure before the offer left (RTCPeerConnection, createOffer) this browser: those are
+// `unanswered`. `unreachable` is the connection after the answer (issue #34).
 export function codecFailure(error) {
   if (error?.status != null) return error.status === 400;
   return error?.answer === true;
@@ -21,7 +21,9 @@ export function codecFailure(error) {
 
 // failed: WHEP refused `codec` (codecFailure). unreachable: WHEP answered on `codec` but its
 // connection failed or timed out (whep.js followConnection): whepFailed only, the codec stays declared.
-// failure: the last failure's kind (`codec` | `network`), for the host's advice (spec 2026-10-08-direct-mode 3.3).
+// unanswered: WHEP never answered on `codec` for a reason that isn't the codec (the path, the request,
+// this browser): failure `path`, for the advice only; it doesn't replace a `network` one.
+// failure: the last failure's kind (`codec` | `network` | `path`), for the host's advice (spec 2026-10-08-direct-mode 3.3).
 // connected: WHEP connected on `codec`. codec: a `streaming` state named `codec`. stopped: a state
 // other than `streaming`, the next session is a new attempt. lost: WHEP went down outside a state
 // change (failed after connecting, or stopWhep). connected sets watching; lost and stopped clear it.
@@ -31,6 +33,7 @@ export function nextDeclaration(d, { type, codec }) {
   if (type === 'failed') return { ...d, failed: add(d.failed), failedOn: codec, failure: 'codec' };
   if (type === 'slow') return codec === 'h264' ? d : { ...d, slow: add(d.slow) };
   if (type === 'unreachable') return { ...d, failedOn: codec, failure: 'network' };
+  if (type === 'unanswered') return d.failure === 'network' ? d : { ...d, failedOn: codec, failure: 'path' };
   if (type === 'connected') return { ...d, connected: add(d.connected), failedOn: null, failure: null, watching: true };
   if (type === 'codec' && d.failedOn && d.failedOn !== codec) return { ...d, failedOn: null, failure: null };
   if (type === 'stopped') return { ...d, failedOn: null, failure: null, watching: false };

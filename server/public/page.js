@@ -70,7 +70,7 @@ function control(hello, onMessage, onClose) {
 // applying it have WHEP_DEADLINE_MS together (the deadline aborts `controller`, the caller's fresh
 // AbortController), and the caller's stop aborts it at once: a network that died silently would
 // otherwise hold the fetch until TCP gives up (~20 s on Windows). Both end as an AbortError, which
-// has no `status` and no `answer`: `unreachable`, not the codec.
+// has no `status` and no `answer`: `unanswered`, not the codec.
 const WHEP_DEADLINE_MS = 15000;
 async function connectWhep(url, stream, onTrack, ice, controller) {
   const pc = new RTCPeerConnection({ iceServers: ice });
@@ -459,9 +459,10 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
       if (error.status === 401) return retry('Room full. Trying again…');
       // the control socket reconnected meanwhile: the next try carries the new token
       if (error.status === 403) return retry(cantReach ? UNREACHABLE_TEXT : 'Could not connect. Trying again…');
-      // never answered: a refused offer is the codec. Anything else (the path, the request) isn't
-      // reported: only the connection after the answer says the network can't be reached (issue #34).
-      if (codecFailure(error)) report({ type: 'failed', codec });
+      // never answered: a refused offer is the codec, anything else the path or the request
+      // (`unanswered`): the host's advice names it, but only the connection after the answer says
+      // the network can't be reached (issue #34).
+      report({ type: codecFailure(error) ? 'failed' : 'unanswered', codec });
       return retry(cantReach && !codecFailure(error) ? UNREACHABLE_TEXT : connectFailureText(error));
     }
     whep = current;

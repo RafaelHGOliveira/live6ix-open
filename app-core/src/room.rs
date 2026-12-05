@@ -132,6 +132,9 @@ pub struct Declared {
     pub whep_failed: bool,
     /// The last failure was the network, not the codec (`whepFailure: "network"`).
     pub network_failure: bool,
+    /// The last failure was a WHEP request that never got an answer, not the codec
+    /// (`whepFailure: "path"`): the advice's `unreachable`, never the Viewer's state (issue #34).
+    pub path_failure: bool,
     pub watching: bool,
 }
 
@@ -163,7 +166,7 @@ impl Declared {
         let c: Capabilities = serde_json::from_value(m).ok()?;
         let codecs = CODECS.into_iter().filter(|codec| c.codecs.iter().any(|v| serde_json::from_value::<Codec>(v.clone()).ok() == Some(*codec))).collect();
         let tab = c.tab.filter(|t| (1..=MAX_TAB).contains(&t.chars().count())).unwrap_or_else(|| fallback_tab.to_string());
-        Some(Declared { tab, name: clean_name(c.name.as_deref().unwrap_or_default()), codecs, whep_failed: c.whep_failed, network_failure: c.whep_failed && c.whep_failure.as_deref() == Some("network"), watching: c.watching })
+        Some(Declared { tab, name: clean_name(c.name.as_deref().unwrap_or_default()), codecs, whep_failed: c.whep_failed, network_failure: c.whep_failed && c.whep_failure.as_deref() == Some("network"), path_failure: c.whep_failed && c.whep_failure.as_deref() == Some("path"), watching: c.watching })
     }
 }
 
@@ -195,8 +198,8 @@ pub fn advice(room: &[Declared], available: &[Codec], current: Option<Codec>) ->
     let on_air = |keep: &dyn Fn(&Declared, Codec) -> bool| current.map_or_else(Vec::new, |c| names(&|v| keep(v, c)));
     Advice {
         cannot_decode: on_air(&|v, c| !v.codecs.contains(&c)),
-        failed: on_air(&|v, c| v.whep_failed && !v.network_failure && v.codecs.contains(&c)),
-        unreachable: on_air(&|v, c| v.network_failure && v.codecs.contains(&c)),
+        failed: on_air(&|v, c| v.whep_failed && !v.network_failure && !v.path_failure && v.codecs.contains(&c)),
+        unreachable: on_air(&|v, c| (v.network_failure || v.path_failure) && v.codecs.contains(&c)),
         best_common: table.iter().find(|t| t.names.is_empty()).map(|t| t.codec),
         blocked: table.into_iter().filter(|t| !t.names.is_empty()).collect(),
     }
@@ -258,7 +261,7 @@ mod tests {
     }
 
     fn viewer(tab: &str, name: &str, codecs: &[Codec], watching: bool) -> Declared {
-        Declared { tab: tab.into(), name: name.into(), codecs: codecs.to_vec(), whep_failed: false, network_failure: false, watching }
+        Declared { tab: tab.into(), name: name.into(), codecs: codecs.to_vec(), whep_failed: false, network_failure: false, path_failure: false, watching }
     }
 
     #[test]
@@ -346,5 +349,9 @@ mod tests {
         assert_eq!(state(&[viewer("a", "Ana", &[Codec::H264], true)]), [ViewerState::Watching], "connected after the failure");
         let wire = serde_json::to_value(&viewers(&[unreachable])[0]).unwrap();
         assert_eq!((&wire["state"], &wire["watching"]), (&serde_json::json!("unreachable"), &serde_json::json!(false)));
+        let unanswered = Declared::parse(r#"{"type":"capabilities","codecs":["h264"],"whepFailed":true,"whepFailure":"path","name":"Ana","tab":"a","watching":false}"#, "a").unwrap();
+        assert_eq!(state(std::slice::from_ref(&unanswered)), [ViewerState::Connecting], "a request never answered is not the network");
+        let a = advice(&[unanswered], &[Codec::H264], Some(Codec::H264));
+        assert_eq!((a.failed, a.unreachable), (vec![], vec!["Ana".to_string()]), "but the advice still names it");
     }
 }
