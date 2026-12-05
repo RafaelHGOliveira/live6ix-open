@@ -94,5 +94,7 @@ test('the Viewer page follows its WHEP connection with it and shows the message 
   const unreachable = page.slice(page.indexOf('unreachable: () => {'), page.indexOf('lost: () => {'));
   assert.ok(unreachable.includes("report({ type: 'unreachable', codec })") && unreachable.includes('retry(UNREACHABLE_TEXT)'), 'the handler reports and shows the message');
   assert.match(page, /show\(cantReach \? UNREACHABLE_TEXT : 'Connecting…'\)/, 'a retry keeps the message');
+  const failed = page.slice(page.indexOf('if (error) {'), page.indexOf('whep = current;'));
+  assert.ok(failed.includes("if (codecFailure(error)) report({ type: 'failed', codec });") && !failed.includes("'unreachable'"), 'a request that never got an answer is not reported unreachable');
   assert.ok(!page.includes("retry('Could not connect. Trying again…');\n"), 'the old ICE failure line is gone');
 });

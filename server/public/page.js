@@ -459,8 +459,9 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
       if (error.status === 401) return retry('Room full. Trying again…');
       // the control socket reconnected meanwhile: the next try carries the new token
       if (error.status === 403) return retry(cantReach ? UNREACHABLE_TEXT : 'Could not connect. Trying again…');
-      // never connected: a refused offer is the codec, anything else the path or the network
-      report({ type: codecFailure(error) ? 'failed' : 'unreachable', codec });
+      // never answered: a refused offer is the codec. Anything else (the path, the request) isn't
+      // reported: only the connection after the answer says the network can't be reached (issue #34).
+      if (codecFailure(error)) report({ type: 'failed', codec });
       return retry(cantReach && !codecFailure(error) ? UNREACHABLE_TEXT : connectFailureText(error));
     }
     whep = current;
