@@ -320,6 +320,12 @@ pub enum Incoming {
     ChooseClipsFolder,
     /// Whether the page's tab shows (visible.json): the preview's capture runs only then.
     Visible { visible: bool },
+    /// Kick a Viewer's tab, or Ban it (kick.json; issue #28).
+    Kick { id: String, ban: bool },
+    /// Lift a ban (unban.json).
+    Unban { id: String },
+    /// The Host page's chat message (chat_send.json).
+    ChatSend { text: String },
     #[serde(other)]
     Other,
 }
@@ -389,6 +395,9 @@ mod tests {
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("quit")).unwrap(), Incoming::Quit);
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("visible")).unwrap(), Incoming::Visible { visible: false });
         assert_eq!(serde_json::from_str::<Incoming>(&fixture("refresh_inventory")).unwrap(), Incoming::RefreshInventory);
+        assert_eq!(serde_json::from_str::<Incoming>(&fixture("kick")).unwrap(), Incoming::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: true });
+        assert_eq!(serde_json::from_str::<Incoming>(&fixture("unban")).unwrap(), Incoming::Unban { id: "Vh2sY0rQ8m1xL4bT9cN6pW3eK7aZ5dF2gH8jR1uI0oE".into() });
+        assert_eq!(serde_json::from_str::<Incoming>(&fixture("chat_send")).unwrap(), Incoming::ChatSend { text: "que jogada".into() });
         let Incoming::Configure { config } = serde_json::from_str(&fixture("configure")).unwrap() else {
             panic!("configure did not parse as Configure");
         };

@@ -33,6 +33,11 @@ pub struct Report {
     pub dropped: Option<u64>,
     /// Frames received in the window.
     pub frames: Option<u64>,
+    /// Freezes in the window, and how long they lasted (the Freeze cause, `causes`; issue #28).
+    pub freezes: Option<u32>,
+    pub freeze_ms: Option<u64>,
+    /// The window's time to decode a frame.
+    pub decode_ms: Option<f64>,
 }
 
 impl Report {
@@ -100,7 +105,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn clean() -> Report {
-        Report { lost: Some(0), packets: Some(1500), jitter_ms: Some(4.0), dropped: Some(0), frames: Some(120) }
+        Report { lost: Some(0), packets: Some(1500), jitter_ms: Some(4.0), dropped: Some(0), frames: Some(120), ..Report::default() }
     }
 
     pub(crate) fn lossy() -> Report {
@@ -110,7 +115,7 @@ pub(crate) mod tests {
     #[test]
     fn the_fixture_parses_and_other_messages_dont() {
         let r = Report::parse(&fixture()).unwrap();
-        assert_eq!(r, Report { lost: Some(4), packets: Some(1496), jitter_ms: Some(12.0), dropped: Some(1), frames: Some(177) });
+        assert_eq!(r, Report { lost: Some(4), packets: Some(1496), jitter_ms: Some(12.0), dropped: Some(1), frames: Some(177), freezes: Some(2), freeze_ms: Some(1400), decode_ms: Some(4.2) });
         assert!(!r.degraded(), "0.27 % lost, 12 ms, 0.6 % dropped");
         assert_eq!(Report::parse(r#"{"type":"playback"}"#), Some(Report::default()), "Firefox's fields may all be missing");
         assert!(!Report::default().degraded());

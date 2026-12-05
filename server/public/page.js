@@ -138,7 +138,7 @@ const VIEWER_FINAL = {
   4400: 'Could not join. Reload the page.',
   4403: KICKED,
   4404: 'Stream ended or invalid link.',
-  4429: 'Room full.',
+  4429: 'This live is full: 15 viewers at most. Reload the page later to try again.',
 };
 
 // A random id kept in this browser (kick-ban spec 5.1): a ban catches it again after a reload or a
@@ -1099,7 +1099,7 @@ function hostMode(key) {
         // The click only sends: the line comes with `kicked`, so a kick live-control didn't do (the tab
         // already left, a double click, a message lost with the socket) logs nothing.
         li.append(actions(small('Kick', v.name, () => ctl.send({ type: 'kick', id: v.id, ban: false })), small('Ban', v.name, () => {
-          if (confirm(`Ban ${v.name} from this live? Anyone on the same internet connection is blocked too.`)) ctl.send({ type: 'kick', id: v.id, ban: true });
+          if (confirm(`Ban ${v.name} from this live? Anyone on the same internet connection is blocked too, and changing network or browser gets past it.`)) ctl.send({ type: 'kick', id: v.id, ban: true });
         }, ' danger')));
         return li;
       }));

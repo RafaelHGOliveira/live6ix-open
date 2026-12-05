@@ -9,6 +9,7 @@
 use crate::control::{Command, Event};
 use crate::preview;
 use crate::protocol::Incoming;
+use crate::room::{self, ChatEntry, RateLimit, ToRoom};
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -17,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -107,6 +109,9 @@ struct Hub {
     viewers: Option<String>,
     link: Option<String>,
     reach: Option<String>,
+    /// This Live's last `bans`, and its last chat messages (issue #28): a page that joins gets both.
+    bans: Option<String>,
+    chat: VecDeque<ChatEntry>,
 }
 
 struct Page {
@@ -114,6 +119,8 @@ struct Page {
     out: mpsc::UnboundedSender<Out>,
     /// Its tab shows: true from its join, then its own `visible`.
     visible: bool,
+    /// Its chat messages: `room::CHAT_BURST` per `room::CHAT_WINDOW`, as live-control held each host page.
+    chat: RateLimit,
 }
 
 enum Out {
@@ -203,9 +210,10 @@ fn wire(event: &Event) -> Option<(Option<&'static str>, String)> {
         Event::Viewers { .. } => Some("viewers"),
         Event::Link { .. } => Some("link"),
         Event::Reach(_) => Some("reach"),
-        Event::Stats { .. } | Event::ReplayResult { .. } => None,
+        Event::Bans { .. } => Some("bans"),
+        Event::Stats { .. } | Event::ReplayResult { .. } | Event::Chat(_) | Event::Kicked { .. } => None,
         Event::Thumbnail(still) => return preview::to_page(still).map(|m| (None, serde_json::to_string(&m).expect("messages serialize"))),
-        Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Reader(_) => return None,
+        Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Reader(_) | Event::ToRoom(_) => return None,
     };
     let mut value = serde_json::to_value(event).expect("events serialize");
     if let Event::State(_) = event {
@@ -224,8 +232,15 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
             Some("count") => hub.count = Some(text.clone()),
             Some("viewers") => hub.viewers = Some(text.clone()),
             Some("link") => hub.link = Some(text.clone()),
+            Some("bans") => hub.bans = Some(text.clone()),
             Some("reach") => hub.reach = Some(text.clone()),
             _ => {}
+        }
+        if let Event::Chat(entry) = &event {
+            hub.chat.push_back(entry.clone());
+            if hub.chat.len() > room::CHAT_HISTORY {
+                hub.chat.pop_front();
+            }
         }
         for page in &hub.pages {
             let _ = page.out.send(Out::Text(text.clone()));
@@ -252,8 +267,8 @@ impl Shared {
         m["type"] == "hello" && m["role"] == "host" && secret.len() <= MAX_SECRET && same_secret(secret, &self.key)
     }
 
-    /// A page joins: `hello_ok`, then what it missed, then everything as it comes. The App starts
-    /// every page as visible (it says otherwise with `visible`).
+    /// A page joins: `hello_ok`, then what it missed (the bans and the chat too, even when empty),
+    /// then everything as it comes. The App starts every page as visible (it says otherwise with `visible`).
     ///
     /// The session hears one visibility for all pages, as live-control combined them: shown while
     /// any page shows, so a tab left in the background doesn't stop the preview of the one in front.
@@ -263,9 +278,14 @@ impl Shared {
         for kept in [&hub.inventory, &hub.state, &hub.count, &hub.viewers, &hub.link, &hub.reach].into_iter().flatten() {
             let _ = page.send(Out::Text(kept.clone()));
         }
+        let bans = hub.bans.clone().unwrap_or_else(|| r#"{"type":"bans","bans":[]}"#.into());
+        let history = serde_json::json!({ "type": "chat_history", "messages": hub.chat });
+        for text in [bans, history.to_string()] {
+            let _ = page.send(Out::Text(text));
+        }
         hub.next += 1;
         let id = hub.next;
-        hub.pages.push(Page { id, out: page, visible: true });
+        hub.pages.push(Page { id, out: page, visible: true, chat: RateLimit::default() });
         self.follow_visible(&mut hub);
         id
     }
@@ -287,7 +307,8 @@ impl Shared {
     }
 
     /// A page's message as the session's command. A `configure` that doesn't parse is `rejected`;
-    /// anything else the App doesn't take is ignored.
+    /// anything else the App doesn't take is ignored, an invalid `chat_send` too (a `rejected` would
+    /// redraw the page's form), or one past the page's rate.
     fn take(&self, id: u64, text: &str) -> Result<(), String> {
         let command = match serde_json::from_str::<Incoming>(text) {
             Ok(Incoming::Configure { config }) => Command::Configure(config),
@@ -305,7 +326,18 @@ impl Shared {
                 self.follow_visible(&mut hub);
                 return Ok(());
             }
-            Ok(Incoming::Other) => return Ok(()),
+            Ok(Incoming::Kick { id, ban }) if (1..=room::MAX_ID).contains(&id.chars().count()) => Command::ToRoom(ToRoom::Kick { id, ban }),
+            Ok(Incoming::Unban { id }) if (1..=room::MAX_ID).contains(&id.chars().count()) => Command::ToRoom(ToRoom::Unban { id }),
+            Ok(Incoming::ChatSend { text }) => {
+                let Some(text) = room::clean_chat(&text) else { return Ok(()) };
+                let mut hub = self.hub.lock().unwrap();
+                let now = tokio::time::Instant::now();
+                if !hub.pages.iter_mut().find(|page| page.id == id).is_some_and(|page| page.chat.allow(room::CHAT_BURST, room::CHAT_WINDOW, now)) {
+                    return Ok(());
+                }
+                Command::ToRoom(ToRoom::Say { text })
+            }
+            Ok(Incoming::Kick { .. } | Incoming::Unban { .. } | Incoming::Other) => return Ok(()),
             Err(e) if serde_json::from_str::<Value>(text).is_ok_and(|m| m["type"] == "configure") => {
                 return Err(serde_json::json!({ "type": "rejected", "message": format!("Settings refused: {e}").chars().take(MAX_REJECTED).collect::<String>() }).to_string());
             }
@@ -565,6 +597,8 @@ mod tests {
         assert_eq!(next(&mut ws).await, link, "the viewer link, for the link field");
         let reach = next(&mut ws).await;
         assert_eq!((&reach["type"], &reach["text"], &reach["links"][0]["url"]), (&"reach".into(), &"Only people on this Wi-Fi can watch".into(), &link["url"]), "the Reach, for the text by the link");
+        assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "bans", "bans": [] }), "no ban yet");
+        assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "chat_history", "messages": [] }));
         assert_eq!(commands.recv().await, Some(Command::Visible(true)), "a page starts visible");
         events.send(Event::State(crate::protocol::State { state: StreamState::Stopped, ..state })).unwrap();
         assert_eq!(next(&mut ws).await["state"], "stopped", "no clips_folder line in between");
@@ -575,11 +609,61 @@ mod tests {
             send(&mut ws, &fixture(message)).await;
             assert_eq!(commands.recv().await, Some(command), "{message}");
         }
-        send(&mut ws, &fixture("kick")).await;
         send(&mut ws, r#"{"type":"configure","config":{"codec":"vp9"}}"#).await;
         let rejected = next(&mut ws).await;
         assert!(rejected["type"] == "rejected" && rejected["message"].as_str().unwrap().starts_with("Settings refused: "), "{rejected}");
-        assert!(commands.try_recv().is_err(), "neither the kick nor the bad configure reached the session");
+        assert!(commands.try_recv().is_err(), "the bad configure didn't reach the session");
+    }
+
+    /// Kick, Ban, Unban and the Host page's chat go to the room through the session (issue #28); a
+    /// page that joins gets the bans and the chat so far.
+    #[tokio::test]
+    async fn the_rooms_messages_go_to_the_room_and_a_joining_page_gets_the_bans_and_the_chat() {
+        let (local, events, mut commands) = started().await;
+        let mut ws = hello(&local).await;
+        assert_eq!(commands.recv().await, Some(Command::Visible(true)));
+        send(&mut ws, &fixture("kick")).await;
+        assert_eq!(commands.recv().await, Some(Command::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: true })));
+        send(&mut ws, &fixture("unban")).await;
+        assert_eq!(commands.recv().await, Some(Command::ToRoom(ToRoom::Unban { id: "Vh2sY0rQ8m1xL4bT9cN6pW3eK7aZ5dF2gH8jR1uI0oE".into() })));
+        for bad in [r#"{"type":"kick","id":"","ban":false}"#.to_string(), format!(r#"{{"type":"kick","id":"{}","ban":false}}"#, "x".repeat(65)), r#"{"type":"kick","id":"a"}"#.into(), r#"{"type":"chat_send","text":" \n "}"#.into(), format!(r#"{{"type":"chat_send","text":"{}"}}"#, "x".repeat(301))] {
+            send(&mut ws, &bad).await;
+        }
+        send(&mut ws, r#"{"type":"chat_send","text":" que\njogada "}"#).await;
+        assert_eq!(commands.recv().await, Some(Command::ToRoom(ToRoom::Say { text: "que jogada".into() })), "the invalid ones dropped without a word, this one cleaned");
+        for _ in 0..room::CHAT_BURST {
+            send(&mut ws, &fixture("chat_send")).await;
+        }
+        send(&mut ws, &fixture("stop")).await;
+        for _ in 1..room::CHAT_BURST {
+            assert!(matches!(commands.recv().await, Some(Command::ToRoom(ToRoom::Say { .. }))));
+        }
+        assert_eq!(commands.recv().await, Some(Command::Stop), "the page's sixth in 5 s dropped");
+        let chat = ChatEntry { id: 1, at: 2, name: "Dalua".into(), text: "oi".into(), host: false, tab: Some("t".into()) };
+        events.send(Event::Chat(chat)).unwrap();
+        events.send(Event::Bans { bans: vec![room::PublicBan { id: "b".into(), name: "Dalua".into(), at: 3 }] }).unwrap();
+        events.send(Event::Kicked { ids: vec!["t".into()], name: "Dalua".into(), ban: true }).unwrap();
+        events.send(Event::ToRoom(ToRoom::Unban { id: "b".into() })).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            let m = next(&mut ws).await;
+            let at_join = m["type"] == "chat_history" || m["bans"] == serde_json::json!([]);
+            if !at_join {
+                seen.push(m);
+            }
+        }
+        assert_eq!(seen.iter().map(|m| m["type"].as_str().unwrap()).collect::<Vec<_>>(), ["chat", "bans", "kicked"], "and never the room's request");
+        assert_eq!(seen[0]["tab"], "t", "the Host page sees whose message it is");
+        let mut late = hello(&local).await;
+        let mut kept = Vec::new();
+        while kept.len() < 2 {
+            let m = next(&mut late).await;
+            if m["type"] == "bans" || m["type"] == "chat_history" {
+                kept.push(m);
+            }
+        }
+        assert_eq!(kept[0]["bans"][0]["name"], "Dalua");
+        assert_eq!(kept[1]["messages"], serde_json::json!([{ "id": 1, "at": 2, "name": "Dalua", "text": "oi", "tab": "t" }]));
     }
 
     /// Two Host tabs (the Card's button opens a second one): the session hears one visibility, shown
@@ -609,7 +693,11 @@ mod tests {
         let (local, _events, mut commands) = started().await;
         let mut ws = hello(&local).await;
         local.end().await;
-        assert_eq!(next(&mut ws).await, serde_json::from_str::<Value>(&fixture("ended")).unwrap());
+        let mut last = next(&mut ws).await;
+        while last["type"] == "bans" || last["type"] == "chat_history" {
+            last = next(&mut ws).await;
+        }
+        assert_eq!(last, serde_json::from_str::<Value>(&fixture("ended")).unwrap());
         assert_eq!(next(&mut ws).await, serde_json::json!({ "close": 1000 }));
         assert_eq!(commands.recv().await, Some(Command::Visible(true)));
         assert_eq!(commands.recv().await, Some(Command::Visible(false)), "no page left");
