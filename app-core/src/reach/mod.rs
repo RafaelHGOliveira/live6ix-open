@@ -11,8 +11,12 @@
 //! MediaMTX's goes while MediaMTX doesn't run (`follow`). Only when the Mapped path failed, a
 //! global IPv6 address gives the IPv6 path (issue #32): the network listener and MediaMTX serve
 //! on IPv6 too, and inbound pinholes for both ports, over UPnP IGDv2 or PCP, go and come back as
-//! the mappings do. Punched (#33) comes next. The LAN link is always among the links.
-//! **[NAT assumption]**
+//! the mappings do. Only when neither holds, at least one STUN server answered and at least one
+//! public Nostr relay took the App's subscription, the Punched path (`punched`, issue #33) gives a
+//! link to the Rendezvous page, the Link secret and this Live's room key in its fragment: the
+//! Viewers signal over the relays and get through by hole punching, which some networks don't
+//! allow. Its subscription goes on a network change, on `stop` and when the module is dropped. The
+//! LAN link is always among the links. **[NAT assumption]**
 use crate::control::Event;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
@@ -21,9 +25,12 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+pub use punched::{Answer, Asked, Offer, RoomKey};
+
 mod mapped;
+pub(crate) mod punched;
 mod router;
-mod stun;
+pub(crate) mod stun;
 #[cfg(test)]
 pub(crate) mod stand_ins;
 
@@ -34,7 +41,7 @@ pub const STUN_SERVERS: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare
 pub const LAN_TEXT: &str = "Only people on this Wi-Fi can watch";
 /// What they say when a Path reaches every Viewer: the Mapped one or the IPv6 one.
 pub const ANYWHERE_TEXT: &str = "Friends anywhere can watch";
-/// What they say when a Path reaches most Viewers but not all; no Path gives it yet (#33).
+/// What they say when a Path reaches most Viewers but not all: the Punched one.
 pub const TRY_TEXT: &str = "Friends anywhere can try; some networks may not connect";
 /// The one next step under each Reach text (issue #34, worded by Rafael): no jargon, and never the
 /// router or UPnP, which only the README's troubleshooting may mention.
@@ -45,13 +52,16 @@ pub const TRY_STEP: &str = "Send the link. If a friend can't connect, ask them t
 /// itself, unless the router grants only permanent ones.
 pub const LEASE: Duration = Duration::from_secs(3600);
 
-/// The App's local ports the Paths open to the internet: the network listener (TCP) and MediaMTX's
-/// WebRTC UDP port. `ipv6`: whether the network listener serves on IPv6 too
-/// (`Network::on_ipv6`); without it the IPv6 path isn't tried, as its link would lead nowhere.
+/// The App's local ports the Paths open to the internet: the network listener (TCP), MediaMTX's
+/// WebRTC UDP port and the Punched path's data channel (UDP, `channel::Channel`: the second hole it
+/// punches; 0 when none runs, and then the Punched path isn't tried). `ipv6`: whether the network
+/// listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path isn't tried, as its
+/// link would lead nowhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ports {
     pub network: u16,
     pub media_udp: u16,
+    pub channel: u16,
     pub ipv6: bool,
 }
 
@@ -77,15 +87,21 @@ pub struct Settings {
     pub lease: Duration,
     /// This PC's LAN address (`network::lan_ip`).
     pub lan: fn() -> Ipv4Addr,
+    /// The Punched path's public Nostr relays (`ws://` or `wss://`), all at once.
+    pub relays: Vec<String>,
+    /// The Rendezvous page's address, which the Punched link's fragment follows.
+    pub rendezvous: String,
+    /// Where the Punched path's offers go (`channel::serve`); none: the Punched path isn't tried.
+    pub offers: Option<mpsc::UnboundedSender<Asked>>,
 }
 
 impl Settings {
-    /// The App's: the built-in STUN servers unless `stun` (the config's) names some.
-    pub fn new(stun: Option<&[String]>) -> Settings {
-        let stun = match stun {
-            Some(servers) if !servers.is_empty() => servers.to_vec(),
-            _ => STUN_SERVERS.iter().map(|s| s.to_string()).collect(),
-        };
+    /// The App's: the built-in STUN servers, Nostr relays and Rendezvous page, unless the config
+    /// names others (`stun`, `relays`, `rendezvous`). The Punched path waits for its `offers`.
+    pub fn new(stun: Option<&[String]>, relays: Option<&[String]>, rendezvous: Option<&str>) -> Settings {
+        let given = |list: Option<&[String]>| list.filter(|l| !l.is_empty()).map(<[String]>::to_vec);
+        let stun = given(stun).unwrap_or_else(|| STUN_SERVERS.iter().map(|s| s.to_string()).collect());
+        let (page, built_in) = punched::built_in();
         Settings {
             stun,
             ssdp: SocketAddr::from(([239, 255, 255, 250], 1900)),
@@ -96,12 +112,22 @@ impl Settings {
             every: Duration::from_secs(5),
             lease: LEASE,
             lan: crate::network::lan_ip,
+            relays: given(relays).unwrap_or(built_in),
+            rendezvous: rendezvous.filter(|r| !r.is_empty()).map_or(page, String::from),
+            offers: None,
         }
+    }
+
+    /// The Windows e2e's (`SCREEN_SHARE_PUNCHED`): no router answers and no IPv6 address counts, so
+    /// only the Punched path can hold, with these STUN servers and relays.
+    pub fn punched_only(self) -> Settings {
+        let silent = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+        Settings { ssdp: silent, gateway: Some(silent), pcp6: SocketAddr::from((Ipv6Addr::LOCALHOST, 9)), ipv6: || None, ..self }
     }
 }
 
 /// Who can watch: the Reach text's case. The Mapped and IPv6 paths reach Friends anywhere; the
-/// Punched one (#33) adds its own.
+/// Punched one lets them try.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -130,14 +156,16 @@ impl Scope {
     }
 }
 
-/// A way in for the Viewers: the LAN's, the Mapped path's port mapping, or the IPv6 path's
-/// global address with its pinholes. The Paths are tried in this order, the LAN's aside.
+/// A way in for the Viewers: the LAN's, the Mapped path's port mapping, the IPv6 path's global
+/// address with its pinholes, or the Punched path's Rendezvous. The Paths are tried in this order,
+/// the LAN's aside.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Path {
     Lan,
     Mapped,
     Ipv6,
+    Punched,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -208,10 +236,14 @@ impl State {
         State { reach: Scope::Lan, text: Scope::Lan.text().into(), step: Scope::Lan.step().into(), tried: Vec::new(), links: vec![Link { path: Path::Lan, url }], checks }
     }
 
-    /// The Reach once the checks are done: `internet`, the link of the Path that holds (Mapped or
-    /// IPv6), comes before the LAN's.
+    /// The Reach once the checks are done: `internet`, the link of the Path that holds (Mapped,
+    /// IPv6 or Punched), comes before the LAN's.
     fn checked(lan: String, internet: Option<Link>, tried: Vec<Path>, checks: Checks) -> State {
-        let reach = if internet.is_some() { Scope::Anywhere } else { Scope::Lan };
+        let reach = match internet.as_ref().map(|l| l.path) {
+            None => Scope::Lan,
+            Some(Path::Punched) => Scope::Try,
+            Some(_) => Scope::Anywhere,
+        };
         let mut links: Vec<Link> = internet.into_iter().collect();
         links.push(Link { path: Path::Lan, url: lan });
         State { reach, text: reach.text().into(), step: reach.step().into(), tried, links, checks: Some(checks) }
@@ -306,8 +338,10 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// Starts the checks at once; the Reach is the LAN's from the first moment.
+    /// Starts the checks at once; the Reach is the LAN's from the first moment. The room key of the
+    /// Punched link is new with each module, as the Link secret is with each Live.
     pub fn start(ports: Ports, secret: String, settings: Settings) -> Reach {
+        let key = RoomKey::new();
         let mut lan = (settings.lan)();
         let (tx, state) = watch::channel(State::lan(link(lan, ports.network, &secret), None));
         let (media, media_on) = watch::channel(false);
@@ -317,7 +351,7 @@ impl Reach {
             let mut media_on = media_on;
             loop {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
-                if hold(ports, &secret, &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
+                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
                     return;
                 }
                 tx.send_replace(State::lan(link(lan, ports.network, &secret), None));
@@ -363,11 +397,18 @@ fn link(ip: impl Into<IpAddr>, port: u16, secret: &str) -> String {
     format!("http://{}/{secret}", SocketAddr::new(ip.into(), port))
 }
 
+/// The Punched path's link: the Rendezvous page, the Link secret and the room key in the fragment,
+/// which no request carries (the page takes both out of the address bar at once).
+fn punched_link(rendezvous: &str, secret: &str, key: &RoomKey) -> String {
+    format!("{rendezvous}#{secret}.{}", key.text())
+}
+
 /// One network's turn: the checks, the Mapped path, then the IPv6 path when it failed, then the
-/// mappings or pinholes held (renewed, MediaMTX's following `media_on`) until the LAN address moves
-/// or the module quits, and removed. True: quit.
+/// Punched path when both did; then the mappings or pinholes held (renewed, MediaMTX's following
+/// `media_on`), or the Rendezvous's subscription, until the LAN address moves or the module quits,
+/// and removed. True: quit.
 #[allow(clippy::too_many_arguments)]
-async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>, media_on: &mut watch::Receiver<bool>) -> bool {
+async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>, media_on: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
@@ -395,14 +436,30 @@ async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Add
             h.remove(g).await;
         }
     }
+    // Neither holds: the Rendezvous, when STUN saw this PC from outside (the media's hole needs it)
+    // and a relay takes the subscription. Hole punching may still fail, which the Reach text says.
+    let mut punched = None;
+    if held.is_none()
+        && checks.stun.is_some()
+        && ports.channel != 0
+        && !settings.relays.is_empty()
+        && let Some(offers) = &settings.offers
+    {
+        tried.push(Path::Punched);
+        punched = tokio::select! {
+            opened = punched::open(&settings.relays, key, secret, offers.clone(), settings.wait) => opened,
+            _ = quitting.changed() => return true,
+        };
+    }
     let lan_link = link(*lan, ports.network, secret);
+    let punched_link = punched.as_ref().map(|_| Link { path: Path::Punched, url: punched_link(&settings.rendezvous, secret, key) });
     let publish = |held: &Option<mapped::Held>| {
         advertise(held.as_ref().map(mapped::Held::public));
         let internet = held.as_ref().map(|h| {
             let path = if h.public().is_ipv6() { Path::Ipv6 } else { Path::Mapped };
             Link { path, url: link(h.public(), h.link_port(), secret) }
         });
-        tx.send_replace(State::checked(lan_link.clone(), internet, tried.clone(), checks.clone()));
+        tx.send_replace(State::checked(lan_link.clone(), internet.or_else(|| punched_link.clone()), tried.clone(), checks.clone()));
     };
     publish(&held);
     let quit = loop {
@@ -445,6 +502,7 @@ async fn hold(ports: Ports, secret: &str, settings: &Settings, lan: &mut Ipv4Add
     if let Some(h) = held {
         h.remove(g).await;
     }
+    drop(punched);
     advertise(None);
     quit
 }
@@ -474,7 +532,7 @@ mod tests {
 
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
     const SECRET: &str = "abcdefghijklmnopqrstuvwxyz";
-    const PORTS: Ports = Ports { network: 8190, media_udp: 8189, ipv6: true };
+    const PORTS: Ports = Ports { network: 8190, media_udp: 8189, channel: 8191, ipv6: true };
 
     fn lan() -> Ipv4Addr {
         Ipv4Addr::new(192, 168, 1, 20)
@@ -485,7 +543,7 @@ mod tests {
     /// what a silent one costs.
     fn settings(stun: Vec<String>, ssdp: SocketAddr, nat_pmp: SocketAddr) -> Settings {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan }
+        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan, relays: Vec::new(), rendezvous: RENDEZVOUS.into(), offers: None }
     }
 
     /// The first Reach with its checks done.
@@ -868,9 +926,20 @@ mod tests {
 
     #[test]
     fn the_built_in_stun_servers_unless_the_config_names_some() {
-        assert_eq!(Settings::new(None).stun, ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]);
-        assert_eq!(Settings::new(Some(&[])).stun, STUN_SERVERS, "an empty list is no override");
-        assert_eq!(Settings::new(Some(&["stun.example.net:3478".to_string()])).stun, ["stun.example.net:3478"]);
+        assert_eq!(Settings::new(None, None, None).stun, ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]);
+        assert_eq!(Settings::new(Some(&[]), None, None).stun, STUN_SERVERS, "an empty list is no override");
+        assert_eq!(Settings::new(Some(&["stun.example.net:3478".to_string()]), None, None).stun, ["stun.example.net:3478"]);
+    }
+
+    #[test]
+    fn the_built_in_relays_and_rendezvous_page_unless_the_config_names_others() {
+        let (page, relays) = punched::built_in();
+        let s = Settings::new(None, Some(&[]), Some(""));
+        assert_eq!((s.relays, s.rendezvous), (relays, page.clone()));
+        assert_eq!(page, "https://rafaelhgoliveira.github.io/live6ix-open/", "the repo's GitHub Pages address");
+        let s = Settings::new(None, Some(&["ws://127.0.0.1:7000/".to_string()]), Some("http://127.0.0.1:8000/"));
+        assert_eq!((s.relays.as_slice(), s.rendezvous.as_str()), (&["ws://127.0.0.1:7000/".to_string()][..], "http://127.0.0.1:8000/"));
+        assert!(s.offers.is_none(), "the Punched path waits for what serves it");
     }
 
     /// Each Reach text with its next step, word for word (issue #34), from this one source.
@@ -913,6 +982,18 @@ mod tests {
         let internet = Link { path: Path::Mapped, url: link(PUBLIC, 8190, "abcdefghijklmnopqrstuvwxyz") };
         let state = State::checked(lan, Some(internet), vec![Path::Mapped], checks);
         assert_eq!(state.link(), Some("http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz"), "the link to send");
+        assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
+    }
+
+    #[test]
+    fn the_punched_path_s_reach_message_is_reach_punched_json() {
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/reach-punched.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(Ipv4Addr::new(100, 72, 1, 9)), verdict: Verdict::Cgnat, ipv6: None };
+        let lan = "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".to_string();
+        let key = RoomKey::from_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+        let internet = Link { path: Path::Punched, url: punched_link("https://rafaelhgoliveira.github.io/live6ix-open/", "abcdefghijklmnopqrstuvwxyz", &key) };
+        let state = State::checked(lan, Some(internet), vec![Path::Punched], checks);
+        assert_eq!(state.link(), Some("https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), "the Rendezvous page, the secret and the key in the fragment");
         assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
     }
 
@@ -1052,5 +1133,101 @@ mod tests {
         ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
         logged(&router, &["upnp AddPinhole TCP 8190 1", "upnp AddPinhole UDP 8189 1", UNPIN_UDP, "upnp UpdatePinhole TCP 8190 1", "upnp UpdatePinhole TCP 8190 1"]).await;
         reach.stop().await;
+    }
+
+    const RENDEZVOUS: &str = "https://rendezvous.invalid/live/";
+
+    /// What serves the Punched path in the Reach's tests: nothing answers, nothing has to.
+    fn offers() -> Option<mpsc::UnboundedSender<Asked>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        std::mem::forget(rx);
+        Some(tx)
+    }
+
+    /// Settings on `router`, STUN seeing `PUBLIC` (or nothing answering) and the relays given.
+    async fn punching(router: &stand_ins::FakeRouter, stun: bool, relays: Vec<String>) -> Settings {
+        let stun = if stun { two_stuns(PUBLIC).await } else { vec![stand_ins::silent().await.1.to_string()] };
+        Settings { relays, offers: offers(), ..settings(stun, router.ssdp, router.gateway) }
+    }
+
+    /// The Punched path holds: its link first, the LAN link stays.
+    fn punched(state: &State, tried: &[Path]) -> String {
+        assert_eq!((state.reach, state.text.as_str(), state.step.as_str(), state.tried.as_slice()), (Scope::Try, "Friends anywhere can try; some networks may not connect", TRY_STEP, tried));
+        assert_eq!(state.links.len(), 2);
+        assert_eq!(state.links[0].path, Path::Punched);
+        assert_eq!(state.links[1], Link { path: Path::Lan, url: format!("http://192.168.1.20:8190/{SECRET}") }, "the LAN link stays");
+        let url = state.links[0].url.clone();
+        assert_eq!(state.link(), Some(url.as_str()), "the Punched link is the one to send");
+        let fragment = url.strip_prefix(&format!("{RENDEZVOUS}#{SECRET}.")).unwrap_or_else(|| panic!("{url}"));
+        assert!(RoomKey::from_text(fragment).is_some(), "a room key after the Link secret: {url}");
+        url
+    }
+
+    #[tokio::test]
+    async fn when_the_mapped_path_fails_stun_and_a_relay_give_the_punched_link() {
+        let router = stand_ins::router(Ipv4Addr::new(100, 72, 1, 9), speaks(Some(Grants::Refuses), None, None)).await;
+        let relay = stand_ins::relay().await;
+        let reach = Reach::start(PORTS, SECRET.into(), punching(&router, true, vec![relay.url.clone()]).await);
+        let state = checked(&reach).await;
+        assert_eq!(state.checks.as_ref().map(|c| c.verdict), Some(Verdict::Cgnat));
+        let first = punched(&state, &[Path::Punched]);
+        reach.stop().await;
+        let other = Reach::start(PORTS, SECRET.into(), punching(&router, true, vec![relay.url.clone()]).await);
+        assert_ne!(punched(&checked(&other).await, &[Path::Punched]), first, "a new room key with each module");
+    }
+
+    #[tokio::test]
+    async fn a_refused_mapping_then_the_punched_path_and_one_relay_down_is_enough() {
+        let router = stand_ins::router(PUBLIC, speaks(Some(Grants::Refuses), None, None)).await;
+        let (up, down) = (stand_ins::relay().await, stand_ins::relay().await);
+        down.stop();
+        let reach = Reach::start(PORTS, SECRET.into(), punching(&router, true, vec![down.url.clone(), up.url.clone()]).await);
+        let state = checked(&reach).await;
+        assert_eq!(state.checks.as_ref().map(|c| c.verdict), Some(Verdict::PublicIpv4));
+        punched(&state, &[Path::Mapped, Path::Punched]);
+        reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn punched_only_leaves_the_router_alone_and_only_the_punched_path_holds() {
+        let router = stand_ins::router(PUBLIC, Speaks { upnp: Some(Grants::All), pinhole: Some(Grants::All), ..Speaks::default() }).await;
+        let relay = stand_ins::relay().await;
+        let s = Settings { ipv6: || Some(V6), ..punching(&router, true, vec![relay.url.clone()]).await }.punched_only();
+        let reach = Reach::start(PORTS, SECRET.into(), s);
+        let state = checked(&reach).await;
+        punched(&state, &[Path::Mapped, Path::Punched]);
+        assert_eq!(state.checks.as_ref().map(|c| (c.verdict, c.ipv6)), Some((Verdict::Unknown, None)));
+        reach.stop().await;
+        assert!(router.log().is_empty(), "{:?}", router.log());
+    }
+
+    #[tokio::test]
+    async fn the_mapped_path_holding_gives_no_punched_link_and_no_relay_is_asked() {
+        let router = stand_ins::router(PUBLIC, speaks(Some(Grants::All), None, None)).await;
+        let relay = stand_ins::relay().await;
+        let reach = Reach::start(PORTS, SECRET.into(), punching(&router, true, vec![relay.url.clone()]).await);
+        let state = checked(&reach).await;
+        mapped(&state);
+        assert!(state.links.iter().all(|l| l.path != Path::Punched));
+        reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn no_stun_answer_or_no_relay_up_leaves_the_lan_s_reach() {
+        let router = stand_ins::router(Ipv4Addr::new(100, 72, 1, 9), speaks(Some(Grants::Refuses), None, None)).await;
+        let relay = stand_ins::relay().await;
+        let reach = Reach::start(PORTS, SECRET.into(), punching(&router, false, vec![relay.url.clone()]).await);
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert!(state.tried.is_empty(), "nothing seen from outside: no Path to try");
+        reach.stop().await;
+        relay.stop();
+        let reach = Reach::start(PORTS, SECRET.into(), punching(&router, true, vec![relay.url.clone()]).await);
+        let state = checked(&reach).await;
+        only_lan(&state);
+        assert_eq!(state.tried, [Path::Punched], "tried, but no relay took the subscription");
+        reach.stop().await;
+        let reach = Reach::start(Ports { channel: 0, ..PORTS }, SECRET.into(), punching(&router, true, vec![stand_ins::relay().await.url]).await);
+        assert!(checked(&reach).await.tried.is_empty(), "no data channel: the Punched path isn't tried");
     }
 }

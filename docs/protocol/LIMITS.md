@@ -40,6 +40,21 @@ The App serves the Viewers itself: `app-core/src/network.rs`, on every IPv4 inte
 | App → viewer | `state` (`state-viewer.json`): `streaming` with `codec`, `restarting` while it starts or Restarts, `waiting` otherwise (stopped, Replay only, error); sent when it changes. `count` (Viewer `count`, below) when the room changes. `chat` (below). `removed` then close 4403 on a Kick or Ban. At End stream, `ended` with `reason: "app_closed"`, then close 1000 |
 | host → App, room | `kick`, `unban` and `chat_send` from a Host page (local listener) go through the session (`Command::ToRoom`, `Event::ToRoom`) to this listener; `chat`, `bans` and `kicked` come back (`Command::Chat`, `Bans`, `Kicked`) to every Host page. A Host page that joins gets `bans` (`[]` without any) and `chat_history` after the kept messages |
 
+## The Punched path (issue #33)
+
+When no earlier Path holds, the link leads to the Rendezvous page (the Viewer page built static by `scripts/build-rendezvous.mjs`, on this repo's GitHub Pages) and the page signals to the App over public Nostr relays: `app-core/src/reach/punched.rs` and `server/public/rendezvous.js`. The room then rides a data channel to the App's own peer (`app-core/src/channel.rs`).
+
+| What | How |
+|---|---|
+| Link | `<Rendezvous page>#<secret>.<room key>` (`reach-punched.json`): the Link secret as on the other Paths, the room key 43 chars of base64url (256 bits from the OS's CSPRNG, new for each Live). The page takes both out of the address bar at once and keeps them only in the tab (`sessionStorage`) |
+| Relays | `server/public/rendezvous.json`'s list (the App's and the published page's), all at once; `config.json`'s `relays` and `rendezvous` override the App's, `--relays` the build's. The Path holds while at least one relay took the App's subscription (EOSE), after one STUN server answered |
+| Events | kind 25050 (ephemeral: relays keep nothing), each signed (BIP-340) by an ephemeral key, new for each App run and each page. An offer carries the tag `["x", <room tag>]` (hex SHA-256 of `live6ix rendezvous tag:` and the key), an answer `["p", <the page's key>]`. The content is the payload sealed with AES-256-GCM under the room key: base64url of a fresh 12-byte nonce, the ciphertext and the tag (`rendezvous-sealed.json`) |
+| Payload | offer `{v: 1, type: "offer", id, secret, data?, media?, token?}`: `data` the data channel's SDP offer, `media` the WHEP offer with `token` (the data channel's `hello_ok.token`). Answer `{v: 1, type: "answer", id, data?, media?, status?}`: `status` is WHEP's, as the WHEP route gives it (201 with `media`, else the refusal: 403 without a valid token, 404 while no MediaMTX runs). Another `v`: the answer carries only the App's `v`, and the page says "This live runs another version of Live6ix" |
+| Size | an event's content ≤ 131 072 chars (`punched::MAX_CONTENT`), longer dropped unopened; an SDP ≤ 65 536 bytes, as WHEP's |
+| Offers | 120 new offers a minute from every Viewer together (`punched::OFFERS`: the relays hide the addresses); an `id` ≤ 64 chars, answered at most once and its answer sent again when the page resends it (kept 2 minutes, 256 at most). One that doesn't open under the room key or names another Link secret gets no reply and reaches neither the peer nor WHEP |
+| Resend | the page seals and sends its offer again every 3 s (`RESEND_MS`) until the answer comes: the data channel's for 15 s, the media's until WHEP's deadline (15 s) |
+| Data channel | the App's peer on UDP 8191 (`channel::PORT`; taken: any free one), host candidate on the LAN address and server-reflexive from the STUN servers (asked every 25 s), at most 30 peers at once (`channel::MAX_PEERS`). The page's mDNS candidates are dropped. One label `room`, text messages only: the Viewer socket's, unchanged, under its limits (`hello` within 5 s of the channel opening, 15 Viewers in the one room). Where the socket would close with a code, the channel gets `close` (`close.json`) with that code after the final message (`removed`, `ended`), then closes; a peer not open within 30 s goes |
+
 ## `inventory` (app → control)
 
 | Field | Limit | Who keeps it |

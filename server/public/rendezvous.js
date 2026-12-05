@@ -1,0 +1,277 @@
+// The Punched path's Viewer side (issue #33), on the Rendezvous page: the static Viewer page
+// published on GitHub Pages, whose link carries the Link secret and the room key in its fragment.
+// The page signals to the App over several public Nostr relays at once, every payload sealed with
+// AES-256-GCM under the room key (the App's reach/punched.rs speaks the same), and then talks to
+// the App's own peer over a data channel in place of the Viewer socket, and to MediaMTX in place of
+// the WHEP POST. A relay sees the room's tag, the ciphertext and this page's ephemeral public key,
+// never the key, the Link secret, an SDP or a name.
+//
+// Nostr's Schnorr signatures come from noble-secp256k1.js: @noble/secp256k1 3.2.0 (npm), its
+// index.js unchanged, MIT License, Paul Miller (its first line). Its SHA-256 is pinned in
+// server/test/rendezvous.test.js.
+import { schnorr, utils } from './noble-secp256k1.js';
+
+// Ephemeral events, which relays pass on and never store (reach/punched.rs KIND).
+export const KIND = 25050;
+// What the payloads speak: one published page serves every App release.
+export const VERSION = 1;
+// The tag the offers carry the room's tag in.
+export const TAG = 'x';
+// An offer goes again this often until its answer comes (LIMITS.md, "The Punched path"): ephemeral
+// events aren't kept, so a relay that missed it, or an answer sent before this page subscribed, is
+// made up for.
+export const RESEND_MS = 3000;
+// How long the data channel's offer waits for its answer, and then for the channel to open.
+export const ANSWER_MS = 15000;
+export const OPEN_MS = 15000;
+// A relay that dropped is connected again after this.
+export const RECONNECT_MS = 3000;
+// What the page says when the App speaks another version of the payloads: the close code it
+// gives page.js, which shows VIEWER_FINAL's line for it.
+export const VERSION_CODE = 4426;
+const TAG_DOMAIN = 'live6ix rendezvous tag:';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+export const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+export function b64url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function unb64url(text) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9_-]*$/.test(text)) return null;
+  try {
+    return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4)), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+// The fragment of a Punched link: `#<Link secret>.<room key>`, 26 characters of [a-z2-7] and 256
+// bits of base64url. Anything else is no link.
+export function parseFragment(hash) {
+  const m = /^#?([a-z2-7]{26})\.([A-Za-z0-9_-]{43})$/.exec(hash ?? '');
+  if (!m || unb64url(m[2])?.length !== 32) return null;
+  return { secret: m[1], key: m[2] };
+}
+
+// The secret and the key leave the address bar at once and stay only in this tab, so a reload
+// still joins and nothing else (history, a shared screenshot of the bar) keeps them.
+const STORED = 'rendezvous';
+export function takeFragment(loc = location, hist = history, store = globalThis.sessionStorage) {
+  if (loc.hash.length > 1) {
+    const room = parseFragment(loc.hash);
+    hist.replaceState(null, '', loc.pathname + loc.search);
+    if (room) {
+      try { store.setItem(STORED, JSON.stringify(room)); } catch {}
+      return room;
+    }
+  }
+  try {
+    const kept = JSON.parse(store.getItem(STORED));
+    return kept ? parseFragment(`#${kept.secret}.${kept.key}`) : null;
+  } catch {
+    return null;
+  }
+}
+
+const subtle = () => globalThis.crypto.subtle;
+
+// Where the App and the Viewers meet: SHA-256 of TAG_DOMAIN and the key, in hex (RoomKey::tag).
+export async function roomTag(key) {
+  const input = new Uint8Array([...enc.encode(TAG_DOMAIN), ...key]);
+  return hex(new Uint8Array(await subtle().digest('SHA-256', input)));
+}
+
+const aesKey = (key) => subtle().importKey('raw', key, 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+// `value` as JSON, sealed with AES-256-GCM under a fresh random nonce: base64url of the nonce, the
+// ciphertext and the tag (RoomKey::seal).
+export async function seal(key, value) {
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: nonce }, await aesKey(key), enc.encode(JSON.stringify(value))));
+  const out = new Uint8Array(12 + sealed.length);
+  out.set(nonce);
+  out.set(sealed, 12);
+  return b64url(out);
+}
+
+// What `seal` sealed, parsed; null when it doesn't open under `key`.
+export async function open(key, text) {
+  const bytes = unb64url(text);
+  if (!bytes || bytes.length < 28) return null;
+  try {
+    return JSON.parse(dec.decode(await subtle().decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, await aesKey(key), bytes.slice(12))));
+  } catch {
+    return null;
+  }
+}
+
+export const newSecretKey = () => utils.randomSecretKey();
+export const publicKey = (secretKey) => hex(schnorr.getPublicKey(secretKey));
+
+// A signed event of KIND (NIP-01): its id is the SHA-256 of the serialized fields, Schnorr-signed.
+export async function nostrEvent(secretKey, tags, content, createdAt = Math.floor(Date.now() / 1000)) {
+  const pubkey = publicKey(secretKey);
+  const id = new Uint8Array(await subtle().digest('SHA-256', enc.encode(JSON.stringify([0, pubkey, createdAt, KIND, tags, content]))));
+  const sig = await schnorr.signAsync(id, secretKey);
+  return { id: hex(id), pubkey, created_at: createdAt, kind: KIND, tags, content, sig: hex(sig) };
+}
+
+// One connection to each relay, kept up while the page lives: each subscribes with `filter`, takes
+// what `publish` sends and hands each event to `onEvent`. One relay down changes nothing while
+// another works.
+export function relayPool(urls, filter, onEvent, WebSocketImpl = globalThis.WebSocket) {
+  const sub = hex(globalThis.crypto.getRandomValues(new Uint8Array(8)));
+  const open = new Set();
+  let closed = false;
+  const sockets = [];
+  function connect(url) {
+    let ws;
+    try { ws = new WebSocketImpl(url); } catch { return; }
+    sockets.push(ws);
+    ws.addEventListener('open', () => {
+      open.add(ws);
+      ws.send(JSON.stringify(['REQ', sub, filter]));
+    });
+    ws.addEventListener('message', (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (Array.isArray(m) && m[0] === 'EVENT' && m[1] === sub && m[2]) onEvent(m[2]);
+    });
+    ws.addEventListener('close', () => {
+      open.delete(ws);
+      sockets.splice(sockets.indexOf(ws), 1);
+      if (!closed) setTimeout(() => connect(url), RECONNECT_MS);
+    });
+  }
+  for (const url of urls) connect(url);
+  return {
+    publish: (event) => {
+      const text = JSON.stringify(['EVENT', event]);
+      for (const ws of open) ws.send(text);
+    },
+    close: () => {
+      closed = true;
+      for (const ws of [...sockets]) ws.close();
+    },
+  };
+}
+
+// The relays the published page uses (rendezvous.json, the App's built-in list too).
+export async function loadRelays() {
+  const r = await fetch(new URL('rendezvous.json', import.meta.url));
+  return (await r.json()).relays;
+}
+
+// The page's side of the signaling for one room: `ask(fields)` seals an offer of `fields` with the
+// Link secret to the room's tag on every relay, sends it again every RESEND_MS, and resolves with
+// the App's answer (its `v` may be another version's). It rejects when `signal` aborts or `ms`
+// passes, as an AbortError, which page.js reads as `unanswered`. The tests pass a fake WebSocket
+// and a shorter resend.
+export function rendezvous({ relays, secret, key }, WebSocketImpl, resendMs = RESEND_MS) {
+  const raw = unb64url(key);
+  const secretKey = newSecretKey();
+  const waiting = new Map();
+  const tag = roomTag(raw);
+  const pool = relayPool(relays, { kinds: [KIND], '#p': [publicKey(secretKey)], limit: 0 }, async (event) => {
+    const answer = await open(raw, event.content);
+    if (answer?.type === 'answer') waiting.get(answer.id)?.(answer);
+  }, WebSocketImpl);
+  async function ask(fields, { signal, ms = ANSWER_MS } = {}) {
+    const id = hex(globalThis.crypto.getRandomValues(new Uint8Array(12)));
+    const room = await tag;
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      // Sealed again each time: a new event, which a relay that saw the last doesn't drop as a
+      // duplicate; the App knows the offer again by its id.
+      const send = async () => pool.publish(await nostrEvent(secretKey, [[TAG, room]], await seal(raw, { v: VERSION, type: 'offer', id, secret, ...fields })));
+      const done = (fn, value) => {
+        waiting.delete(id);
+        clearInterval(timer);
+        clearTimeout(deadline);
+        signal?.removeEventListener('abort', aborted);
+        fn(value);
+      };
+      const aborted = () => done(reject, new DOMException('The App did not answer.', 'AbortError'));
+      const deadline = Number.isFinite(ms) ? setTimeout(aborted, ms) : null;
+      if (signal?.aborted) return aborted();
+      signal?.addEventListener('abort', aborted);
+      waiting.set(id, (answer) => done(resolve, answer));
+      timer = setInterval(send, resendMs);
+      send();
+    });
+  }
+  return { ask, close: pool.close };
+}
+
+// Waits for the offer's candidates (no trickle over the relays), at most 2 s, as WHEP does.
+const gathered = (pc) => new Promise((ready) => {
+  if (pc.iceGatheringState === 'complete') return ready();
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') ready(); });
+  setTimeout(ready, 2000);
+});
+
+// The Viewer socket's stand-in (page.js `control`): a data channel to the App's peer, the same
+// messages one per data-channel message. The App's final `close` message stands for the socket's
+// close code; a channel that fails or drops is code 1006. onClose(code) returns false when the
+// close is final; otherwise it connects again after `retryDelay(failures)`.
+export function channelControl(connected, hello, onMessage, onClose, { ice, retryDelay }) {
+  let channel = null;
+  let failures = 0;
+  async function start() {
+    const pc = new RTCPeerConnection({ iceServers: ice });
+    const mine = pc.createDataChannel('room');
+    channel = mine;
+    let over = false;
+    const end = (code) => {
+      if (over) return;
+      over = true;
+      mine.close();
+      pc.close();
+      if (channel === mine) channel = null;
+      if (onClose(code)) setTimeout(start, retryDelay(failures++));
+    };
+    mine.addEventListener('open', () => mine.send(JSON.stringify({ type: 'hello', ...hello })));
+    mine.addEventListener('message', (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'close') return end(m.code);
+      if (m.type === 'hello_ok') failures = 0;
+      onMessage(m);
+    });
+    mine.addEventListener('close', () => end(1006));
+    pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed') end(1006); });
+    try {
+      const rv = await connected;
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      const answer = await rv.ask({ data: pc.localDescription.sdp });
+      if (answer.v !== VERSION) return end(VERSION_CODE);
+      if (!answer.data) throw new Error('no data channel');
+      await pc.setRemoteDescription({ type: 'answer', sdp: answer.data });
+      setTimeout(() => { if (mine.readyState !== 'open') end(1006); }, OPEN_MS);
+    } catch {
+      end(1006);
+    }
+  }
+  start();
+  return {
+    send: (m) => { if (channel?.readyState === 'open') channel.send(JSON.stringify(m)); },
+    isOpen: () => channel?.readyState === 'open',
+  };
+}
+
+// The WHEP POST's stand-in (page.js `connectWhep`): the media offer with this socket's WHEP token,
+// over the relays to MediaMTX. The answer, or the status WHEP refused it with, as the POST's.
+export function mediaPost(connected, token) {
+  return async (sdp, signal) => {
+    const answer = await (await connected).ask({ media: sdp, token }, { signal, ms: Infinity });
+    if (answer.v !== VERSION) return { status: 426 };
+    return { status: answer.status ?? 502, sdp: answer.media ?? null, session: null };
+  };
+}

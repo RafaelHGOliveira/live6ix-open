@@ -1,0 +1,27 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "tag": "4c8425a89adc47b11b1a901ab1d8376ff6115dafa225c62c33f827a7772049c3",
+  "plain": {
+    "v": 1,
+    "type": "offer",
+    "id": "0a1b2c3d4e5f60718293a4b5",
+    "secret": "abcdefghijklmnopqrstuvwxyz",
+    "data": "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n"
+  },
+  "by_page": "iJPV4l9dCVdTtFLU1Gcxlatf6Dtza4Yu2lQ_HHKAHmgO-OGGz5kF58jpJ3xpf7YBQpx-gF9RCk6_kO4xI4LPpedBW_SZcORIvtGQhFaX4gqTJWMtM_OppVw2GDwOb-xTL8U8y7n6wFlRZY-UNz21U4GN8PfFuEi1iGVyi4kEyvD25CcImCnUyQd6yKPmgvyX5SfDNWiFfthn8JCmTe5aJAgGyaPHHzMbf_jVMJIu13N0VU6pDjKjogzNzSf-cQuc7iapWjmM-hOgBR9Q9uL6QK_i85_ijBVqApkCh1vo5izqr2KXwxMbP3VLZtZmdtPaPjEbXihtbFoFqo9H6g_HACEUxSBsChjB6KtTP9xS4A",
+  "by_app": "8JZ75RmDa6_nDvF1oxnShTqWRCLzSEQte-4wloIhmmvBPoXl7RfmudEicyPEyQzTU5Wr3JrPhqXPynuWsjWXyMHk7BZkFw-K6Ky3OP1dlim0jTXfQfVzaz0dnWKKsNMCt8MB-tL6yokeznC2IdE4YQEcQIGyJeOB-bqNvTZvyOvxlrsKTZQkeNb36Mn3cNLv6yAID5JLZdiK3LquvnWIUhJr9S5bZ7eGSBeiVHV8lcRd79LY0feIYaRCe-CKj6xLWXEYkfckj2Op2nMj6HxVq5hnIalkYpZiZW4ZCvCut3moCoMcxx8bhvOTsrHFoAseL0bCh89JHOVaY4YIPKIDMGk8n-Bj3QL3XeMZoeMJGg",
+  "event": {
+    "id": "7b51c97d13c2c08d18c5280614ef6c5340949bd978eaa9bb44fdc0063793961d",
+    "pubkey": "ccdb040b7fbfc51b2c4519091b13d0e43c46c11d46a7c952d75de2a7a5c5eab2",
+    "created_at": 1764892800,
+    "kind": 25050,
+    "tags": [
+      [
+        "x",
+        "4c8425a89adc47b11b1a901ab1d8376ff6115dafa225c62c33f827a7772049c3"
+      ]
+    ],
+    "content": "iJPV4l9dCVdTtFLU1Gcxlatf6Dtza4Yu2lQ_HHKAHmgO-OGGz5kF58jpJ3xpf7YBQpx-gF9RCk6_kO4xI4LPpedBW_SZcORIvtGQhFaX4gqTJWMtM_OppVw2GDwOb-xTL8U8y7n6wFlRZY-UNz21U4GN8PfFuEi1iGVyi4kEyvD25CcImCnUyQd6yKPmgvyX5SfDNWiFfthn8JCmTe5aJAgGyaPHHzMbf_jVMJIu13N0VU6pDjKjogzNzSf-cQuc7iapWjmM-hOgBR9Q9uL6QK_i85_ijBVqApkCh1vo5izqr2KXwxMbP3VLZtZmdtPaPjEbXihtbFoFqo9H6g_HACEUxSBsChjB6KtTP9xS4A",
+    "sig": "35e5f8dcad534719e837e8df6d7d10f82ae54332a07d9c289b7483659b2dd5666b107e18246c19b27a3f3a72e329c5818d320224af8795410c615583b4817ad1"
+  }
+}

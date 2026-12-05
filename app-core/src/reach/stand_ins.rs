@@ -2,7 +2,8 @@
 //! loopback: a STUN responder, a UPnP IGD (its SSDP answer, description and SOAP control) and a
 //! NAT-PMP gateway, and the fake router of the Mapped path (#31), which speaks UPnP IGD, NAT-PMP
 //! and PCP's mapping requests as told, and the IPv6 path's pinholes (#32): IGDv2's IPv6 firewall
-//! service and PCP over IPv6 (on `[::1]`). Each runs until the test's runtime ends.
+//! service and PCP over IPv6 (on `[::1]`), and the Punched path's local Nostr relay (#33). Each runs
+//! until the test's runtime ends, and the relay until it is stopped.
 use super::stun::{BINDING_REQUEST, BINDING_SUCCESS, MAGIC, XOR_MAPPED_ADDRESS};
 use axum::Router;
 use axum::routing::{get, post};
@@ -364,4 +365,117 @@ pub async fn nat_pmp(wan: Ipv4Addr) -> SocketAddr {
     let fake = router(wan, Speaks { nat_pmp: Some(Grants::Refuses), ..Speaks::default() }).await;
     // The silent SSDP socket goes with the stand-in; the gateway's task holds its own.
     fake.gateway
+}
+
+/// A local Nostr relay (NIP-01 over WebSocket on loopback): it takes REQ, CLOSE and EVENT, checks
+/// each event's id and signature as public relays do, passes it to the subscriptions it matches
+/// (`kinds` and single-letter tags) and keeps nothing, as for ephemeral events. It records every
+/// event it saw, as it saw it, and `stop` takes it down for good, its connections too.
+pub struct FakeRelay {
+    pub url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl FakeRelay {
+    /// Every event it was sent, as JSON text.
+    pub fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+}
+
+pub async fn relay() -> FakeRelay {
+    use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+    use futures_util::SinkExt;
+    use serde_json::{Value, json};
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (passed, _) = tokio::sync::broadcast::channel::<Value>(256);
+    let matches = |filter: &Value, event: &Value| {
+        let Some(filter) = filter.as_object() else { return false };
+        filter.iter().all(|(name, wanted)| match name.as_str() {
+            "kinds" => wanted.as_array().is_some_and(|k| k.contains(&event["kind"])),
+            "limit" | "since" => true,
+            tag if tag.len() == 2 && tag.starts_with('#') => {
+                let tags = event["tags"].as_array().cloned().unwrap_or_default();
+                tags.iter().any(|t| t[0] == tag[1..] && wanted.as_array().is_some_and(|w| w.contains(&t[1])))
+            }
+            _ => false,
+        })
+    };
+    async fn session(mut ws: WebSocket, seen: Arc<Mutex<Vec<String>>>, passed: tokio::sync::broadcast::Sender<Value>, mut stopped: tokio::sync::watch::Receiver<bool>, matches: impl Fn(&Value, &Value) -> bool) {
+        let mut subs: Vec<(String, Value)> = Vec::new();
+        let mut events = passed.subscribe();
+        loop {
+            let mut stop = false;
+            let out = tokio::select! {
+                _ = stopped.wait_for(|s| *s) => {
+                    stop = true;
+                    vec![]
+                }
+                event = events.recv() => {
+                    let Ok(event) = event else { continue };
+                    subs.iter().filter(|(_, f)| matches(f, &event)).map(|(sub, _)| json!(["EVENT", sub, event])).collect::<Vec<_>>()
+                }
+                message = ws.recv() => {
+                    let Some(Ok(Message::Text(text))) = message else {
+                        if matches!(message, Some(Ok(_))) { continue } else { return }
+                    };
+                    let Ok(Value::Array(m)) = serde_json::from_str::<Value>(&text) else { continue };
+                    match m.first().and_then(Value::as_str) {
+                        Some("REQ") => {
+                            let sub = m[1].as_str().unwrap_or_default().to_string();
+                            subs.retain(|(s, _)| *s != sub);
+                            subs.push((sub.clone(), m.get(2).cloned().unwrap_or(Value::Null)));
+                            vec![json!(["EOSE", sub])]
+                        }
+                        Some("CLOSE") => {
+                            subs.retain(|(s, _)| m[1] != s.as_str());
+                            vec![]
+                        }
+                        Some("EVENT") => {
+                            let event = m.get(1).cloned().unwrap_or(Value::Null);
+                            let ok = super::punched::verify(&event);
+                            if ok {
+                                seen.lock().unwrap().push(event.to_string());
+                                let _ = passed.send(event.clone());
+                            }
+                            vec![json!(["OK", event["id"], ok, if ok { "" } else { "invalid: bad signature" }])]
+                        }
+                        _ => vec![],
+                    }
+                }
+            };
+            if stop {
+                let _ = ws.close().await;
+                return;
+            }
+            for m in out {
+                if ws.send(Message::Text(m.to_string().into())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    let state = (seen.clone(), passed, stopped.clone());
+    let app = Router::new().route(
+        "/",
+        get(move |upgrade: WebSocketUpgrade| {
+            let (seen, passed, stopped) = state.clone();
+            async move { upgrade.on_upgrade(move |ws| session(ws, seen, passed, stopped, matches)) }
+        }),
+    );
+    let mut down = stopped;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = down.wait_for(|s| *s).await;
+        }).await;
+    });
+    FakeRelay { url, seen, stop }
 }
