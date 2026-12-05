@@ -16,7 +16,12 @@ import { endScreen } from './end-screen.js';
 import { foldCard, foldDetails } from './fold.js';
 
 const $ = (id) => document.getElementById(id);
-const id = location.pathname.slice(1);
+// The Rendezvous page (issue #33): the same page built static for GitHub Pages
+// (scripts/build-rendezvous.mjs marks <html data-rendezvous>). Its link carries the Link secret and
+// the room key in the fragment, and rendezvous.js stands in for the Viewer socket and the WHEP POST.
+const punched = document.documentElement.hasAttribute('data-rendezvous') ? await import('./rendezvous.js') : null;
+const room = punched?.takeFragment() ?? null;
+const id = punched ? room?.secret ?? '' : location.pathname.slice(1);
 const STORED_KEY = `key:${id}`;
 const RETRY_MS = [1000, 2000, 4000, 8000, 15000];
 const retryDelay = (n) => RETRY_MS[Math.min(n, RETRY_MS.length - 1)];
@@ -65,14 +70,22 @@ function control(hello, onMessage, onClose) {
   };
 }
 
-// WHEP without trickle: waits to gather candidates and sends the whole offer. Tracks go into the
+// WHEP's POST to the App's network listener: the answer and its session, or the status that refused it.
+const httpPost = (url) => async (sdp, signal) => {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: sdp, signal });
+  if (!r.ok) return { status: r.status };
+  return { status: r.status, session: r.headers.get('Location'), sdp: await r.text() };
+};
+
+// WHEP without trickle: waits to gather candidates and sends the whole offer through `post` (the
+// POST, or on the Rendezvous page the relays: rendezvous.js mediaPost). Tracks go into the
 // shared `stream`; close() takes out only this connection's tracks. The POST, reading the answer and
 // applying it have WHEP_DEADLINE_MS together (the deadline aborts `controller`, the caller's fresh
 // AbortController), and the caller's stop aborts it at once: a network that died silently would
 // otherwise hold the fetch until TCP gives up (~20 s on Windows). Both end as an AbortError, which
 // has no `status` and no `answer`: `unanswered`, not the codec.
 const WHEP_DEADLINE_MS = 15000;
-async function connectWhep(url, stream, onTrack, ice, controller) {
+async function connectWhep(post, stream, onTrack, ice, controller) {
   const pc = new RTCPeerConnection({ iceServers: ice });
   const tracks = [];
   let session = null;
@@ -104,16 +117,15 @@ async function connectWhep(url, stream, onTrack, ice, controller) {
       setTimeout(ready, 2000);
     });
     deadline = setTimeout(() => controller.abort(), WHEP_DEADLINE_MS);
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: pc.localDescription.sdp, signal: controller.signal });
-    if (!r.ok) {
+    const r = await post(pc.localDescription.sdp, controller.signal);
+    if (!(r.status >= 200 && r.status < 300)) {
       const error = new Error(`WHEP ${r.status}`);
       error.status = r.status;
       throw error;
     }
-    session = r.headers.get('Location');
-    addEventListener('pagehide', leave);
-    const answer = await r.text();
-    await pc.setRemoteDescription({ type: 'answer', sdp: answer }).catch((e) => { throw Object.assign(e, { answer: true }); });
+    session = r.session ?? null;
+    if (session) addEventListener('pagehide', leave);
+    await pc.setRemoteDescription({ type: 'answer', sdp: r.sdp }).catch((e) => { throw Object.assign(e, { answer: true }); });
   } catch (e) {
     close();
     throw e;
@@ -139,6 +151,8 @@ const VIEWER_FINAL = {
   4403: KICKED,
   4404: 'Stream ended or invalid link.',
   4429: 'This live is full: 15 viewers at most. Reload the page later to try again.',
+  // The Rendezvous page met an App that speaks another version (rendezvous.js VERSION_CODE).
+  4426: 'This live runs another version of Live6ix, which this page can\'t join. Ask the broadcaster to update the app.',
 };
 
 // A random id kept in this browser (kick-ban spec 5.1): a ban catches it again after a reload or a
@@ -379,6 +393,8 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   let ended = false;
   let state = { state: 'waiting' };
   let token = ''; // this socket's, from hello_ok: every WHEP carries it (kick-ban spec 4.2)
+  // On the Rendezvous page: the relays, once the gate let this Viewer in (nothing connects before it).
+  const connected = punched?.loadRelays().then((relays) => punched.rendezvous({ relays, ...room }));
 
   // After a reconnection the stream had no tracks for a moment and the <video> may have paused.
   // After a reconnection the browser may still refuse sound: play muted, and offer it back.
@@ -445,9 +461,9 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     show(cantReach ? UNREACHABLE_TEXT : 'Connecting…');
     let current = null;
     let error = null;
-    const url = `${whepPath(id)}?token=${encodeURIComponent(token)}`;
+    const post = punched ? punched.mediaPost(connected, token) : httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`);
     attempt = new AbortController();
-    try { current = await connectWhep(url, stream, play, ICE_SERVERS, attempt); } catch (e) { error = e; }
+    try { current = await connectWhep(post, stream, play, ICE_SERVERS, attempt); } catch (e) { error = e; }
     attempt = null;
     connecting = false;
     if (mine !== epoch || !wanted()) { // the state changed meanwhile: start over for the current one
@@ -508,7 +524,9 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     watch();
   }
 
-  ctl = control({ role: 'viewer', ...(browser ? { browser } : {}) }, (m) => {
+  // The Viewer socket, or on the Rendezvous page the data channel to the App's peer.
+  const open = punched ? (hello, onMessage, onClose) => punched.channelControl(connected, hello, onMessage, onClose, { ice: ICE_SERVERS, retryDelay }) : control;
+  ctl = open({ role: 'viewer', ...(browser ? { browser } : {}) }, (m) => {
     if (m.type === 'hello_ok') {
       token = m.token ?? '';
       sendCapabilities(true);
@@ -1220,7 +1238,7 @@ function hostMode(key) {
     let current = null;
     previewAttempt = new AbortController();
     try {
-      current = await connectWhep(`${whepPath(id)}?preview=${encodeURIComponent(previewToken)}`, previewStream, playPreview, ICE_SERVERS, previewAttempt);
+      current = await connectWhep(httpPost(`${whepPath(id)}?preview=${encodeURIComponent(previewToken)}`), previewStream, playPreview, ICE_SERVERS, previewAttempt);
     } catch {}
     previewAttempt = null;
     previewConnecting = false;
@@ -1358,6 +1376,8 @@ function hostMode(key) {
 // ---------------------------------------------------------------- init
 if (!validId(id)) {
   document.querySelector('main').replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Invalid link.' }));
+} else if (punched) {
+  viewerMode(); // the Rendezvous page has no Host page
 } else {
   const key = readKey();
   if (key) hostMode(key);

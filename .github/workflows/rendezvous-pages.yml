@@ -1,0 +1,40 @@
+# The Rendezvous page (issue #33): the Viewer page built static (scripts/build-rendezvous.mjs) and
+# deployed to this repo's GitHub Pages, which the Punched path's links point at. It runs by hand or
+# when a release is published, never on a plain push: Pages is enabled only when the repo goes
+# public at the first release (#40), and until then the tests use a local relay and loopback.
+name: rendezvous-pages
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+concurrency:
+  group: pages
+  cancel-in-progress: false
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test server/test/*.test.js
+      - run: node scripts/build-rendezvous.mjs --out _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

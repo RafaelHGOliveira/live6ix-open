@@ -28,6 +28,13 @@ pub struct AppConfig {
     /// built-in ones (`reach::STUN_SERVERS`). The Host page has no setting for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stun_servers: Option<Vec<String>>,
+    /// The Punched path's Nostr relays (`ws://` or `wss://`) and its Rendezvous page's address, by
+    /// hand only (the Windows e2e names a local relay and page): none is the built-in ones
+    /// (`server/public/rendezvous.json`). The Host page never shows them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendezvous: Option<String>,
 }
 
 /// The chime's toggle and volume (0–1), as the page kept them (`chimePrefs`): on at half volume.
@@ -445,16 +452,19 @@ mod tests {
     }
 
     #[test]
-    fn the_stun_servers_are_settable_by_hand_and_survive_another_writer() {
+    fn the_stun_servers_relays_and_rendezvous_page_are_settable_by_hand_and_survive_another_writer() {
         let dir = std::env::temp_dir().join(format!("config-stun-{}", std::process::id()));
         let path = dir.join("config.json");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&path, r#"{"stun_servers":["stun.example.net:3478"]}"#).unwrap();
+        std::fs::write(&path, r#"{"stun_servers":["stun.example.net:3478"],"relays":["ws://127.0.0.1:7000/"],"rendezvous":"http://127.0.0.1:8000/"}"#).unwrap();
         update(&path, |c| c.desktop_shortcut_asked = true).unwrap();
         let c = load(&path);
         assert_eq!(c.stun_servers.as_deref(), Some(&["stun.example.net:3478".to_string()][..]));
-        assert_eq!(crate::reach::Settings::new(c.stun_servers.as_deref()).stun, ["stun.example.net:3478"], "the Reach checks ask them");
-        assert!(serde_json::to_value(AppConfig::default()).unwrap().get("stun_servers").is_none(), "the built-in ones, unwritten");
+        let settings = crate::reach::Settings::new(c.stun_servers.as_deref(), c.relays.as_deref(), c.rendezvous.as_deref());
+        assert_eq!(settings.stun, ["stun.example.net:3478"], "the Reach checks ask them");
+        assert_eq!((settings.relays.as_slice(), settings.rendezvous.as_str()), (&["ws://127.0.0.1:7000/".to_string()][..], "http://127.0.0.1:8000/"), "and the Punched path these");
+        let fresh = serde_json::to_value(AppConfig::default()).unwrap();
+        assert!(["stun_servers", "relays", "rendezvous"].iter().all(|k| fresh.get(k).is_none()), "the built-in ones, unwritten");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

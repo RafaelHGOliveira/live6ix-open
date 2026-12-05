@@ -1,0 +1,19 @@
+{
+  "type": "reach",
+  "reach": "try",
+  "text": "Friends anywhere can try; some networks may not connect",
+  "step": "Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data.",
+  "tried": ["punched"],
+  "links": [
+    { "path": "punched", "url": "https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" },
+    { "path": "lan", "url": "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz" }
+  ],
+  "checks": {
+    "stun": "203.0.113.7",
+    "mapping": "endpoint_independent",
+    "router": "upnp",
+    "wan": "100.72.1.9",
+    "verdict": "cgnat",
+    "ipv6": null
+  }
+}

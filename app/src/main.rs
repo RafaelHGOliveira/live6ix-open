@@ -2,6 +2,7 @@
 use screen_share::app::{self, Env};
 use screen_share::control::{self, Control, Event};
 use screen_share::local::Local;
+use screen_share::channel::{self, Channel};
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
 use screen_share::{bundled, config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
@@ -143,12 +144,26 @@ async fn run() -> ExitCode {
     } else {
         let _ = events.send(Event::HostPage { url: host });
     }
-    // Who can watch (issues #30, #31, #32): the Card and the Host page show the Reach text and the
-    // link to send (the internet's once the Mapped path, or else the IPv6 path, holds; else the
-    // LAN's), which follows a network change; headless prints both. `reach.stop()` below removes
-    // the router's mappings and pinholes. The IPv6 path only when the listener serves on IPv6.
-    let ports = reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP, ipv6: network.on_ipv6() };
-    let reach = Reach::start(ports, network.secret().into(), reach::Settings::new(saved.stun_servers.as_deref()));
+    // Who can watch (issues #30 to #33): the Card and the Host page show the Reach text and the
+    // link to send (the internet's once the Mapped path, or else the IPv6 path, or else the
+    // Punched path holds; else the LAN's), which follows a network change; headless prints both.
+    // `reach.stop()` below removes the router's mappings and pinholes and leaves the relays. The
+    // IPv6 path only when the listener serves on IPv6. SCREEN_SHARE_PUNCHED (the Windows e2e,
+    // app/tests/rendezvous-e2e.mjs) leaves only the Punched path to hold.
+    let mut settings = reach::Settings::new(saved.stun_servers.as_deref(), saved.relays.as_deref(), saved.rendezvous.as_deref());
+    if std::env::var_os("SCREEN_SHARE_PUNCHED").is_some() {
+        settings = settings.punched_only();
+    }
+    // The Punched path's data channel (issue #33): the App's own peer next to MediaMTX, which
+    // answers the Rendezvous's offers into the Viewers' room. Without its UDP port, no Punched path.
+    let channel = Channel::start(channel::PORT, channel::Settings::new(settings.stun.clone()), network.room()).await.ok();
+    if let Some(channel) = &channel {
+        let (offers, asked) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(channel.serve(network.room(), asked));
+        settings.offers = Some(offers);
+    }
+    let ports = reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP, channel: channel.as_ref().map_or(0, Channel::port), ipv6: network.on_ipv6() };
+    let reach = Reach::start(ports, network.secret().into(), settings);
     tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
     tokio::spawn(reach.follow(reach_events));
     ui::step("Checking monitors, windows, audio and encoders…");
@@ -159,7 +174,9 @@ async fn run() -> ExitCode {
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
     // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
+    // The data channel's Viewers hear `ended` through the room, within `network.end()`'s wait.
     tokio::join!(local.end(), network.end(), reach.stop());
+    drop(channel);
     let _ = done.send(());
     ExitCode::SUCCESS
 }

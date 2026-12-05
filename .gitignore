@@ -8,3 +8,4 @@ target/
 app/ffmpeg/out/
 ffbuild-sources/
 source-out/
+build/
