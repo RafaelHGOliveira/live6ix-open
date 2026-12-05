@@ -96,6 +96,14 @@ test('on the Mapped path the link field holds the internet link, and the LAN lin
   assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 
+test('on the IPv6 path, tried after the Mapped one, the link field holds the IPv6 link and the LAN link stays', () => {
+  const reach = fixture('reach-ipv6');
+  assert.equal(reach.text, 'Friends anywhere can watch');
+  assert.deepEqual(reach.tried, ['mapped', 'ipv6'], 'Mapped first, then IPv6');
+  assert.equal(reach.links[0].url, 'http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the IPv6 one');
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
+});
+
 test('the Host page has no setting for the STUN servers: they come from config.json', () => {
   for (const text of [html, page]) assert.ok(!/stun/i.test(text), 'a STUN setting on the Host page');
 });

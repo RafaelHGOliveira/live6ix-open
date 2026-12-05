@@ -35,9 +35,10 @@ pub struct Ports {
 /// another local process nor a web page in the browser can use them. Host candidates come only
 /// from the adapters `interfaces` names (Platform::lan_interfaces; `None` = unknown, every interface;
 /// `Some([])` = none, STUN only); `loopback` ignores it, as its one address is 127.0.0.1. `public`,
-/// the Mapped path's address (`reach::advertised`, issue #31), is offered too, on the UDP port the
-/// router maps.
-pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>, public: Option<std::net::Ipv4Addr>) -> String {
+/// the address of the Path that holds (`reach::advertised`: the Mapped path's public IPv4, issue
+/// #31, or the IPv6 path's global address, issue #32), is offered too, on the UDP port the router
+/// maps or opens. `udp`'s `:<port>` takes IPv6 as well as IPv4.
+pub fn local_config(p: Ports, token: &str, secret: &str, loopback: bool, interfaces: Option<&[String]>, public: Option<std::net::IpAddr>) -> String {
     let udp = if loopback { format!("127.0.0.1:{}", p.udp) } else { format!(":{}", p.udp) };
     let ips = match interfaces {
         Some([]) if !loopback => "webrtcIPsFromInterfaces: no\n".to_string(),
@@ -568,10 +569,12 @@ mod tests {
     }
 
     #[test]
-    fn the_mapped_path_s_address_is_offered_outside_loopback_mode() {
-        let public = Some(std::net::Ipv4Addr::new(203, 0, 113, 7));
+    fn the_holding_path_s_address_is_offered_outside_loopback_mode() {
+        let public = Some(std::net::IpAddr::from([203, 0, 113, 7]));
         let c = local_config(PORTS, "t", SECRET, false, None, public);
         assert!(c.lines().any(|l| l == "webrtcAdditionalHosts: [\"203.0.113.7\"]"), "{c}");
+        let ipv6 = Some(std::net::IpAddr::V6("2804:14c:5b80::1a2b".parse().unwrap()));
+        assert!(local_config(PORTS, "t", SECRET, false, None, ipv6).lines().any(|l| l == "webrtcAdditionalHosts: [\"2804:14c:5b80::1a2b\"]"), "the IPv6 path's");
         assert!(!local_config(PORTS, "t", SECRET, false, None, None).contains("webrtcAdditionalHosts"));
         assert!(!local_config(PORTS, "t", SECRET, true, None, public).contains("webrtcAdditionalHosts"), "loopback mode has no outside");
     }

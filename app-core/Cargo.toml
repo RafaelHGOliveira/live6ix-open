@@ -25,6 +25,9 @@ base64 = "0.22"
 # The App's own HTTP server (spec "The App's HTTP server", issue #26): the Host page and its control
 # WebSocket on 127.0.0.1. HTTP/1 only, on the tokio and hyper already in the tree.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+# The network listener's IPv6 socket, IPv6 only beside the IPv4 one (issue #32); already in the
+# tree through tokio.
+socket2 = "0.6"
 # The card window's Slint half: ui/main.slint and window::show.
 # The App turns it on; the core alone (the Linux CI job) builds and tests without Slint.
 slint = { version = "1.18", optional = true, default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "software-renderer-systemfonts"] }
