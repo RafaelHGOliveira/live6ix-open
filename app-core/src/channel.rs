@@ -17,6 +17,7 @@ use crate::reach::{Answer, Asked, Offer};
 use crate::reach::stun;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
@@ -65,6 +66,9 @@ pub struct Channel {
     port: u16,
     asks: mpsc::UnboundedSender<Ask>,
     task: JoinHandle<()>,
+    /// Its loop's turns so far: an idle peer must leave it asleep.
+    #[cfg(test)]
+    turns: Arc<AtomicU64>,
 }
 
 impl Channel {
@@ -76,8 +80,15 @@ impl Channel {
         };
         let port = socket.local_addr()?.port();
         let (asks, asked) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run(Arc::new(socket), port, settings, room, asked));
-        Ok(Channel { port, asks, task })
+        let turns = Arc::new(AtomicU64::new(0));
+        let task = tokio::spawn(run(Arc::new(socket), port, settings, room, asked, turns.clone()));
+        Ok(Channel {
+            port,
+            asks,
+            task,
+            #[cfg(test)]
+            turns,
+        })
     }
 
     /// The UDP port it answers from (`reach::Ports::channel`).
@@ -241,6 +252,19 @@ impl Peer {
         !self.rtc.is_alive()
     }
 
+    /// When `over` next has something to check: the end of its closing, else its `hello`'s deadline
+    /// while its channel is open and it hasn't joined, else the connection's while it isn't open.
+    /// None once it joined: only str0m's own timers wake it then. A deadline `over` already acted
+    /// on is never given again, so the loop doesn't spin on one in the past.
+    fn deadline(&self) -> Option<Instant> {
+        match (self.closing, self.opened, self.joined) {
+            (Some(at), _, _) => Some(at),
+            (None, _, Some(_)) => None,
+            (None, Some(opened), None) => Some(opened + network::HELLO_WAIT),
+            (None, None, None) => Some(self.born + CONNECT_WAIT),
+        }
+    }
+
     /// Everything the peer has to send now, and its events; when it next needs time.
     async fn drive(&mut self, socket: &UdpSocket, room: &Room, outs: &mpsc::UnboundedSender<(u64, Out)>) -> Instant {
         loop {
@@ -274,7 +298,7 @@ fn ask_stun(socket: &Arc<UdpSocket>, servers: &[String]) -> Vec<[u8; 12]> {
     ids
 }
 
-async fn run(socket: Arc<UdpSocket>, port: u16, settings: Settings, room: Room, mut asks: mpsc::UnboundedReceiver<Ask>) {
+async fn run(socket: Arc<UdpSocket>, port: u16, settings: Settings, room: Room, mut asks: mpsc::UnboundedReceiver<Ask>, turns: Arc<AtomicU64>) {
     let crypto = Arc::new(str0m::crypto::from_feature_flags());
     let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Out)>();
     let mut peers: Vec<Peer> = Vec::new();
@@ -285,6 +309,7 @@ async fn run(socket: Arc<UdpSocket>, port: u16, settings: Settings, room: Room, 
     let mut next_key = 0u64;
     let mut buf = vec![0u8; DATAGRAM];
     loop {
+        turns.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
         if now >= next_stun {
             stun_ids = ask_stun(&socket, &settings.stun);
@@ -306,11 +331,9 @@ async fn run(socket: Arc<UdpSocket>, port: u16, settings: Settings, room: Room, 
             }
             false
         });
-        // A closing peer or one waiting for its hello needs a look before its deadline passes.
-        for peer in &peers {
-            for at in [peer.closing, peer.opened.map(|at| at + network::HELLO_WAIT), Some(peer.born + CONNECT_WAIT)].into_iter().flatten() {
-                wake = wake.min(at.max(Instant::now()));
-            }
+        // A closing peer, or one waiting for its channel or its hello, needs a look at its deadline.
+        for at in peers.iter().filter_map(Peer::deadline) {
+            wake = wake.min(at);
         }
         tokio::select! {
             received = socket.recv_from(&mut buf) => {
@@ -686,6 +709,23 @@ mod tests {
         let mut sixteenth = Viewer::join(&live.relay.url, &live.link).await;
         sixteenth.send(&fixture("hello-viewer"));
         assert_eq!(sixteenth.next().await, json!({ "type": "close", "code": 4429 }), "one limit for both transports");
+    }
+
+    /// An open, joined Viewer that says nothing: past its `hello`'s deadline, the loop wakes only
+    /// for str0m's own timers and the Viewer's datagrams, never in a busy loop.
+    #[tokio::test]
+    async fn an_idle_joined_viewer_leaves_the_loop_asleep() {
+        let live = live().await;
+        let (mut viewer, _) = live.viewer("8f14e45f-4444-467f-a8f8-1ad2ab1d2e4c").await;
+        viewer.send(&fixture("capabilities"));
+        viewer.until(|m| m["type"] == "count" && m["watching"] == 1).await;
+        tokio::time::sleep(network::HELLO_WAIT + Duration::from_secs(1)).await;
+        let before = live._channel.turns.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let turns = live._channel.turns.load(Ordering::Relaxed) - before;
+        assert!(turns < 100, "{turns} turns in 2 s of an idle Viewer");
+        viewer.send(r#"{"type":"chat_send","text":"still here"}"#);
+        assert_eq!(viewer.until(|m| m["type"] == "chat").await["text"], "still here", "and it still serves the Viewer");
     }
 
     #[test]
