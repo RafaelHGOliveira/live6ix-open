@@ -55,7 +55,7 @@ const SUITE: Step[] = [
   { name: "app-core clippy", cmd: "cd app-core && cargo clippy --locked --all-targets -- -D warnings" },
   { name: "app-core test", cmd: "cd app-core && cargo test --locked" },
   // the loop's own test (no token on a command line) needs the host checkout's node_modules
-  { name: "sandcastle test", cmd: `ln -s '${join(process.cwd(), "node_modules")}' node_modules && node --import tsx --test .sandcastle/*.test.mts`, when: [".sandcastle/"] },
+  { name: "sandcastle test", cmd: 'ln -s "$SANDCASTLE_HOST/node_modules" node_modules && node --import tsx --test .sandcastle/*.test.mts', when: [".sandcastle/"] },
 ];
 // Said in every PR body: what the suite above cannot cover on this Linux VPS
 const NOT_ON_LINUX = "`app/` (the Windows App: its build, clippy and `cargo test`), the FFmpeg build in `app/ffmpeg/` (a GitHub Actions workflow) and anything else that needs Windows cannot run on this VPS. If this PR touches them, check them on Windows before merging.";
@@ -108,7 +108,7 @@ function runSuite(branch: string, base: string): Suite {
     // -o: a daemon a step leaves behind (sccache, a test server) must not keep the lock
     const t = spawnSync("flock", ["-o", SUITE_LOCK, "timeout", "-k", "60", "2700", "bash", "-c", step.cmd], {
       cwd: wt,
-      env: { ...process.env, ...CARGO_ENV },
+      env: { ...process.env, ...CARGO_ENV, SANDCASTLE_HOST: process.cwd() },
       encoding: "utf8",
       maxBuffer: 256 * 1024 * 1024,
     });

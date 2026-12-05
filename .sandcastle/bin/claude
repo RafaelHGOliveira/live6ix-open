@@ -17,13 +17,15 @@ if [ -n "${SANDCASTLE_SECRETS-}" ]; then
     value=$(printf '%s' "${line#*=}" | sed 's/^[[:space:]]*//')
     case $key in '' | [0-9]* | *[!A-Za-z0-9_]*) echo "$0: $SANDCASTLE_SECRETS line $n: not KEY=value" >&2; exit 2 ;; esac
     case $value in \"*\" | \'*\') value=${value#?}; value=${value%?} ;; esac
-    export "$key=$value"
+    # an empty value stays unset, as Sandcastle leaves it
+    [ -z "$value" ] || export "$key=$value"
   done <"$SANDCASTLE_SECRETS"
 fi
 self=$(readlink -f "$0")
+set -f
 IFS=:
 for dir in $PATH; do
-  if [ -x "$dir/claude" ] && [ "$(readlink -f "$dir/claude")" != "$self" ]; then
+  if [ -n "$dir" ] && [ -x "$dir/claude" ] && [ "$(readlink -f "$dir/claude")" != "$self" ]; then
     exec "$dir/claude" "$@"
   fi
 done

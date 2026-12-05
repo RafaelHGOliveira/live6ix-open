@@ -12,7 +12,7 @@ import { join } from "node:path";
 export const SECRETS = "secrets.env";
 const TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"];
 // any other name that looks like a credential
-const CREDENTIAL = /TOKEN|SECRET|PASSWORD|KEY/i;
+const CREDENTIAL = /TOKEN|SECRET|PASSW|KEY|PAT|AUTH|CRED/i;
 const BIN = join(import.meta.dirname, "bin");
 
 // Keys of a .env file, read as Sandcastle reads .sandcastle/.env, without an `export ` prefix

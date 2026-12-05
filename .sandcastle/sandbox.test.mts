@@ -51,7 +51,7 @@ function argvHolding(values: string[]) {
 test("the tokens reach claude's environment and no process's argv", async () => {
   const oauth = canary();
   const gh = canary();
-  const dir = repo({ [SECRETS]: `# tokens\r\n  export CLAUDE_CODE_OAUTH_TOKEN = ${oauth}  \r\nGH_TOKEN="${gh}"`, ".env": "" });
+  const dir = repo({ [SECRETS]: `# tokens\r\n  export CLAUDE_CODE_OAUTH_TOKEN = ${oauth}  \r\nGH_TOKEN="${gh}"\nANTHROPIC_API_KEY=`, ".env": "" });
   // a stand-in for the real claude, after the shim on PATH: says which tokens it got, then stays
   // up long enough for the argv scan
   const fake = temp("sandcastle-fake-claude-");
@@ -59,13 +59,14 @@ test("the tokens reach claude's environment and no process's argv", async () => 
     "#!/bin/sh",
     `[ "$CLAUDE_CODE_OAUTH_TOKEN" = '${oauth}' ] && echo oauth-ok`,
     `[ "$GH_TOKEN" = '${gh}' ] && echo gh-ok`,
+    `[ -z "\${ANTHROPIC_API_KEY+set}" ] && echo empty-unset`,
     "cat >/dev/null",
     "sleep 2",
   ].join("\n"), { mode: 0o700 });
   const path = process.env.PATH;
   process.env.PATH = `${fake}:${path}`;
-  const sandbox = await createSandbox({ branch: "test", sandbox: agentSandbox(dir), cwd: dir });
-  process.env.PATH = path;
+  const sandbox = await createSandbox({ branch: "test", sandbox: agentSandbox(dir), cwd: dir })
+    .finally(() => { process.env.PATH = path; });
   const seen = new Set<string>();
   const scan = setInterval(() => argvHolding([oauth, gh]).forEach((p) => seen.add(p)), 10);
   try {
@@ -74,7 +75,7 @@ test("the tokens reach claude's environment and no process's argv", async () => 
     assert.match(cmd.command, /--model 'opus'|--model opus/);
     const r = await sandbox.exec(cmd.command, { stdin: cmd.stdin });
     assert.equal(r.exitCode, 0, r.stderr);
-    assert.deepEqual(r.stdout.trim().split("\n"), ["oauth-ok", "gh-ok"]);
+    assert.deepEqual(r.stdout.trim().split("\n"), ["oauth-ok", "gh-ok", "empty-unset"]);
   } finally {
     clearInterval(scan);
     await sandbox.close();
@@ -93,8 +94,8 @@ test("no agent while .sandcastle/.env defines a key of the secrets file", () => 
 });
 
 test("no agent while .sandcastle/.env defines a token behind `export` or another credential name", () => {
-  const dir = repo({ [SECRETS]: `GH_TOKEN=${canary()}\n`, ".env": `export GH_TOKEN=${canary()}\n  ANTHROPIC_AUTH_TOKEN = ${canary()}\n` });
-  assert.throws(() => checkSecrets(dir), /\.env defines GH_TOKEN, ANTHROPIC_AUTH_TOKEN:/);
+  const dir = repo({ [SECRETS]: `GH_TOKEN=${canary()}\n`, ".env": `export GH_TOKEN=${canary()}\n  ANTHROPIC_AUTH_TOKEN = ${canary()}\nGH_PAT=\n` });
+  assert.throws(() => checkSecrets(dir), /\.env defines GH_TOKEN, ANTHROPIC_AUTH_TOKEN, GH_PAT:/);
 });
 
 test("no agent without the secrets file", () => {
