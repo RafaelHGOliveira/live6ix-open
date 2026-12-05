@@ -11,12 +11,15 @@ import { join } from "node:path";
 // inherits them.
 export const SECRETS = "secrets.env";
 const TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"];
+// any other name that looks like a credential
+const CREDENTIAL = /TOKEN|SECRET|PASSWORD|KEY/i;
 const BIN = join(import.meta.dirname, "bin");
 
-// Keys of a .env file, read as Sandcastle reads .sandcastle/.env
+// Keys of a .env file, read as Sandcastle reads .sandcastle/.env, without an `export ` prefix
+// (Sandcastle keeps it in the key, and still passes the value)
 const envKeys = (file: string) => !existsSync(file) ? [] : readFileSync(file, "utf8").split("\n")
   .map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && l.includes("="))
-  .map((l) => l.slice(0, l.indexOf("=")).trim());
+  .map((l) => l.slice(0, l.indexOf("=")).trim().replace(/^export\s+/, ""));
 
 // The path of the secrets file of `repo`, once it is safe to start an agent
 export function checkSecrets(repo: string): string {
@@ -24,7 +27,7 @@ export function checkSecrets(repo: string): string {
   if (!existsSync(file)) throw new Error(`${file} is missing: put the agents' tokens there (mode 600; keys in .sandcastle/${SECRETS}.example).`);
   if (statSync(file).mode & 0o077) throw new Error(`${file} is readable by group or others: chmod 600 it.`);
   const secret = new Set([...TOKENS, ...envKeys(file)]);
-  const leaked = envKeys(join(repo, ".sandcastle", ".env")).filter((k) => secret.has(k));
+  const leaked = envKeys(join(repo, ".sandcastle", ".env")).filter((k) => secret.has(k) || CREDENTIAL.test(k));
   if (leaked.length) {
     throw new Error(`.sandcastle/.env defines ${leaked.join(", ")}: Sandcastle would put ${leaked.length > 1 ? "them" : "it"} on bwrap's command line. Move ${leaked.length > 1 ? "them" : "it"} to .sandcastle/${SECRETS}.`);
   }
