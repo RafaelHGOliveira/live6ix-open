@@ -1395,7 +1395,7 @@ mod tests {
             send(&mut ana, &chat("before the gate")).await;
             send(&mut ana, &gate(" Ana\u{0007} ", "ana")).await;
             let list = listed(&mut host, &["Ana"]).await;
-            assert_eq!(list["viewers"], json!([{ "id": "ana", "name": "Ana", "watching": true }]), "the name as typed, cleaned");
+            assert_eq!(list["viewers"], json!([{ "id": "ana", "name": "Ana", "watching": true, "state": "watching" }]), "the name as typed, cleaned");
             let mut bia = viewer(&network, HERE, Some("mark-bia")).await;
             send(&mut bia, &gate("Bia", "bia")).await;
             listed(&mut host, &["Ana", "Bia"]).await;
@@ -1456,6 +1456,49 @@ mod tests {
             commands.send(Command::Quit).unwrap();
         };
         session(control, "room", script).await;
+    }
+
+    /// Viewers who can't connect (issue #34), at the App's boundary: one joins and never connects
+    /// (connecting, then "couldn't connect directly" once it reports `unreachable`, within 5 s), the
+    /// other connects after its failure (then watching).
+    #[tokio::test]
+    async fn a_viewer_that_never_connects_is_named_and_one_that_connects_after_a_failure_watches() {
+        use room_boundary::*;
+        use serde_json::{Value, json};
+        let Wired { local, network, commands, control } = wired().await;
+        let capabilities = |name: &str, failure: Option<&str>, watching: bool| {
+            let mut m = json!({ "type": "capabilities", "codecs": ["av1", "h265", "h264"], "whepFailed": failure.is_some(), "name": name, "tab": name.to_lowercase(), "watching": watching });
+            if let Some(failure) = failure {
+                m["whepFailure"] = json!(failure);
+            }
+            m.to_string()
+        };
+        let states = |m: &Value| m["viewers"].as_array().unwrap().iter().map(|v| (v["name"].as_str().unwrap().to_string(), v["state"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let pair = |name: &str, state: &str| (name.to_string(), state.to_string());
+        let script = async {
+            let mut host = host_page(&local).await;
+            let mut ana = viewer(&network, HERE, Some("mark-ana")).await;
+            let mut bia = viewer(&network, ELSEWHERE, Some("mark-bia")).await;
+            send(&mut ana, &capabilities("Ana", None, false)).await;
+            send(&mut bia, &capabilities("Bia", None, false)).await;
+            let joined = listed(&mut host, &["Ana", "Bia"]).await;
+            assert_eq!(states(&joined), [pair("Ana", "connecting"), pair("Bia", "connecting")], "joined, not yet playing");
+
+            let reported = std::time::Instant::now();
+            send(&mut ana, &capabilities("Ana", Some("network"), false)).await;
+            send(&mut bia, &capabilities("Bia", Some("network"), false)).await;
+            let want = [pair("Ana", "unreachable"), pair("Bia", "unreachable")];
+            let marked = tokio::time::timeout(Duration::from_secs(5), until(&mut host, |m| m["type"] == "viewers" && states(m) == want)).await.expect("the mark within 5 s of the report");
+            assert!(reported.elapsed() < Duration::from_secs(5));
+            assert_eq!(marked["viewers"][0]["watching"], json!(false), "`watching` stays for the presence log");
+
+            send(&mut bia, &capabilities("Bia", None, true)).await;
+            let want = [pair("Ana", "unreachable"), pair("Bia", "watching")];
+            let back = until(&mut host, |m| m["type"] == "viewers" && states(m) == want).await;
+            assert_eq!(back["viewers"][1]["watching"], json!(true), "connected after the failure");
+            commands.send(Command::Quit).unwrap();
+        };
+        session(control, "unreachable", script).await;
     }
 
     /// The limits (issue #28): 15 Viewers per Live, the 16th refused; chat rate-limited per address.

@@ -100,6 +100,9 @@ test('the last failure says its kind: a refused offer is the codec, anything els
   assert.equal(run(ALL, [{ type: 'failed', codec: 'h264' }, { type: 'unreachable', codec: 'h264' }]).whepFailure, 'network', 'the last one');
   assert.equal(run(ALL, [{ type: 'unreachable', codec: 'h264' }, { type: 'connected', codec: 'h264' }]).whepFailure, undefined, 'connected clears it');
   assert.equal(run(ALL, [{ type: 'unreachable', codec: 'h264' }, { type: 'stopped' }]).whepFailure, undefined);
+  assert.equal(run(ALL, [{ type: 'unanswered', codec: 'h264' }]).whepFailure, 'path', 'a request never answered (issue #34)');
+  assert.equal(run(ALL, [{ type: 'unreachable', codec: 'h264' }, { type: 'unanswered', codec: 'h264' }]).whepFailure, 'network', 'it does not replace the network');
+  assert.equal(run(ALL, [{ type: 'unanswered', codec: 'h264' }, { type: 'unreachable', codec: 'h264' }]).whepFailure, 'network');
 });
 
 test('a browser that cannot decode AV1 or H.265 is told to ask for H.264', () => {

@@ -249,12 +249,26 @@ pub struct HostCount {
     pub upstream: Option<serde_json::Value>,
 }
 
+/// Where a Viewer in the Room stands (issue #34): joined and not yet playing, playing, or reported
+/// `unreachable` (its connection failed or timed out on the network) and not playing since.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerState {
+    #[default]
+    Connecting,
+    Watching,
+    /// "couldn't connect directly" on the Host page.
+    Unreachable,
+}
+
 /// One entry of `viewers` (viewers.json): one per page tab.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Viewer {
     pub id: String,
     pub name: String,
     pub watching: bool,
+    #[serde(default)]
+    pub state: ViewerState,
     /// Freezes in the last minute from the tab's `playback` reports; None until one arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freezes: Option<u32>,
@@ -516,8 +530,9 @@ mod tests {
         assert_eq!((empty.advice, empty.ingest_mbps), (Advice::default(), None));
 
         let viewers: Vec<Viewer> = serde_json::from_value(value("viewers")["viewers"].clone()).unwrap();
-        assert_eq!(viewers.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Dalua", "tavinho", "Viewer"]);
+        assert_eq!(viewers.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Dalua", "tavinho", "Viewer", "Bia"]);
+        assert_eq!(viewers.iter().map(|v| v.state).collect::<Vec<_>>(), [ViewerState::Watching, ViewerState::Watching, ViewerState::Connecting, ViewerState::Unreachable], "the three states");
         assert_eq!((viewers[0].freezes, viewers[0].freeze_ms), (Some(2), Some(1400)));
-        assert_eq!(viewers[1], Viewer { id: "7c0e2f4a-5d8b-4e1f-9a3c-2b6d8f0e1a47".into(), name: "tavinho".into(), watching: true, freezes: None, freeze_ms: None, cause: None }, "missing until a report");
+        assert_eq!(viewers[1], Viewer { id: "7c0e2f4a-5d8b-4e1f-9a3c-2b6d8f0e1a47".into(), name: "tavinho".into(), watching: true, state: ViewerState::Watching, freezes: None, freeze_ms: None, cause: None }, "missing until a report");
     }
 }

@@ -539,10 +539,10 @@ mod tests {
         h.apply(Event::Viewers { viewers: viewers.clone() }, 0);
         let (watching, page) = h.room();
         assert_eq!(watching.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Dalua", "tavinho"]);
-        assert_eq!(page.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Viewer"]);
+        assert_eq!(page.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Viewer", "Bia"]);
         assert!(h.log.is_empty(), "the first list is the baseline");
         let mut more = viewers;
-        more.push(Viewer { id: "n".into(), name: "Nova".into(), watching: false, freezes: None, freeze_ms: None, cause: None });
+        more.push(Viewer { id: "n".into(), name: "Nova".into(), watching: false, state: crate::protocol::ViewerState::Connecting, freezes: None, freeze_ms: None, cause: None });
         h.apply(Event::Viewers { viewers: more }, 1000);
         h.tick(5000);
         assert!(h.log.is_empty(), "not 8 s yet");

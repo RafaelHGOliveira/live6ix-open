@@ -2,6 +2,7 @@
   "type": "reach",
   "reach": "anywhere",
   "text": "Friends anywhere can watch",
+  "step": "Copy the link and send it to your friends.",
   "tried": ["mapped", "ipv6"],
   "links": [
     { "path": "ipv6", "url": "http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz" },

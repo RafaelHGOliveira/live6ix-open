@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     fn v(id: &str, name: &str, watching: bool) -> Viewer {
-        Viewer { id: id.into(), name: name.into(), watching, freezes: None, freeze_ms: None, cause: None }
+        Viewer { id: id.into(), name: name.into(), watching, state: if watching { crate::protocol::ViewerState::Watching } else { crate::protocol::ViewerState::Connecting }, freezes: None, freeze_ms: None, cause: None }
     }
     fn after(t: u64) -> u64 {
         t + GRACE_MS

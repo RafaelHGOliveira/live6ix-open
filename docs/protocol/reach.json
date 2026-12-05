@@ -2,6 +2,7 @@
   "type": "reach",
   "reach": "lan",
   "text": "Only people on this Wi-Fi can watch",
+  "step": "Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.",
   "tried": [],
   "links": [{ "path": "lan", "url": "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz" }],
   "checks": {

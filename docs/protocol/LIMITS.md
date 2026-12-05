@@ -165,14 +165,14 @@ with no relay, live6ix's `server` kind (the relay's discards) is never sent.
 |---|---|
 | `codecs` | each in `av1`, `h265`, `h264` |
 | `whepFailed` | boolean |
-| `whepFailure` | optional, `codec` or `network`, only with `whepFailed: true` (the last failure's kind) |
+| `whepFailure` | optional, `codec`, `network` or `path`, only with `whepFailed: true` (the last failure's kind; `path`: a WHEP request that never got an answer for a reason other than the codec, which the host's advice lists with `network` but which never makes the Viewer `unreachable`) |
 | `name` | optional, ≤ 40 chars (`public/names.js` `MAX_NAME`); control and format characters, line and paragraph separators, other spaces and blank-looking letters turned to spaces and trimmed by the server; missing or blank becomes "Viewer"; the page sends it already cleaned and cut to 40 (blank → browser label) |
 | `tab` | optional, 1–64 chars; the page sends a `crypto.randomUUID()` made once per page load; missing → `c1`, `c2`… from a per-session counter |
 | `watching` | optional boolean, true while the page's WHEP connection is up; missing counts as false |
 
 ## `viewers` (control → host page, or host app with `host: true`)
 
-One entry `{id, name, watching}` (plus optional `freezes`, integer, and `freezeMs`, integer ms: the last minute's freezes from the tab's `playback` reports; absent until one with `freezes` arrives) per `tab`, in order of first appearance; two sockets of one tab are
+One entry `{id, name, watching, state}` (`state`, issue #34: `"watching"` while a socket of the tab plays; else `"unreachable"` when a socket's last `capabilities` says `whepFailed` with `whepFailure: "network"`, which the Viewer page sends when its connection reaches `failed` or isn't `connected` 15 s after the WHEP answer, and which the Host page shows as "couldn't connect directly"; else `"connecting"`) (plus optional `freezes`, integer, and `freezeMs`, integer ms: the last minute's freezes from the tab's `playback` reports; absent until one with `freezes` arrives) per `tab`, in order of first appearance; two sockets of one tab are
 one entry. With `freezes` above 0, an entry may carry `cause` (freeze-causes spec 3.1), judged only on the minute's reports under what is on air now (the config and the codec): `{ kind: "pc", decodeMs }` (the window's worst, one decimal, rounded above one frame's time `1000 / config.fps`, and frames dropped) or else `{ kind: "network", lost }` (integer, above 0); readers ignore a `kind` they don't know. At most 20 entries (`maxViewerSockets`), names as `capabilities.name` after cleaning. Sent when the list
 changes (batched over 250 ms) and to a host page or host app that joins.
 

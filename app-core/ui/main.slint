@@ -145,6 +145,8 @@ export component AppWindow inherits Window {
     in property <string> viewer;
     // Who can watch (the Reach text), above the viewer link.
     in property <string> reach;
+    // Its one next step, under it.
+    in property <string> reach-step;
     // The link rows show only once the core has the links: an empty row's Copy or Open acts on nothing.
     in property <bool> viewer-shown;
     in property <bool> host-shown;
@@ -266,6 +268,11 @@ export component AppWindow inherits Window {
             if root.reach != "": Text {
                 text: root.reach;
                 color: Palette.text;
+                wrap: word-wrap;
+            }
+            if root.reach-step != "": Text {
+                text: root.reach-step;
+                color: Palette.muted;
                 wrap: word-wrap;
             }
             if root.viewer-shown: LinkRow {

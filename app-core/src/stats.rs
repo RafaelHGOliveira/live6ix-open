@@ -286,7 +286,7 @@ mod tests {
     }
 
     fn viewer(watching: bool, freezes: Option<u32>, freeze_ms: Option<u64>, cause: Option<Value>) -> Viewer {
-        Viewer { id: "v".into(), name: "V".into(), watching, freezes, freeze_ms, cause }
+        Viewer { id: "v".into(), name: "V".into(), watching, state: if watching { crate::protocol::ViewerState::Watching } else { crate::protocol::ViewerState::Connecting }, freezes, freeze_ms, cause }
     }
 
     #[test]

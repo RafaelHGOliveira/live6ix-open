@@ -149,6 +149,7 @@
             <button id="copy" type="button"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
           </div>
           <p id="reach" class="help" role="status"></p>
+          <p id="reach-step" class="help"></p>
           <p id="lan-link" class="help"></p>
         </div>
         <div id="live-controls" class="buttons live-controls">
@@ -168,7 +169,8 @@
           <h2 id="room-title">In the room</h2>
           <p id="room-empty" class="help">Nobody yet.</p>
           <div id="room-watching" class="room-group" hidden><span class="label" id="room-watching-label">Watching</span><ul class="names" aria-labelledby="room-watching-label"></ul></div>
-          <div id="room-page" class="room-group" hidden><span class="label" id="room-page-label">On the page</span><ul class="names" aria-labelledby="room-page-label"></ul></div>
+          <div id="room-connecting" class="room-group" hidden><span class="label" id="room-connecting-label">Connecting</span><ul class="names" aria-labelledby="room-connecting-label"></ul></div>
+          <div id="room-unreachable" class="room-group" hidden><span class="label" id="room-unreachable-label">Couldn't connect directly</span><ul class="names" aria-labelledby="room-unreachable-label"></ul></div>
           <div id="room-banned" class="room-group" hidden><span class="label" id="room-banned-label">Banned</span><ul class="names" aria-labelledby="room-banned-label"></ul></div>
           <p id="room-help" class="help">Kick takes someone out now; reloading the page brings them back. Ban keeps them out for the rest of this live by their internet address and their browser, so changing network or browser gets past it.</p>
           <ol id="room-log" class="room-log" aria-label="Recent arrivals and departures"></ol>
