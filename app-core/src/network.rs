@@ -788,6 +788,8 @@ mod tests {
         assert_eq!(page.status(), StatusCode::OK);
         let wrong = client().get(format!("http://[::1]:{}/{}", network.port(), "a".repeat(26))).send().await.unwrap();
         assert_eq!(wrong.status(), StatusCode::NOT_FOUND, "behind the secret as on IPv4");
+        let socket = client().get(format!("http://[::1]:{}/api/ws/{}", network.port(), network.secret())).send().await.unwrap();
+        assert_eq!(socket.status(), StatusCode::NOT_FOUND, "the socket gets the peer's address on IPv6 too (500 without it)");
     }
 
     #[tokio::test]
