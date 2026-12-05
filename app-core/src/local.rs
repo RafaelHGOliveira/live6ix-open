@@ -232,8 +232,8 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
             Some("count") => hub.count = Some(text.clone()),
             Some("viewers") => hub.viewers = Some(text.clone()),
             Some("link") => hub.link = Some(text.clone()),
-            Some("reach") => hub.reach = Some(text.clone()),
             Some("bans") => hub.bans = Some(text.clone()),
+            Some("reach") => hub.reach = Some(text.clone()),
             _ => {}
         }
         if let Event::Chat(entry) = &event {

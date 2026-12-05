@@ -103,7 +103,7 @@ test('the next step sits under the Reach text, word for word from the App\'s rea
 
 test('no Reach text, next step or connection message sends anyone to the router or UPnP', () => {
   const whep = readFileSync(new URL('../public/whep.js', import.meta.url), 'utf8');
-  const reach = [fixture('reach'), fixture('reach-mapped')].flatMap((m) => [m.text, m.step]);
+  const reach = [fixture('reach'), fixture('reach-mapped'), fixture('reach-ipv6')].flatMap((m) => [m.text, m.step]);
   for (const [name, text] of [['index.html', html], ['page.js', page], ['whep.js', whep], ['the reach fixtures', reach.join(' ')]]) {
     assert.ok(!/upnp|router/i.test(text), `${name} mentions the router or UPnP`);
   }
@@ -133,6 +133,14 @@ test('on the Mapped path the link field holds the internet link, and the LAN lin
   assert.equal(reach.text, 'Friends anywhere can watch');
   assert.deepEqual(reach.tried, ['mapped']);
   assert.equal(reach.links[0].url, 'http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the internet\'s');
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
+});
+
+test('on the IPv6 path, tried after the Mapped one, the link field holds the IPv6 link and the LAN link stays', () => {
+  const reach = fixture('reach-ipv6');
+  assert.equal(reach.text, 'Friends anywhere can watch');
+  assert.deepEqual(reach.tried, ['mapped', 'ipv6'], 'Mapped first, then IPv6');
+  assert.equal(reach.links[0].url, 'http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the IPv6 one');
   assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 

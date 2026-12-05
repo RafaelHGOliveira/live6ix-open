@@ -1,9 +1,10 @@
 //! The router's WAN address: UPnP IGD first (SSDP, its description, `GetExternalIPAddress`), then
 //! NAT-PMP (RFC 6886, opcode 0). Only the router that answered is believed: an IGD's description
 //! and control URL must be on the address its SSDP answer came from, a NAT-PMP answer from the
-//! gateway asked. The Mapped path (`mapped`) speaks to the same IGD and gateway.
+//! gateway asked. The Mapped path (`mapped`) speaks to the same IGD and gateway, and the IPv6
+//! path to an IGDv2's IPv6 firewall service (`FIREWALL_SERVICES`).
 use super::Router;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
@@ -12,8 +13,10 @@ const MAX_BODY: usize = 64 * 1024;
 /// SSDP's search for an IGD (IGD v2 routers answer it too).
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
 const RESEND: Duration = Duration::from_millis(500);
-/// The WAN connection services that answer `GetExternalIPAddress`.
-const WAN_SERVICES: [&str; 3] = ["urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"];
+/// The WAN connection services that answer `GetExternalIPAddress` and map ports.
+pub(super) const WAN_SERVICES: [&str; 3] = ["urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"];
+/// IGDv2's IPv6 firewall service, which opens inbound pinholes (`AddPinhole`).
+pub(super) const FIREWALL_SERVICES: [&str; 1] = ["urn:schemas-upnp-org:service:WANIPv6FirewallControl:1"];
 
 /// The router's WAN address and how it was learned; none when no router answered within `wait`.
 pub async fn wan(ssdp: SocketAddr, natpmp: Option<SocketAddr>, wait: Duration) -> Option<(Router, Ipv4Addr)> {
@@ -24,10 +27,10 @@ pub async fn wan(ssdp: SocketAddr, natpmp: Option<SocketAddr>, wait: Duration) -
 }
 
 async fn upnp(ssdp: SocketAddr, wait: Duration) -> Option<Ipv4Addr> {
-    Igd::find(ssdp, wait).await?.external_ip().await
+    Igd::find(ssdp, wait, &WAN_SERVICES).await?.external_ip().await
 }
 
-/// A UPnP IGD's WAN connection service, found over SSDP: what its SOAP actions go to.
+/// One of a UPnP IGD's services, found over SSDP: what its SOAP actions go to.
 pub(super) struct Igd {
     http: reqwest::Client,
     control: reqwest::Url,
@@ -36,12 +39,12 @@ pub(super) struct Igd {
 
 impl Igd {
     /// The first IGD that answers an M-SEARCH to `ssdp` within `wait`, with its description and
-    /// control URL on the address that answered.
-    pub(super) async fn find(ssdp: SocketAddr, wait: Duration) -> Option<Igd> {
+    /// the control URL of one of `services` on the address that answered.
+    pub(super) async fn find(ssdp: SocketAddr, wait: Duration, services: &[&str]) -> Option<Igd> {
         let location = discover(ssdp, wait).await?;
         let http = reqwest::Client::builder().no_proxy().timeout(wait).redirect(reqwest::redirect::Policy::none()).build().ok()?;
         let description = body(http.get(location.clone()).send().await.ok()?).await?;
-        let (service, control) = control_url(&description)?;
+        let (service, control) = control_url(&description, services)?;
         let control = location.join(&control).ok().filter(|c| c.scheme() == "http" && c.host() == location.host() && c.port_or_known_default() == location.port_or_known_default())?;
         Some(Igd { http, control, service })
     }
@@ -118,12 +121,12 @@ async fn body(mut response: reqwest::Response) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The first WAN connection service in an IGD's description: its type and control URL.
-fn control_url(description: &str) -> Option<(String, String)> {
+/// The first of `services` in an IGD's description: its type and control URL.
+fn control_url(description: &str, services: &[&str]) -> Option<(String, String)> {
     description.split("<service>").skip(1).find_map(|block| {
         let block = block.split("</service>").next()?;
         let service = tag(block, "serviceType")?;
-        if !WAN_SERVICES.contains(&service) {
+        if !services.contains(&service) {
             return None;
         }
         Some((service.to_string(), tag(block, "controlURL")?.to_string()))
@@ -150,9 +153,10 @@ pub(super) async fn nat_pmp(gateway: SocketAddr, wait: Duration) -> Option<Ipv4A
 }
 
 /// Sends `request` to `gateway` (NAT-PMP's and PCP's port), again every `RESEND`, until an answer
-/// from `gateway` that `answers` takes, within `wait`.
+/// from `gateway` that `answers` takes, within `wait`. An IPv6 gateway is asked over IPv6.
 pub(super) async fn ask(gateway: SocketAddr, request: &[u8], wait: Duration, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    let any = if gateway.is_ipv6() { IpAddr::V6(Ipv6Addr::UNSPECIFIED) } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
+    let socket = UdpSocket::bind((any, 0)).await.ok()?;
     let deadline = tokio::time::Instant::now() + wait;
     let mut buf = [0u8; 1100];
     while tokio::time::Instant::now() < deadline {
@@ -174,9 +178,19 @@ mod tests {
 
     #[test]
     fn the_wan_service_and_its_control_url_come_out_of_the_description() {
-        let description = super::super::stand_ins::description("/ctl/IPConn");
-        assert_eq!(control_url(&description), Some(("urn:schemas-upnp-org:service:WANIPConnection:1".into(), "/ctl/IPConn".into())));
-        assert_eq!(control_url("<root><service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service></root>"), None);
+        let description = super::super::stand_ins::description(Some("/ctl/IPConn"), None);
+        assert_eq!(control_url(&description, &WAN_SERVICES), Some(("urn:schemas-upnp-org:service:WANIPConnection:1".into(), "/ctl/IPConn".into())));
+        assert_eq!(control_url(&description, &FIREWALL_SERVICES), None, "an IGDv1: no pinholes");
+        assert_eq!(control_url("<root><service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service></root>", &WAN_SERVICES), None);
+    }
+
+    #[test]
+    fn an_igdv2_s_ipv6_firewall_service_comes_out_of_its_description() {
+        let description = super::super::stand_ins::description(Some("/ctl/IPConn"), Some("/ctl/IP6FCtl"));
+        assert_eq!(control_url(&description, &FIREWALL_SERVICES), Some(("urn:schemas-upnp-org:service:WANIPv6FirewallControl:1".into(), "/ctl/IP6FCtl".into())));
+        assert_eq!(control_url(&description, &WAN_SERVICES).map(|s| s.1), Some("/ctl/IPConn".into()));
+        let firewall_only = super::super::stand_ins::description(None, Some("/ctl/IP6FCtl"));
+        assert_eq!(control_url(&firewall_only, &WAN_SERVICES), None);
     }
 
     #[test]
