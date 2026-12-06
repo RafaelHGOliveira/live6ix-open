@@ -103,6 +103,11 @@ pub fn documented() -> Vec<String> {
         mediamtx_stopped("…"),
         bitrate_failed("…"),
         crate::view::panic_message("…"),
+        format!("{}: …", crate::transmitter::FFMPEG_FAILED),
+        format!("{}: …", crate::direct::FAILED),
+        format!("{}: …", crate::direct::SILENT),
+        format!("{}: …", crate::direct::NO_PORT),
+        format!("{}: …", crate::direct::NOT_STARTED),
         crate::app::PATH_TOO_LONG.to_string(),
         crate::app::KEEP_FAILED.to_string(),
     ]);

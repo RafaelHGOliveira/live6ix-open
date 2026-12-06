@@ -49,6 +49,8 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "The captured window is gone. Pick another source.", on the Host page: the same, from FFmpeg.
 - "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
 - "The local MediaMTX stopped: …": MediaMTX, which sends the video to your friends, quit; the App starts it again with the stream.
+- "MediaMTX did not start: …", "MediaMTX failed: …", "MediaMTX did not answer in 5 s: …" or "No free port for MediaMTX: …", after Start (on the Card as "! Error: …"): nothing went on air. An antivirus may have blocked or removed `mediamtx.exe`, or the Windows Firewall prompt for it was declined. Allow it (or extract the zip again), then press Start again.
+- "FFmpeg failed: …" on the Card: the Host page says what happened in one line, with FFmpeg's log under it.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU."
@@ -56,7 +58,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "This Windows does not allow separating sound by app: the entire PC sound will go out." and "Couldn't isolate …'s sound; the whole PC's sound goes on air": your friends hear everything your PC plays.
 - "The chosen microphone isn't connected: nothing from it goes on air.": plug it back in, or pick another on the Host page.
 - Saving a Clip: "Nothing new to save" (nothing new since the last Clip), "Failed: disk full", or "Failed: …" with the reason; nothing is lost from the Replay, so you can save again. Choosing the Clips folder: "Failed: that folder's path is too long" or "Failed: couldn't keep that folder".
-- On the Host page, "Server connection lost. Reconnecting…" and "The app lost connection. Waiting for it to return…": the page and the App reconnect by themselves; if the App was closed, open it again.
+- On the Host page, "Server connection lost. Reconnecting…" and "The app lost connection. Waiting for it to return…": the page and the App reconnect by themselves; if the App was closed, open it again. "Stream ended or invalid link.": the Live ended, or this Host page is from an earlier one; open the Host page again from the Card.
 - "Couldn't update (…). Download it at https://github.com/RafaelHGOliveira/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
 - "Updated to … but couldn't restart (…). Open the app again."
 

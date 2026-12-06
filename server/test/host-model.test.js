@@ -519,5 +519,8 @@ test('the README quotes the Host page\'s failure lines', () => {
     createHostModel().status().text,
     h.status().text,
   ];
+  const ended = live();
+  ended.closed(4404);
+  lines.push(ended.status().text);
   for (const line of lines) assert.ok(readme.includes(line), `README.md doesn't quote: ${line}`);
 });

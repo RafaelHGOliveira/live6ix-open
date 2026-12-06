@@ -1076,10 +1076,10 @@ mod tests {
         assert!(press().is_none(), "closed");
     }
 
-    /// Issue #38: a first launch, with no config.json yet, goes on air from Start alone, on what
+    /// Issue #38: a first launch, with no config.json yet, starts the Stream from Start alone, on what
     /// `main.rs` restores from an empty config: monitor 0 with Transmit on, nothing asked first.
     #[tokio::test]
-    async fn a_first_launch_with_no_config_goes_on_air_from_start_alone() {
+    async fn a_first_launch_with_no_config_starts_the_stream_from_start_alone() {
         let env = env("first-run");
         assert!(!env.config_path.exists(), "no config.json");
         let inventory = inventory();

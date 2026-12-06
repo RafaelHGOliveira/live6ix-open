@@ -17,7 +17,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -107,4 +107,6 @@ try {
   app.kill();
   console.error(e);
   process.exitCode = 1;
+} finally {
+  rmSync(fresh, { recursive: true, force: true });
 }
