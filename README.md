@@ -11,7 +11,7 @@ Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser.
 3. Open `Live6ix.exe`. Windows shows **"Windows protected your PC"**: click **More info**, then **Run anyway**. Live6ix is unsigned (below), so Windows shows this for every new version.
 4. Windows asks whether to let an app from an unknown publisher make changes to your device: click **Yes**. Live6ix runs as administrator, to give its encoder priority on the GPU.
 5. Windows Firewall asks twice, once for `Live6ix.exe` and once for `mediamtx.exe`, when they first open their ports. **Allow both**, on private and public networks: the App answers your friends' browsers, and MediaMTX sends them the video. Blocking either one means friends can't watch.
-6. The App's window (the Card) and the Host page in your browser open by themselves, and the App checks your screens, sound, encoders and network with nothing to answer. The Host page starts with your main screen chosen: press **Start**, then send the link with the **Copy** button, on the Card or the Host page.
+6. The App's window (the Card) and the Host page in your browser open by themselves, and the App checks your screens, sound, encoders and network with nothing to answer. The Host page starts with your first monitor chosen: press **Start**, then send the link with the **Copy** button, on the Card or the Host page.
 
 ## v1 is unsigned, and what that costs
 
@@ -42,13 +42,21 @@ At launch, the App checks this repo's latest release on GitHub, and contacts not
 What the App says, where "…" is a folder, a version or a reason it fills in:
 
 - "ffmpeg.exe is missing from the App's folder (…). Extract the whole Live6ix zip again; if it goes missing again, your antivirus may be removing it." The same for "mediamtx.exe is missing from the App's folder (…). Extract the whole Live6ix zip again; if it goes missing again, your antivirus may be removing it.", and "ffmpeg.exe and mediamtx.exe are missing from the App's folder (…). Extract the whole Live6ix zip again; if it goes missing again, your antivirus may be removing it."
-- "The Host page could not start on 127.0.0.1: …" or "The viewer link could not start: …": another program holds the port, or a security program blocked it. Close the other copy of Live6ix if one is open, then open it again.
+- "The Host page could not start on 127.0.0.1: …" or "The viewer link could not start: …": a security program blocked it, or (for the viewer link, on port 8190) another program holds the port. Close the other copy of Live6ix if one is open, then open it again.
+- "Something went wrong: …": the App hit a bug and stopped. Open it again; if it happens again, report it with that line.
 - "That window or monitor is gone. Pick another source." and "The captured window or monitor is gone. Pick another source.": choose a source again on the Host page.
 - "Turn on Transmit or Replay.": both are off on the Host page; turn one on.
+- "The captured window is gone. Pick another source.", on the Host page: the same, from FFmpeg.
+- "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
+- "The local MediaMTX stopped: …": MediaMTX, which sends the video to your friends, quit; the App starts it again with the stream.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
+- "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU."
 - "Encoding on the CPU (libx264): expect high CPU use.": no GPU encoder passed the App's check.
-- "This Windows does not allow separating sound by app: the entire PC sound will go out."
+- "This Windows does not allow separating sound by app: the entire PC sound will go out." and "Couldn't isolate …'s sound; the whole PC's sound goes on air": your friends hear everything your PC plays.
+- "The chosen microphone isn't connected: nothing from it goes on air.": plug it back in, or pick another on the Host page.
+- Saving a Clip: "Nothing new to save" (nothing new since the last Clip), "Failed: disk full", or "Failed: …" with the reason; nothing is lost from the Replay, so you can save again. Choosing the Clips folder: "Failed: that folder's path is too long" or "Failed: couldn't keep that folder".
+- On the Host page, "Server connection lost. Reconnecting…" and "The app lost connection. Waiting for it to return…": the page and the App reconnect by themselves; if the App was closed, open it again.
 - "Couldn't update (…). Download it at https://github.com/RafaelHGOliveira/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
 - "Updated to … but couldn't restart (…). Open the app again."
 

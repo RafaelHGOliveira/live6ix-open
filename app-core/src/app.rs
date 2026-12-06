@@ -94,10 +94,15 @@ fn tell_replay_result<P: Platform>(events: &mpsc::UnboundedSender<control::Event
     let _ = events.send(control::Event::ReplayResult { ok, message });
 }
 
+/// A picked Clips folder whose path can't be shown.
+pub const PATH_TOO_LONG: &str = "Failed: that folder's path is too long";
+/// A picked Clips folder `config.json` couldn't keep.
+pub const KEEP_FAILED: &str = "Failed: couldn't keep that folder";
+
 /// The picker's answer, in `config.json`: the path for the headless stdout, or the line saying why it wasn't kept.
 fn keep_clips_folder(config_path: &Path, picked: &Path) -> Result<String, String> {
-    let path = folder_text(picked).ok_or("Failed: that folder's path is too long")?;
-    config::update(config_path, |c| c.clips_dir = Some(picked.to_path_buf())).map_err(|_| "Failed: couldn't keep that folder")?;
+    let path = folder_text(picked).ok_or(PATH_TOO_LONG)?;
+    config::update(config_path, |c| c.clips_dir = Some(picked.to_path_buf())).map_err(|_| KEEP_FAILED)?;
     Ok(path)
 }
 
@@ -264,7 +269,7 @@ impl<P: Platform> App<'_, P> {
         self.direct = None;
         let _ = self.events.send(control::Event::Reader(None));
         let last = lines.lines().last().unwrap_or("no output").to_string();
-        P::ui().warn(&format!("The local MediaMTX stopped: {last}"));
+        P::ui().warn(&crate::ui_text::mediamtx_stopped(&last));
         if self.transmitter.is_none() || self.stream.off_air() {
             return;
         }
@@ -584,7 +589,7 @@ impl<P: Platform> App<'_, P> {
     async fn transmitter_status(&mut self, status: Status) {
         match &status {
             Status::BitrateFailed(e) => {
-                P::ui().warn(&format!("The bitrate didn't change on the air ({e}): restarting the stream"));
+                P::ui().warn(&crate::ui_text::bitrate_failed(e));
                 let action = self.on_air.reconfigure_failed();
                 self.act(action).await;
                 return;

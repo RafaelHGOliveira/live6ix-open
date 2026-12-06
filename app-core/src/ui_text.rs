@@ -59,16 +59,31 @@ pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, con
     }
 }
 
+/// The audio engine's warning when the chosen microphone is gone (app's `audio::engine`).
+pub const MIC_MISSING: &str = "The chosen microphone isn't connected: nothing from it goes on air.";
+
+/// The warning when the local MediaMTX exits by itself, with its last output line.
+pub fn mediamtx_stopped(last: &str) -> String {
+    format!("The local MediaMTX stopped: {last}")
+}
+
+/// The warning when a Reconfigure fails and the Stream restarts instead.
+pub fn bitrate_failed(error: &str) -> String {
+    format!("The bitrate didn't change on the air ({error}): restarting the stream")
+}
+
 /// The App's fatal error when its Host page's listener can't start, before ": <the reason>".
 pub const HOST_PAGE_FAILED: &str = "The Host page could not start on 127.0.0.1";
 /// The App's fatal error when the Viewers' listener can't start, before ": <the reason>".
 pub const LINK_FAILED: &str = "The viewer link could not start";
 
-/// Every Reach text with its next step, the update notice and every failure message the App shows
-/// the Broadcaster (issue #38), as the README quotes them: "…" where the App fills in a folder, a
-/// version or a reason. The README must hold each one word for word (the test below).
+/// Every Reach text with its next step, the update notice and every failure and warning message the
+/// App itself shows the Broadcaster on the Card or the Host page (issue #38), as the README quotes
+/// them: "…" where the App fills in a folder, a version or a reason. The README must hold each one
+/// word for word (the test below); the Host page's own lines are server/test/host-model.test.js's.
 pub fn documented() -> Vec<String> {
     use crate::reach::Scope;
+    use crate::replay::Saved;
     use crate::siblings::{FFMPEG, MEDIAMTX, Missing};
     let missing = |files: Vec<&'static str>| Missing { dir: "…".into(), files }.to_string();
     let mut all: Vec<String> = [Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text().to_string(), s.step().to_string()]).collect();
@@ -82,6 +97,19 @@ pub fn documented() -> Vec<String> {
         format!("{HOST_PAGE_FAILED}: …"),
         format!("{LINK_FAILED}: …"),
     ]);
+    all.extend([
+        MIC_MISSING.to_string(),
+        crate::on_air::cant_isolate(&["…".to_string()]),
+        mediamtx_stopped("…"),
+        bitrate_failed("…"),
+        crate::view::panic_message("…"),
+        crate::app::PATH_TOO_LONG.to_string(),
+        crate::app::KEEP_FAILED.to_string(),
+    ]);
+    let dir = std::path::Path::new("clips");
+    for saved in [Saved::NothingNew, Saved::Failed("No space left on device".into()), Saved::Failed("…".into())] {
+        all.extend(crate::replay::result_line(&saved, dir).map(|(_, line)| line));
+    }
     all.extend(
         [
             crate::stream::SOURCE_GONE,
@@ -96,7 +124,6 @@ pub fn documented() -> Vec<String> {
     );
     all
 }
-
 
 #[cfg(test)]
 mod tests {
