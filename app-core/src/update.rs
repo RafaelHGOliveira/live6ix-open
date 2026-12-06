@@ -155,6 +155,16 @@ pub async fn check(client: &reqwest::Client, base: &str, os: &str, current: Vers
     (offer.version > current).then_some(offer)
 }
 
+/// An update that failed and changed nothing.
+pub fn failed_text(error: &str) -> String {
+    format!("Couldn't update ({error}). Download it at {DOWNLOAD_PAGE}")
+}
+
+/// An update swapped in whose restart failed.
+pub fn no_restart_text(available: &str, error: &str) -> String {
+    format!("Updated to {available} but couldn't restart ({error}). Open the app again.")
+}
+
 /// The update notice, on the Card and in a terminal.
 pub fn ready_text(current: &str, available: &str) -> String {
     format!("A new version is ready: {available} (you have {current}).")
@@ -357,16 +367,16 @@ pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Pat
     let progress = |percent: u8| ui.download(&available, percent);
     let files = match stage(client, base, &offer, exe, pid, progress).await {
         Ok(files) => files,
-        Err(e) => return ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}")),
+        Err(e) => return ui.warn(&failed_text(&e)),
     };
     match P::apply_update(exe, &files) {
         Failed::Untouched(e) => {
             for file in &files {
                 let _ = std::fs::remove_file(&file.new);
             }
-            ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}"));
+            ui.warn(&failed_text(&e));
         }
-        Failed::Swapped(e) => ui.warn(&format!("Updated to {available} but couldn't restart ({e}). Open the app again.")),
+        Failed::Swapped(e) => ui.warn(&no_restart_text(&available, &e)),
     }
 }
 

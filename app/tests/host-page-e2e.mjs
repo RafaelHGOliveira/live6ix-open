@@ -9,11 +9,16 @@
 // SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
 // - the App prints the Host page's address, on 127.0.0.1, and serves the page there;
 // - the listener refuses the same port on every other address of this PC;
+// - it is a first launch (issue #38): no config.json yet (SCREEN_SHARE_CONFIG names one in a fresh
+//   folder), and Start alone, with nothing configured or answered first, goes on air with the
+//   defaults (the main monitor, Transmit on);
 // - Start goes on air (FFmpeg publishing RTSP to the App's MediaMTX), Pause stops, Resume goes
 //   on air again, and End stream tells the page `ended` and quits the App with code 0.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { mkdtempSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -22,8 +27,11 @@ const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.ex
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 
+// A first launch: an empty folder for config.json (and MediaMTX's config beside it) and the Clips.
+const fresh = mkdtempSync(join(tmpdir(), 'live6ix-first-run-'));
+const config = join(fresh, 'config.json');
 const app = spawn(exe, [], {
-  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1' },
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: config, SCREEN_SHARE_CLIPS: join(fresh, 'clips') },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));
@@ -76,11 +84,12 @@ try {
   await ok;
   const first = await stopped;
   assert.equal(first.connected, true);
-  send({ type: 'configure', config: { ...first.config, source: { type: 'monitor', index: 0 }, transmit: true } });
+  assert.equal(existsSync(config), false, 'a first launch: no config.json yet');
+  assert.deepEqual([first.config.source, first.config.transmit], [{ type: 'monitor', index: 0 }, true], 'the defaults of an empty config');
 
   send({ type: 'start' });
   await state('streaming', ON_AIR_MS);
-  console.log('Start: on air');
+  console.log('Start: on air, on a first launch, with nothing configured or answered first');
   send({ type: 'stop' });
   await state('stopped', STEP_MS);
   console.log('Pause: stopped');

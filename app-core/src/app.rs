@@ -1071,6 +1071,27 @@ mod tests {
         assert!(press().is_none(), "closed");
     }
 
+    /// Issue #38: a first launch, with no config.json yet, goes on air from Start alone, on what
+    /// `main.rs` restores from an empty config: monitor 0 with Transmit on, nothing asked first.
+    #[tokio::test]
+    async fn a_first_launch_with_no_config_goes_on_air_from_start_alone() {
+        let env = env("first-run");
+        assert!(!env.config_path.exists(), "no config.json");
+        let inventory = inventory();
+        let start = config::restore(&config::load(&env.config_path), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
+        let (control, commands, mut events) = fresh_control();
+        let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+        let job = Arc::new(TestJob::default());
+        let script = async {
+            commands.send(Command::Start).unwrap();
+            let on = state_event(&mut events, StreamState::Restarting).await;
+            assert_eq!((on.config.source, on.config.transmit), (Source::Monitor { index: 0 }, true));
+            shutdown_tx.send(()).unwrap();
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run_session::<TestPlatform>(&env, job.clone(), inventory, start, &mut shutdown, control), script) }).await.expect("the session ended");
+        assert_eq!(job.codecs.lock().unwrap().len(), 1, "one transmitter started");
+    }
+
     /// Headless mode (spec 2026-10-10-app-host-window 6): the page's messages as stdin lines start a
     /// Stream and stop it, and every event is a line; Ctrl+C ends the session.
     #[tokio::test]

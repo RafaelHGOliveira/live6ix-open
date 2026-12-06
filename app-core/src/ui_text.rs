@@ -59,6 +59,45 @@ pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, con
     }
 }
 
+/// The App's fatal error when its Host page's listener can't start, before ": <the reason>".
+pub const HOST_PAGE_FAILED: &str = "The Host page could not start on 127.0.0.1";
+/// The App's fatal error when the Viewers' listener can't start, before ": <the reason>".
+pub const LINK_FAILED: &str = "The viewer link could not start";
+
+/// Every Reach text with its next step, the update notice and every failure message the App shows
+/// the Broadcaster (issue #38), as the README quotes them: "…" where the App fills in a folder, a
+/// version or a reason. The README must hold each one word for word (the test below).
+pub fn documented() -> Vec<String> {
+    use crate::reach::Scope;
+    use crate::siblings::{FFMPEG, MEDIAMTX, Missing};
+    let missing = |files: Vec<&'static str>| Missing { dir: "…".into(), files }.to_string();
+    let mut all: Vec<String> = [Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text().to_string(), s.step().to_string()]).collect();
+    all.extend([
+        crate::update::ready_text("…", "…"),
+        crate::update::failed_text("…"),
+        crate::update::no_restart_text("…", "…"),
+        missing(vec![FFMPEG]),
+        missing(vec![MEDIAMTX]),
+        missing(vec![FFMPEG, MEDIAMTX]),
+        format!("{HOST_PAGE_FAILED}: …"),
+        format!("{LINK_FAILED}: …"),
+    ]);
+    all.extend(
+        [
+            crate::stream::SOURCE_GONE,
+            crate::stream::BOTH_OFF,
+            crate::transmitter::CAPTURE_GONE,
+            crate::transmitter::UPLOAD_WARNING,
+            crate::transmitter::ENCODER_WARNING,
+            crate::transmitter::CPU_WARNING,
+            crate::view::form::NO_EXCLUSION,
+        ]
+        .map(String::from),
+    );
+    all
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +142,13 @@ mod tests {
         assert_eq!(status_text(StreamState::Replay, true, None, &c, None), "◆ Replay active");
         assert_eq!(status_text(StreamState::Error, true, None, &c, Some("FFmpeg exited\nmore")), "! Error: FFmpeg exited");
         assert_eq!(status_text(StreamState::Error, false, None, &c, None), "! Error: unknown");
+    }
+
+    /// Issue #38: the docs quote every Reach text, next step and failure message word for word.
+    #[test]
+    fn the_readme_quotes_every_reach_text_and_failure_message() {
+        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../README.md")).unwrap();
+        let missing: Vec<String> = super::documented().into_iter().filter(|line| !readme.contains(line.as_str())).collect();
+        assert!(missing.is_empty(), "README.md doesn't quote:\n{}", missing.join("\n"));
     }
 }
