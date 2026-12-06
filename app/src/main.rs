@@ -5,7 +5,7 @@ use screen_share::local::Local;
 use screen_share::channel::{self, Channel};
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
-use screen_share::{bundled, config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, ui, update, window};
+use screen_share::{config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, siblings, ui, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,39 +44,32 @@ fn updates() -> String {
     std::env::var("SCREEN_SHARE_UPDATES").unwrap_or_else(|_| "https://server.invalid".into())
 }
 
-/// Production defaults; SCREEN_SHARE_* point at a local stack during development.
-fn env() -> Env {
+/// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg and
+/// MediaMTX are the sibling `ffmpeg.exe` and `mediamtx.exe` in the App's own folder (ADR 0002), or
+/// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX; a missing one is the error the Card shows.
+fn env() -> Result<Env, siblings::Missing> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("screen-share");
-    let ffmpeg = match (std::env::var_os("SCREEN_SHARE_FFMPEG"), bundled::FFMPEG) {
-        (Some(p), _) => PathBuf::from(p),
-        (None, Some(bytes)) => bundled::extract(bytes, &data, "ffmpeg").unwrap_or_else(|e| {
-            ui::warn(&format!("Could not write ffmpeg.exe to {}: {e}", data.display()));
-            exe_dir.join("ffmpeg.exe")
-        }),
-        (None, None) => exe_dir.join("ffmpeg.exe"),
-    };
-    // The local MediaMTX: SCREEN_SHARE_MEDIAMTX, else the sibling mediamtx.exe (ADR 0002); none:
-    // a Start with Transmit on ends in an error.
-    let mediamtx = Some(std::env::var_os("SCREEN_SHARE_MEDIAMTX").map(PathBuf::from).unwrap_or_else(|| exe_dir.join("mediamtx.exe"))).filter(|p| p.exists());
-    Env { ffmpeg, config_path: paths::config_path(), mediamtx, direct_loopback: std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some(), clips_dir: paths::clips_dir() }
+    let found = siblings::find(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from), std::env::var_os("SCREEN_SHARE_MEDIAMTX").map(PathBuf::from))?;
+    Ok(Env { ffmpeg: found.ffmpeg, config_path: paths::config_path(), mediamtx: Some(found.mediamtx), direct_loopback: std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some(), clips_dir: paths::clips_dir() })
 }
 
 async fn run() -> ExitCode {
     ui::init();
     ui::header();
-    // Auto-update spec 4.1: before env() writes ffmpeg.exe and before the Job Object, so the
-    // reopened app starts clean. Release builds only.
+    // Auto-update spec 4.1: before the Job Object, so the reopened app starts clean. Release builds
+    // only.
     update::run::<Windows>(&updates()).await;
     let renamed = std::env::current_exe().ok().and_then(|exe| restart::rename_legacy(&exe));
     if let Some(renamed) = &renamed {
         ui::step(&format!("The app is now {}", renamed.display()));
     }
-    let env = env();
-    if !env.ffmpeg.exists() {
-        ui::fatal(&format!("ffmpeg.exe not found: {}", env.ffmpeg.display()));
-        return ExitCode::FAILURE;
-    }
+    let env = match env() {
+        Ok(env) => env,
+        Err(missing) => {
+            ui::fatal(&missing.to_string());
+            return ExitCode::FAILURE;
+        }
+    };
     let (mut shutdown, done) = console::install();
     let job = Arc::new(Job::new().expect("job object"));
     // Proof H3 (spec 2026-10-10-app-host-window 8.4): the Job's CPU, for h3-window.mjs.
@@ -183,8 +176,15 @@ async fn run() -> ExitCode {
 
 async fn print_inventory() -> ExitCode {
     let started = std::time::Instant::now();
+    let env = match env() {
+        Ok(env) => env,
+        Err(missing) => {
+            eprintln!("{missing}");
+            return ExitCode::FAILURE;
+        }
+    };
     let job = Job::new().expect("job object");
-    let inventory = inventory::collect(&env().ffmpeg, &job).await;
+    let inventory = inventory::collect(&env.ffmpeg, &job).await;
     println!("{}", serde_json::to_string_pretty(&screen_share::protocol::Outgoing::Inventory(inventory)).unwrap());
     eprintln!("inventory in {:.1} s", started.elapsed().as_secs_f32());
     ExitCode::SUCCESS

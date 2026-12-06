@@ -21,6 +21,7 @@ pub mod room;
 pub mod reports;
 pub mod causes;
 pub mod direct;
+pub mod siblings;
 pub mod update;
 pub mod app;
 pub mod on_air;
