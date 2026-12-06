@@ -4,3 +4,6 @@ app-core/tests/fixtures/manifest-signed.key -text
 app/ffmpeg/** text eol=lf
 # A patch's empty context line is one space: not a whitespace error.
 *.patch -whitespace
+# Upstream license files byte for byte as fetched (sources.txt pins their hashes), and go version -m's
+# output as printed, trailing tab included.
+app/notices/** -text -whitespace
