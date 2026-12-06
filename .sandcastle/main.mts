@@ -52,6 +52,7 @@ const SUITE: Step[] = [
   { name: "whitespace", cmd: "git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD" },
   { name: "live6ix scan", cmd: "bash scripts/scan-live6ix.sh", result: /^scan: .*$/gm },
   { name: "pages test", cmd: "node --test server/test/*.test.js" },
+  { name: "third-party notices", cmd: "node scripts/third-party-notices.mjs --check" },
   { name: "app-core clippy", cmd: "cd app-core && cargo clippy --locked --all-targets -- -D warnings" },
   { name: "app-core test", cmd: "cd app-core && cargo test --locked" },
   // the loop's own test (no token on a command line) needs the host checkout's node_modules
