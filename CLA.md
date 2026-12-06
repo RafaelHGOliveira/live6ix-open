@@ -9,13 +9,13 @@ Thank you for contributing to Live6ix. This agreement says what you give and wha
 - You keep the copyright in your Contribution, and you can still use it however you like.
 - You give the Maintainer a broad, permanent license to it: to use it, change it, sell it and license it under any terms, commercial ones included.
 - You get no payment, royalty, share of any income, or ownership in Live6ix. If Live6ix or a license to it is ever sold, the Maintainer alone receives the proceeds.
-- You are credited: your name stays on your commits, and you appear among the project's contributors.
+- You are credited: your name stays on your commits in this repository, so GitHub lists you among its contributors.
 
 This summary is only a guide. The numbered terms below are the agreement.
 
 ## 1. Definitions
 
-"**You**" (or "**Your**") means the person, or the legal entity, that signs this agreement and sends Contributions.
+"**You**" (or "**Your**") means the copyright owner, or the legal entity authorized by the copyright owner, that signs this agreement and sends Contributions. A company that wants to contribute as a company contacts the Maintainer first.
 
 "**Maintainer**" means Rafael Oliveira (https://github.com/RafaelHGOliveira), the licensor of Live6ix, and anyone to whom he transfers his rights under this agreement (section 10).
 
@@ -25,9 +25,9 @@ This summary is only a guide. The numbered terms below are the agreement.
 
 ## 2. Copyright license
 
-You grant the Maintainer, and those who receive software or documentation distributed by the Maintainer, a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense and distribute Your Contributions and such derivative works.
+You grant the Maintainer a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense and distribute Your Contributions and such derivative works.
 
-This license includes the right of the Maintainer to license, sublicense, relicense and sell Your Contributions, alone or as part of the Project or any other work, under any terms he chooses, now or in the future: open source, source-available, proprietary or commercial, for a fee or for free. Those who receive the Project from the Maintainer get only the rights the Maintainer's license grants them.
+This license includes the right of the Maintainer to license, sublicense, relicense and sell Your Contributions, alone or as part of the Project or any other work, under any terms he chooses, now or in the future: open source, source-available, proprietary or commercial, for a fee or for free. This copyright license is granted to the Maintainer only: those who receive the Project from the Maintainer get only the rights the Maintainer's license grants them.
 
 ## 3. Patent license
 
@@ -41,7 +41,7 @@ Your Contributions are given freely. You are not owed, now or later, any payment
 
 You keep the copyright and any other rights You have in Your Contributions, apart from the licenses You grant in this agreement. You may use, license and publish Your own Contributions however You like.
 
-The Maintainer will keep Your name, as You gave it, as the author of Your commits in the Project's history, and will not present Your Contributions as anyone else's work.
+When the Maintainer merges Your Contribution as commits into the repository `RafaelHGOliveira/live6ix-open`, Your name, as You gave it, stays as their author in that repository's history, and the Maintainer will not present Your Contributions as anyone else's work.
 
 ## 6. Your representations
 
@@ -75,4 +75,4 @@ When You open Your first pull request, the CLA bot asks You to sign. Post this e
 
 > I have read the CLA Document and I hereby sign the CLA
 
-The bot records Your GitHub user name, the pull request and the date in this repository. Every author of a commit in the pull request must sign.
+with nothing else in the comment. The bot records Your GitHub user name, the pull request and the date in this repository. Every author of a commit in the pull request must sign.

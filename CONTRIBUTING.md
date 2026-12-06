@@ -4,12 +4,12 @@ Contributions are welcome: bug reports, fixes, tests, docs and features. For any
 
 ## The CLA
 
-Live6ix is source-available, not open source ([PolyForm Noncommercial 1.0.0](LICENSE.md) with an [additional permission](ADDITIONAL-PERMISSION.md)), and its author, Rafael Oliveira, is its only owner. So before a pull request can be merged, every author of its commits signs the [Contributor License Agreement](CLA.md), once. In plain words:
+Live6ix is source-available, not open source ([PolyForm Noncommercial 1.0.0](LICENSE.md) with an [additional permission](ADDITIONAL-PERMISSION.md)), and its author, Rafael Oliveira, is the only one who licenses and sells it. So before a pull request can be merged, every author of its commits signs the [Contributor License Agreement](CLA.md), once. In plain words:
 
 - you keep the copyright in your work and can still use it however you like;
 - Rafael may use, change, relicense and sell it as part of Live6ix or anything else, under any terms, commercial ones included;
 - you get no payment, royalty or ownership, and if Live6ix or a license to it is ever sold, Rafael alone receives the proceeds;
-- you are credited: your name stays on your commits and you appear among the project's contributors.
+- you are credited: your name stays on your commits in this repository, so GitHub lists you among its contributors.
 
 Read [CLA.md](CLA.md) itself: it is the agreement, and this list is only a summary.
 
@@ -17,7 +17,7 @@ To sign, open your pull request. The CLA Assistant bot comments on it; reply wit
 
 > I have read the CLA Document and I hereby sign the CLA
 
-The bot records your GitHub user name in this repository and the check turns green. If it stays red after you signed, comment `recheck`. Commit with an email address linked to your GitHub account, or the bot can't tell who wrote the commits.
+with nothing else in the comment. The bot records your GitHub user name in this repository and the check turns green. If it stays red after you signed, comment `recheck`. Commit with an email address linked to your GitHub account, or the bot can't tell who wrote the commits.
 
 ## Making a change
 

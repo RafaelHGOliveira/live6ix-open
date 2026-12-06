@@ -1,7 +1,8 @@
 # The CLA (CLA.md, issue #24): CLA Assistant Lite asks every commit author of a pull request to
 # sign once, by comment, and records the signatures in signatures/cla.json on the `cla-signatures`
 # branch of this repo. Only GITHUB_TOKEN: no personal access token, no app, nothing hosted. That
-# branch must exist and stay unprotected (the action commits to it). pull_request_target runs this
+# branch must exist (the action doesn't create it) and stay unprotected, with no ruleset matching
+# it (the action commits to it). pull_request_target runs this
 # workflow from the base branch and never checks out the pull request's code.
 # The action's repo is archived (read-only since 2026-03) and its last release is v2.6.1: pinned
 # by commit.
@@ -29,4 +30,5 @@ jobs:
           path-to-document: ${{ github.server_url }}/${{ github.repository }}/blob/main/CLA.md
           path-to-signatures: signatures/cla.json
           branch: cla-signatures
-          allowlist: RafaelHGOliveira
+          # exact names: a `*` pattern is an unanchored regex upstream
+          allowlist: RafaelHGOliveira,openbotgit[bot]
