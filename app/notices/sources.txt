@@ -1,0 +1,52 @@
+# Files that what the App ships leaves out, taken from its sources: URL (a file in a package's
+# tarball after #), its SHA-256, then the file under app/notices/upstream/, in a folder named after
+# what ships it: a crate Live6ix.exe links, or the MediaMTX app/mediamtx.json pins.
+# A crate's comes from its repository at the commit its package was published from
+# (.cargo_vcs_info.json). aws-lc-sys's comes from aws-lc-rs at that commit (its NOTICE) and from
+# AWS-LC at the commit aws-lc-rs pins as its aws-lc submodule, cd481c2, whose files are those its
+# package vendors: AWS-LC's NOTICE, and those of the jitterentropy it compiles in and of s2n-bignum,
+# of which this target compiles no source (it only includes its headers).
+# MediaMTX's: the JavaScript it embeds, hls.js's dist/hls.min.js from the release.zip its
+# hlsjsdownloader pins (VERSION v1.7.3, HASH abbda85f...), and the packages that bundle holds, at the
+# versions hls.js's package-lock.json pins (the npm tarballs match its integrity hashes; the
+# @svta/cml-* NOTICE files are those of their repository at e1b23c9, where all four have these
+# versions); and of github.com/benburkert/openpgp, which carries no license file, aes/keywrap, the
+# one package of it in mediamtx.exe, whose license is the header of keywrap.go.
+# scripts/third-party-notices.mjs fails when a file differs from its hash, or names something the
+# App no longer ships.
+https://raw.githubusercontent.com/DoumanAsh/clipboard-win/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566 clipboard-win-5.4.1/LICENSE
+https://raw.githubusercontent.com/algesten/str0m/6b996d994df0f333c943e77fba2cc35ee484cabe/LICENSE-MIT.txt 5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b is-0.12.1/LICENSE-MIT.txt
+https://raw.githubusercontent.com/nical/lyon/994526f2766c7e9bc5bb16687232fd7e8999dbdf/LICENSE-APACHE 216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06 lyon_algorithms-1.0.21/LICENSE-APACHE
+https://raw.githubusercontent.com/nical/lyon/994526f2766c7e9bc5bb16687232fd7e8999dbdf/LICENSE-MIT 80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e lyon_algorithms-1.0.21/LICENSE-MIT
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE 216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06 lyon_extra-1.1.0/LICENSE-APACHE
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT 80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e lyon_extra-1.1.0/LICENSE-MIT
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE 216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06 lyon_geom-1.0.19/LICENSE-APACHE
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT 80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e lyon_geom-1.0.19/LICENSE-MIT
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE 216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06 lyon_path-1.0.19/LICENSE-APACHE
+https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT 80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e lyon_path-1.0.19/LICENSE-MIT
+https://raw.githubusercontent.com/algesten/str0m/5f2183ce7c67117cd1960dfeb11bed11fc188b66/LICENSE-MIT.txt 5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b str0m-aws-lc-rs-0.7.0/LICENSE-MIT.txt
+https://raw.githubusercontent.com/algesten/str0m/5f2183ce7c67117cd1960dfeb11bed11fc188b66/LICENSE-MIT.txt 5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b str0m-proto-0.8.0/LICENSE-MIT.txt
+https://raw.githubusercontent.com/DioxusLabs/taffy/639f0acdd20f914f847abffbeaa903d66cae4882/LICENSE.md a7083ef3dd41a65eeb2162c2c091b0082e2724fb4c6ed029b363c7840d244ecd taffy-0.10.1/LICENSE.md
+https://raw.githubusercontent.com/aws/aws-lc-rs/5d496f88b40f327e28315deecc1a5a1fd1e81e95/NOTICE 38959e06d4e48e85ff548e145c944ea8094d227d8ce7fb8cdba0de478de128a5 aws-lc-rs-1.19.0/NOTICE
+https://raw.githubusercontent.com/aws/aws-lc-rs/5d496f88b40f327e28315deecc1a5a1fd1e81e95/NOTICE 38959e06d4e48e85ff548e145c944ea8094d227d8ce7fb8cdba0de478de128a5 aws-lc-sys-0.47.0/NOTICE
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/NOTICE f97c469fa666b51b3dae2e1530504a5ee73bbf47b980aa76746d26c271dd591d aws-lc-sys-0.47.0/aws-lc/NOTICE
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/third_party/jitterentropy/jitterentropy-library/LICENSE 088d208b9d22530691f1e9406a85dd7f6f5a42e3cf23d3d6df6582408e3840f7 aws-lc-sys-0.47.0/aws-lc/third_party/jitterentropy/jitterentropy-library/LICENSE
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/third_party/jitterentropy/jitterentropy-library/LICENSE.bsd 13aa749a5b0a454917a944ed8fffc530b784f5ead522b1aacaf4ec8aa55a6239 aws-lc-sys-0.47.0/aws-lc/third_party/jitterentropy/jitterentropy-library/LICENSE.bsd
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/third_party/jitterentropy/jitterentropy-library/LICENSE.gplv2 e6d6a009505e345fe949e1310334fcb0747f28dae2856759de102ab66b722cb4 aws-lc-sys-0.47.0/aws-lc/third_party/jitterentropy/jitterentropy-library/LICENSE.gplv2
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/third_party/s2n-bignum/s2n-bignum-imported/LICENSE 41c6380384dc6065456d01405ef0b43e5fe39ba1bccc4ec67801cc66142728e5 aws-lc-sys-0.47.0/aws-lc/third_party/s2n-bignum/s2n-bignum-imported/LICENSE
+https://raw.githubusercontent.com/aws/aws-lc/cd481c207e38f06aeb5766f4a1cdfce10a4c0af8/third_party/s2n-bignum/s2n-bignum-imported/NOTICE d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287 aws-lc-sys-0.47.0/aws-lc/third_party/s2n-bignum/s2n-bignum-imported/NOTICE
+https://raw.githubusercontent.com/video-dev/hls.js/e5ff3583965e3af16c4a4b4d2b5f7bd1ffb5b7de/LICENSE ca8773cf798c7ed997d4dd7c8e23c348699f8d5b7462636694cc14de6cda12db mediamtx-v1.21.1/hls.js-1.7.3/LICENSE
+https://registry.npmjs.org/@babel/helpers/-/helpers-7.29.7.tgz#package/LICENSE 4be9d87b56a306293223b490c0d0b245e9e94f39884147bf051a6c7b825aeb30 mediamtx-v1.21.1/@babel/helpers-7.29.7/LICENSE
+https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz#package/LICENSE 3aecc12b1cb28832b5f65ab64291de96568c3f236a74d646281b4491f7bcadbf mediamtx-v1.21.1/eventemitter3-5.0.4/LICENSE
+https://registry.npmjs.org/url-toolkit/-/url-toolkit-2.2.5.tgz#package/LICENSE 0fa4bd51fab4d066970c481917d77f222253ee82344caf07efd03801aa558dff mediamtx-v1.21.1/url-toolkit-2.2.5/LICENSE
+https://registry.npmjs.org/@svta/cml-cmcd/-/cml-cmcd-2.4.0.tgz#package/LICENSE 5994a6fd6ce598174918ed40464bda1cf7f9a43248912bc62134b6020c6641c8 mediamtx-v1.21.1/@svta/cml-cmcd-2.4.0/LICENSE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/NOTICE ae55a4168482117b80b555f07b0b56a65d579a1910b7d38e1a4b0c81292976e5 mediamtx-v1.21.1/@svta/cml-cmcd-2.4.0/NOTICE
+https://registry.npmjs.org/@svta/cml-id3/-/cml-id3-1.0.6.tgz#package/LICENSE 95cdf13a152329c8a60cf739d442f578a172727f0584bff42406126719312f62 mediamtx-v1.21.1/@svta/cml-id3-1.0.6/LICENSE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/NOTICE ae55a4168482117b80b555f07b0b56a65d579a1910b7d38e1a4b0c81292976e5 mediamtx-v1.21.1/@svta/cml-id3-1.0.6/NOTICE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/libs/id3/NOTICE.md 358b37b8ed1d8c6a40d22b3deb41c59f4532ca8e05eb6647ad2d1614f11ee90b mediamtx-v1.21.1/@svta/cml-id3-1.0.6/NOTICE.md
+https://registry.npmjs.org/@svta/cml-structured-field-values/-/cml-structured-field-values-1.1.3.tgz#package/LICENSE 95cdf13a152329c8a60cf739d442f578a172727f0584bff42406126719312f62 mediamtx-v1.21.1/@svta/cml-structured-field-values-1.1.3/LICENSE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/NOTICE ae55a4168482117b80b555f07b0b56a65d579a1910b7d38e1a4b0c81292976e5 mediamtx-v1.21.1/@svta/cml-structured-field-values-1.1.3/NOTICE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/libs/structured-field-values/NOTICE.md a6e9cf2094a0ffa103221a01c7bf33277cf4d48e9e66949e024c62e51ea79d34 mediamtx-v1.21.1/@svta/cml-structured-field-values-1.1.3/NOTICE.md
+https://registry.npmjs.org/@svta/cml-utils/-/cml-utils-1.5.0.tgz#package/LICENSE 95cdf13a152329c8a60cf739d442f578a172727f0584bff42406126719312f62 mediamtx-v1.21.1/@svta/cml-utils-1.5.0/LICENSE
+https://raw.githubusercontent.com/streaming-video-technology-alliance/common-media-library/e1b23c9cb5eb2d4c1b599f3d5f0940bca41a7900/NOTICE ae55a4168482117b80b555f07b0b56a65d579a1910b7d38e1a4b0c81292976e5 mediamtx-v1.21.1/@svta/cml-utils-1.5.0/NOTICE
+https://raw.githubusercontent.com/benburkert/openpgp/c2471f86866ca6ab0679b9d216cb6a84cfe90db1/aes/keywrap/keywrap.go 1003ae68bf74ac039e624a5e100a2b89723e06d00b473b52251024d34abeb3c4 mediamtx-v1.21.1/github.com/benburkert/openpgp@v0.0.0-20160410205803-c2471f86866c/aes/keywrap/keywrap.go
