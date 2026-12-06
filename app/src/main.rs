@@ -38,10 +38,10 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime")
 }
 
-/// Where the Update manifest and the new exe are read: SCREEN_SHARE_UPDATES, else a placeholder
-/// that resolves nowhere (`.invalid`, RFC 2606).
+/// Where the Update manifest and the Release zip are read (issue #37): this repo's GitHub releases,
+/// or SCREEN_SHARE_UPDATES in development.
 fn updates() -> String {
-    std::env::var("SCREEN_SHARE_UPDATES").unwrap_or_else(|_| "https://server.invalid".into())
+    std::env::var("SCREEN_SHARE_UPDATES").unwrap_or_else(|_| update::RELEASES.into())
 }
 
 /// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg and

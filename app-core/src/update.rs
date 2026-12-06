@@ -1,16 +1,53 @@
-//! Auto-update (spec 2026-10-07-auto-update-design.md, 4): the OS-neutral part. The version, the
-//! manifest's OS, swapping the file and restarting, and what the broadcaster sees come from `P: Platform`.
+//! Auto-update (spec 2026-10-07-auto-update-design.md, 4; issue #37, ADR 0004): the OS-neutral
+//! part. At launch the App reads the Update manifest of this repo's latest GitHub release, checks
+//! its Ed25519 signature, downloads the Release zip it names, checks its SHA-256, takes the App,
+//! `ffmpeg.exe` and `mediamtx.exe` out of it and swaps all three (`swap`), rolling every one back
+//! when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
+//! from `P: Platform`.
 use crate::platform::{Platform, Ui};
+use crate::siblings;
 use serde::Deserialize;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// This repo's GitHub releases: the only place the App reads updates from (ADR 0004).
+pub const RELEASES: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases";
 pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest";
-/// The Ed25519 key update manifests are signed with (security-hardening spec 3). A placeholder: a key
-/// made for this snapshot whose private half was thrown away, so no manifest verifies until Live6ix
-/// Local's own key replaces it (ADR 0004).
-pub const UPDATE_KEY: &str = "ef81f8e78e0229bf61371baf66e5f4bb6fad6763e854f9d17d29a05bfcceefa7";
+/// A placeholder: a key made for the snapshot of live6ix whose private half was thrown away, so no
+/// manifest verifies with it. A release build refuses it (below).
+pub const PLACEHOLDER_KEY: &str = "ef81f8e78e0229bf61371baf66e5f4bb6fad6763e854f9d17d29a05bfcceefa7";
+/// The Ed25519 public key, in hex, that Update manifests are signed with: made only for Live6ix
+/// Local, its private half on Rafael's PC alone (ADR 0004). `LIVE6IX_UPDATE_KEY` at build time
+/// replaces it (the release procedure's dry run with a test key). Until the real key is generated
+/// (#40) and replaces PLACEHOLDER_KEY on the `None` arm, it is the placeholder.
+pub const UPDATE_KEY: &str = match option_env!("LIVE6IX_UPDATE_KEY") {
+    Some(key) => key,
+    None => PLACEHOLDER_KEY,
+};
+/// A release build stops here while UPDATE_KEY is the placeholder or not 32 bytes of hex.
+#[cfg(not(debug_assertions))]
+const _: () = assert!(
+    key_ships(UPDATE_KEY),
+    "UPDATE_KEY is the placeholder (or not 64 hex digits): a release build needs the real Live6ix Local update key (#40), or LIVE6IX_UPDATE_KEY=<public key in hex> for a dry run"
+);
+
+/// Whether a release build may ship `key`: 64 hex digits, and not the placeholder.
+pub const fn key_ships(key: &str) -> bool {
+    let (k, p) = (key.as_bytes(), PLACEHOLDER_KEY.as_bytes());
+    if k.len() != 64 {
+        return false;
+    }
+    let (mut i, mut same) = (0, true);
+    while i < 64 {
+        if !k[i].is_ascii_hexdigit() {
+            return false;
+        }
+        same &= k[i].eq_ignore_ascii_case(&p[i]);
+        i += 1;
+    }
+    !same
+}
 /// Set for the restarted process, which then skips the check: one update per open (spec 4.4).
 pub const UPDATED_FROM: &str = "SCREEN_SHARE_UPDATED_FROM";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -47,11 +84,11 @@ impl std::fmt::Display for Version {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub version: Version,
-    /// Lowercase hex.
+    /// The Release zip's, lowercase hex.
     pub sha256: String,
-    /// A bare file name in /download/.
+    /// The Release zip's bare file name, an asset of the release `v<version>`.
     pub file: String,
-    /// The file's bytes, when the manifest says: the progress bar's total once the server sends the file compressed
+    /// The zip's bytes, when the manifest says: the progress bar's total once the server sends the file compressed
     /// (reqwest then drops Content-Length). Not signed: a tampered size only skews the bar, the sha256 still decides.
     pub size: Option<u64>,
 }
@@ -67,11 +104,13 @@ struct Manifest {
 }
 
 /// What the manifest's signature covers: the OS too, so one platform's manifest never passes for another's.
+/// `file` and `sha256` are the Release zip's.
 pub fn signed_message(os: &str, version: &str, file: &str, sha256: &str) -> String {
     format!("screen-share-update\n{os}\n{version}\n{file}\n{sha256}")
 }
 
-/// `version-<os>.json`; None for anything that is not a valid manifest signed for `os` by `key`.
+/// The Update manifest, `version-<os>.json`; None for anything that is not a valid manifest signed for
+/// `os` by `key`.
 pub fn parse_manifest(text: &str, os: &str, key: &str) -> Option<Offer> {
     let m: Manifest = serde_json::from_str(text).ok()?;
     let version = Version::parse(&m.version)?;
@@ -95,14 +134,30 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::builder().read_timeout(READ_TIMEOUT).build().expect("http client")
 }
 
+/// The Update manifest of the latest release under `base` (RELEASES): GitHub redirects
+/// `latest/download/<asset>` to that asset of the newest release.
+pub fn manifest_url(base: &str, os: &str) -> String {
+    format!("{base}/latest/download/version-{os}.json")
+}
+
+/// The Release zip `offer` names, on its own release `v<version>`.
+pub fn zip_url(base: &str, offer: &Offer) -> String {
+    format!("{base}/download/v{}/{}", offer.version, offer.file)
+}
+
 /// A newer, valid manifest on the server; None for anything else (spec 4.2: failures are silent).
 pub async fn check(client: &reqwest::Client, base: &str, os: &str, current: Version, key: &str) -> Option<Offer> {
-    let response = client.get(format!("{base}/download/version-{os}.json")).timeout(CHECK_TIMEOUT).send().await.ok()?;
+    let response = client.get(manifest_url(base, os)).timeout(CHECK_TIMEOUT).send().await.ok()?;
     if response.status() != reqwest::StatusCode::OK {
         return None;
     }
     let offer = parse_manifest(&response.text().await.ok()?, os, key)?;
     (offer.version > current).then_some(offer)
+}
+
+/// The update notice, on the Card and in a terminal.
+pub fn ready_text(current: &str, available: &str) -> String {
+    format!("A new version is ready: {available} (you have {current}).")
 }
 
 /// `[Y/n]`: a line that is empty, y or yes is yes; anything else is no, and so are EOF and a read
@@ -113,7 +168,7 @@ pub fn answer(line: Option<&str>) -> bool {
 
 /// Consent in a terminal (spec 4.3), told through `ui`. Blocking: call through spawn_blocking.
 pub fn ask_in_terminal(ui: &dyn Ui, current: &str, available: &str) -> bool {
-    let offer = format!("Version {available} is available (you have {current}).");
+    let offer = ready_text(current, available);
     if std::env::var("SCREEN_SHARE_UPDATE").as_deref() == Ok("yes") {
         ui.step(&offer);
         return true;
@@ -121,7 +176,7 @@ pub fn ask_in_terminal(ui: &dyn Ui, current: &str, available: &str) -> bool {
     let stdin = std::io::stdin();
     // Piped, redirected, an agent: never asked, and the prompt would eat a line meant for stdin's commands.
     if !stdin.is_terminal() {
-        ui.warn(&format!("Version {available} is available (you have {current}); download it at {DOWNLOAD_PAGE}"));
+        ui.warn(&format!("{offer} Download it at {DOWNLOAD_PAGE}"));
         return false;
     }
     ui.prompt(&format!("{offer} Update now? [Y/n]"));
@@ -148,8 +203,13 @@ pub fn new_path(exe: &Path, pid: u32) -> PathBuf {
     with_suffix(exe, &format!(".{pid}.new"))
 }
 
-/// `<exe>.old` and every `<exe>.<pid>.new` left by an earlier run. A file still in use stays and
-/// goes next open.
+/// The Release zip's download, one per process, beside the exe.
+pub fn zip_path(exe: &Path, pid: u32) -> PathBuf {
+    with_suffix(exe, &format!(".{pid}.zip"))
+}
+
+/// `<exe>.old` and every `<exe>.<pid>.new` and `<exe>.<pid>.zip` left by an earlier run. A file
+/// still in use stays and goes next open.
 pub fn cleanup(exe: &Path) {
     let _ = std::fs::remove_file(old_path(exe));
     let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
@@ -157,11 +217,53 @@ pub fn cleanup(exe: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
-        let pid = file.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".new"));
+        let pid = file.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".new").or_else(|| rest.strip_suffix(".zip")));
         if pid.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// One file of the update: `new` goes in at `target`, and `target` aside to its `.old`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swap {
+    pub target: PathBuf,
+    pub new: PathBuf,
+}
+
+/// What the update replaces: the running exe and its two siblings (ADR 0002), each with the zip
+/// entry it comes from and where it is staged (`new_path`).
+pub fn swaps(exe: &Path, pid: u32) -> Vec<(&'static str, Swap)> {
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    [("Live6ix.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
+        .into_iter()
+        .map(|(entry, target)| (entry, Swap { new: new_path(&target, pid), target }))
+        .collect()
+}
+
+/// Each target to its `.old` (Windows renames a running exe but won't overwrite it), then its new
+/// file into its place. When any rename fails, every file already swapped goes back (the new one to
+/// its staged path, the `.old` to its place) and the error is `Untouched`.
+pub fn swap(files: &[Swap]) -> Result<(), Failed> {
+    for (i, file) in files.iter().enumerate() {
+        let old = old_path(&file.target);
+        let step = std::fs::rename(&file.target, &old).and_then(|()| {
+            std::fs::rename(&file.new, &file.target).inspect_err(|_| {
+                let _ = std::fs::rename(&old, &file.target);
+            })
+        });
+        if let Err(e) = step {
+            let mut back = Vec::new();
+            for done in files[..i].iter().rev() {
+                if let Err(e) = std::fs::rename(&done.target, &done.new).and_then(|()| std::fs::rename(old_path(&done.target), &done.target)) {
+                    back.push(format!("{}: {e}", done.target.display()));
+                }
+            }
+            let what = format!("{}: {e}", file.target.display());
+            return Err(Failed::Untouched(if back.is_empty() { what } else { format!("{what}; couldn't put back {}", back.join(", ")) }));
+        }
+    }
+    Ok(())
 }
 
 /// The download's line in a terminal: "Downloading 0.2.0…  ████████░░░░░░░░░░░░  40%".
@@ -223,41 +325,61 @@ async fn fetch(client: &reqwest::Client, url: &str, dest: &Path, sha256: &str, s
 }
 
 /// Spec 4: on open, before anything else. Returns when the app goes on as it is; a successful
-/// update does not return (the process exits).
+/// update does not return (the process exits). Release builds only.
 pub async fn run<P: Platform>(base: &str) {
     if cfg!(debug_assertions) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
-    // The exe (`Platform::update_target`).
-    let target = P::update_target(&exe);
-    cleanup(&target);
+    update::<P>(&client(), base, &P::update_target(&exe), std::env::var(UPDATED_FROM).ok(), UPDATE_KEY).await;
+}
+
+/// `run` for the exe at `exe`. `updated_from` (UPDATED_FROM): this process is the restart into an
+/// update, which says so and checks nothing: one update per launch (spec 4.4).
+pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Path, updated_from: Option<String>, key: &str) {
+    let pid = std::process::id();
+    for (_, file) in swaps(exe, pid) {
+        cleanup(&file.target);
+    }
     let ui = P::ui();
-    if let Ok(from) = std::env::var(UPDATED_FROM) {
+    if let Some(from) = updated_from {
         return ui.step(&format!("Updated from {from} to {}", P::VERSION));
     }
-    let client = client();
     let current = Version::parse(P::VERSION).expect("the crate version is MAJOR.MINOR.PATCH");
-    let Some(offer) = check(&client, base, P::OS, current, UPDATE_KEY).await else { return };
+    let Some(offer) = check(client, base, P::OS, current, key).await else { return };
     let available = offer.version.to_string();
     let asked = available.clone();
     let yes = tokio::task::spawn_blocking(move || P::ui().ask_update(P::VERSION, &asked)).await.unwrap_or(false);
     if !yes {
         return;
     }
-    let new = new_path(&target, std::process::id());
     ui.step(&format!("Downloading {available}…"));
     let progress = |percent: u8| ui.download(&available, percent);
-    if let Err(e) = download(&client, &format!("{base}/download/{}", offer.file), &new, &offer.sha256, offer.size, progress).await {
-        return ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}"));
-    }
-    match P::apply_update(&target, &new) {
+    let files = match stage(client, base, &offer, exe, pid, progress).await {
+        Ok(files) => files,
+        Err(e) => return ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}")),
+    };
+    match P::apply_update(exe, &files) {
         Failed::Untouched(e) => {
-            let _ = std::fs::remove_file(&new);
+            for file in &files {
+                let _ = std::fs::remove_file(&file.new);
+            }
             ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}"));
         }
         Failed::Swapped(e) => ui.warn(&format!("Updated to {available} but couldn't restart ({e}). Open the app again.")),
     }
+}
+
+/// Downloads the Release zip `offer` names beside `exe`, checks its SHA-256, and stages the App and
+/// its two siblings from it (`swaps`). The zip is deleted either way; on an error nothing stays.
+pub async fn stage(client: &reqwest::Client, base: &str, offer: &Offer, exe: &Path, pid: u32, progress: impl FnMut(u8)) -> Result<Vec<Swap>, String> {
+    let zip = zip_path(exe, pid);
+    download(client, &zip_url(base, offer), &zip, &offer.sha256, offer.size, progress).await?;
+    let files = swaps(exe, pid);
+    let wanted: Vec<(&str, PathBuf)> = files.iter().map(|(entry, file)| (*entry, file.new.clone())).collect();
+    let extracted = crate::unzip::extract(&zip, &wanted);
+    let _ = std::fs::remove_file(&zip);
+    extracted.map(|()| files.into_iter().map(|(_, file)| file).collect())
 }
 
 #[cfg(test)]
@@ -546,5 +668,231 @@ mod tests {
         let missing = serve("404 Not Found", manifest.into_bytes(), true, false, None).await;
         assert_eq!(check(&client(), &missing, "windows", Version(0, 1, 0), &key).await, None);
         assert_eq!(check(&client(), "http://127.0.0.1:9", "windows", Version(0, 1, 0), &key).await, None, "nothing listening");
+    }
+
+    #[test]
+    fn a_release_build_ships_only_a_real_key() {
+        assert!(!key_ships(PLACEHOLDER_KEY), "the placeholder");
+        assert!(!key_ships(&PLACEHOLDER_KEY.to_ascii_uppercase()), "the placeholder in capitals");
+        assert!(key_ships(&"ab".repeat(32)));
+        for bad in ["", "ab", &"ab".repeat(33), &"zz".repeat(32)] {
+            assert!(!key_ships(bad), "{bad}");
+        }
+        if option_env!("LIVE6IX_UPDATE_KEY").is_none() {
+            assert_eq!(UPDATE_KEY, PLACEHOLDER_KEY, "until #40: the build of this test refuses release");
+        }
+    }
+
+    #[test]
+    fn updates_come_from_this_repo_s_github_releases_only() {
+        assert_eq!(manifest_url(RELEASES, "windows"), "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest/download/version-windows.json");
+        let offer = Offer { version: Version(0, 6, 0), sha256: "a".repeat(64), file: "Live6ix-0.6.0.zip".into(), size: None };
+        assert_eq!(zip_url(RELEASES, &offer), "https://github.com/RafaelHGOliveira/live6ix-open/releases/download/v0.6.0/Live6ix-0.6.0.zip");
+        assert!(DOWNLOAD_PAGE.starts_with(RELEASES));
+    }
+
+    #[test]
+    fn the_notice_says_a_new_version_is_ready() {
+        assert_eq!(ready_text("0.5.3", "0.6.0"), "A new version is ready: 0.6.0 (you have 0.5.3).");
+    }
+
+    /// The App and its siblings in a fresh folder with "old <name>", and each staged as "new <name>".
+    fn installed(name: &str) -> (PathBuf, PathBuf, Vec<Swap>) {
+        let dir = scratch(name);
+        let exe = dir.join("Live6ix.exe");
+        let files: Vec<Swap> = swaps(&exe, 42).into_iter().map(|(_, s)| s).collect();
+        for f in &files {
+            let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
+            std::fs::write(&f.target, format!("old {n}")).unwrap();
+            std::fs::write(&f.new, format!("new {n}")).unwrap();
+        }
+        (dir, exe, files)
+    }
+
+    fn text(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_else(|_| "(none)".into())
+    }
+
+    #[test]
+    fn the_update_replaces_the_app_and_both_siblings() {
+        let dir = scratch("swaps");
+        let exe = dir.join("Live6ix (1).exe");
+        let files = swaps(&exe, 42);
+        let names: Vec<(&str, PathBuf, PathBuf)> = files.into_iter().map(|(e, s)| (e, s.target, s.new)).collect();
+        assert_eq!(names, [
+            ("Live6ix.exe", exe.clone(), dir.join("Live6ix (1).exe.42.new")),
+            ("ffmpeg.exe", dir.join("ffmpeg.exe"), dir.join("ffmpeg.exe.42.new")),
+            ("mediamtx.exe", dir.join("mediamtx.exe"), dir.join("mediamtx.exe.42.new")),
+        ], "the running exe keeps its name; the zip's Live6ix.exe goes there");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_puts_all_three_new_files_in_and_the_old_ones_aside() {
+        let (dir, _, files) = installed("swap3");
+        swap(&files).unwrap();
+        for f in &files {
+            let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!((text(&f.target), text(&old_path(&f.target))), (format!("new {n}"), format!("old {n}")));
+            assert!(!f.new.exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rename_rolls_every_file_back() {
+        // The last one's staged file is gone (another instance's cleanup, a full disk): its rename fails.
+        let (dir, _, files) = installed("rollback3");
+        std::fs::remove_file(&files[2].new).unwrap();
+        let Err(Failed::Untouched(e)) = swap(&files) else { panic!("not rolled back") };
+        assert!(e.contains("mediamtx.exe"), "{e}");
+        for f in &files {
+            let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(text(&f.target), format!("old {n}"), "{n} back in place");
+            assert!(!old_path(&f.target).exists(), "{n}: no .old left");
+        }
+        assert_eq!((text(&files[0].new), text(&files[1].new)), ("new Live6ix.exe".into(), "new ffmpeg.exe".into()), "staged again, for cleanup");
+        // The middle one fails: the first goes back, the last was never touched.
+        let (dir2, _, files) = installed("rollback-middle");
+        std::fs::remove_file(&files[1].target).unwrap();
+        assert!(matches!(swap(&files), Err(Failed::Untouched(_))));
+        assert_eq!((text(&files[0].target), text(&files[2].target)), ("old Live6ix.exe".into(), "old mediamtx.exe".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    #[test]
+    fn cleanup_takes_a_zip_left_by_an_earlier_run() {
+        let dir = scratch("zip-cleanup");
+        let exe = dir.join("Live6ix.exe");
+        std::fs::write(zip_path(&exe, 7), b"half a zip").unwrap();
+        std::fs::write(dir.join("Live6ix.exe.notes.zip"), b"not ours").unwrap();
+        cleanup(&exe);
+        assert!(!zip_path(&exe, 7).exists());
+        assert!(dir.join("Live6ix.exe.notes.zip").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn release_zip() -> Vec<u8> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release.zip")).unwrap()
+    }
+
+    fn offer_for(zip: &[u8]) -> Offer {
+        Offer { version: Version(0, 2, 0), sha256: sha(zip), file: "Live6ix-0.2.0.zip".into(), size: None }
+    }
+
+    /// Nothing of the update left in `dir` but `keep`.
+    fn only(dir: &Path, keep: &[&str]) {
+        let mut left: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut keep: Vec<String> = keep.iter().map(|s| s.to_string()).collect();
+        keep.sort();
+        assert_eq!(left, keep);
+    }
+
+    #[tokio::test]
+    async fn stage_downloads_the_zip_checks_it_and_takes_the_three_exes_out() {
+        let zip = release_zip();
+        let base = serve("200 OK", zip.clone(), true, false, None).await;
+        let dir = scratch("stage");
+        let exe = dir.join("Live6ix.exe");
+        let files = stage(&client(), &base, &offer_for(&zip), &exe, 42, |_| {}).await.unwrap();
+        assert_eq!(files.iter().map(|f| f.new.clone()).collect::<Vec<_>>(), [dir.join("Live6ix.exe.42.new"), dir.join("ffmpeg.exe.42.new"), dir.join("mediamtx.exe.42.new")]);
+        assert_eq!(text(&files[1].new), "ffmpeg.exe of the fixture\n");
+        assert_eq!(text(&files[2].new), "mediamtx.exe of the fixture\n");
+        assert_eq!(text(&files[0].new), "Live6ix.exe of the fixture\n".repeat(100));
+        only(&dir, &["Live6ix.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stage_refuses_a_zip_with_the_wrong_hash() {
+        let zip = release_zip();
+        let base = serve("200 OK", zip.clone(), true, false, None).await;
+        let dir = scratch("stage-hash");
+        let mut offer = offer_for(&zip);
+        offer.sha256 = sha(b"another zip");
+        assert_eq!(stage(&client(), &base, &offer, &dir.join("Live6ix.exe"), 42, |_| {}).await.unwrap_err(), "checksum mismatch");
+        only(&dir, &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stage_refuses_a_truncated_download() {
+        let zip = release_zip();
+        let base = serve_truncated(zip.clone()).await;
+        let dir = scratch("stage-truncated");
+        assert!(stage(&client(), &base, &offer_for(&zip), &dir.join("Live6ix.exe"), 42, |_| {}).await.is_err());
+        only(&dir, &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stage_refuses_a_zip_without_one_of_the_exes() {
+        // The fixture with mediamtx.exe's name changed in both headers: signed and hashed, but incomplete.
+        let zip: Vec<u8> = {
+            let mut z = release_zip();
+            while let Some(at) = z.windows(12).position(|w| w == b"mediamtx.exe") {
+                z[at..at + 12].copy_from_slice(b"mediamtx.txt");
+            }
+            z
+        };
+        let base = serve("200 OK", zip.clone(), true, false, None).await;
+        let dir = scratch("stage-incomplete");
+        assert_eq!(stage(&client(), &base, &offer_for(&zip), &dir.join("Live6ix.exe"), 42, |_| {}).await.unwrap_err(), "mediamtx.exe is not in the zip");
+        only(&dir, &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The headers with the whole body's Content-Length, half the body, then the connection closed.
+    async fn serve_truncated(body: Vec<u8>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await;
+                let _ = socket.write_all(&body[..body.len() / 2]).await;
+            }
+        });
+        base
+    }
+
+    /// A server that answers every request with `body` and counts them.
+    async fn counting(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        (base, count)
+    }
+
+    #[tokio::test]
+    async fn the_restarted_process_checks_nothing_and_a_fresh_one_asks() {
+        use crate::platform::testing::{TestPlatform, TEST_UI};
+        use std::sync::atomic::Ordering;
+        let (manifest, key) = signed("test", "8.0.0", &"a".repeat(64), "Live6ix-8.0.0.zip");
+        let (base, requests) = counting(manifest.into_bytes()).await;
+        let dir = scratch("once");
+        let exe = dir.join("Live6ix.exe");
+        update::<TestPlatform>(&client(), &base, &exe, Some("7.6.0".into()), &key).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 0, "no check after the restart");
+        assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l == "step: Updated from 7.6.0 to 7.7.7"));
+        update::<TestPlatform>(&client(), &base, &exe, None, &key).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "a fresh launch reads the manifest");
+        assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l == "ask_update: 7.7.7 8.0.0"), "and asks (the test UI says no)");
+        only(&dir, &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

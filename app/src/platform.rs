@@ -36,11 +36,12 @@ impl Platform for Windows {
         inventory::refresh(previous)
     }
 
-    fn apply_update(exe: &Path, new: &Path) -> Failed {
-        restart::apply(exe, new)
+    fn apply_update(exe: &Path, files: &[screen_share_core::update::Swap]) -> Failed {
+        restart::apply(exe, files)
     }
 
-    /// The exe itself: the update replaces it in place (auto-update spec 4.4).
+    /// The exe itself: the update replaces it, and its siblings beside it, in place (auto-update
+    /// spec 4.4, issue #37).
     fn update_target(exe: &Path) -> PathBuf {
         exe.to_path_buf()
     }

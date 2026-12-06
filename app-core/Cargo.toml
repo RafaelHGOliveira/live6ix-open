@@ -20,6 +20,8 @@ serde_json = "1"
 # SHA-256 and Ed25519 for the update (auto-update spec 4.4, security-hardening spec 3), the MediaMTX
 # secret (direct) and the Live's names (app); already in the tree through rustls.
 ring = "0.17"
+# The Release zip's deflated entries, for the update (unzip.rs); already in the tree through reqwest.
+flate2 = "1"
 # The host page's thumbnail (preview::to_page) until the page goes; already in the tree.
 base64 = "0.22"
 # The App's own HTTP server (spec "The App's HTTP server", issue #26): the Host page and its control

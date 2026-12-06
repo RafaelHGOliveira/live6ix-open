@@ -41,9 +41,11 @@ pub trait Platform: 'static {
     const DEFAULT_EXCLUSIONS: &'static [&'static str];
     /// Monitors, windows and apps again; the encoders stay (probing competes with the stream for the GPU).
     fn refresh_inventory(previous: &Inventory) -> impl Future<Output = Inventory> + Send;
-    /// Swaps `new` in for `exe` and restarts into it. Returns only on failure.
-    fn apply_update(exe: &Path, new: &Path) -> Failed;
-    /// What an update replaces: the exe. The download and the old copy sit beside it.
+    /// Swaps the update's `files` in (`update::swap`: the App at `exe` and its two siblings) and
+    /// restarts `exe` into the new version. Returns only on failure.
+    fn apply_update(exe: &Path, files: &[crate::update::Swap]) -> Failed;
+    /// What an update replaces: the exe, with its siblings beside it. The download and the old
+    /// copies sit beside them.
     fn update_target(exe: &Path) -> PathBuf;
     /// The adapters Direct's MediaMTX may offer viewers; `None` = unknown, every interface.
     fn lan_interfaces() -> Option<Vec<String>>;

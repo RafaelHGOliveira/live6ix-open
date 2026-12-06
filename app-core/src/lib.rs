@@ -23,6 +23,7 @@ pub mod causes;
 pub mod direct;
 pub mod siblings;
 pub mod update;
+pub mod unzip;
 pub mod app;
 pub mod on_air;
 pub mod stream;
