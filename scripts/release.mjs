@@ -18,7 +18,8 @@
 //     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
 //     --key, a local PEM file (encrypted: its passphrase is asked on the terminal). The key's public
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
-//     for the build of a dry run). The key is never copied, printed or sent anywhere.
+//     for the build of a dry run), and the --app exe must hold it, as the hex string update.rs
+//     decodes at launch. The key is never copied, printed or sent anywhere.
 //  6. Uploads the zip, the manifest and ffmpeg-source.tar to the GitHub release v<version>, a draft
 //     unless --publish (`gh release create`). --no-upload stops before, printing the command.
 //
@@ -57,7 +58,7 @@ export function manifestVerifies(text, publicKey) {
   const m = JSON.parse(text);
   const der = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(publicKey, 'hex')]);
   const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
-  return verify(null, Buffer.from(signedMessage(OS, m.version, m.file, m.sha256)), key, Buffer.from(m.signature, 'hex'));
+  return verify(null, Buffer.from(signedMessage(OS, m.version, m.file, m.sha256.toLowerCase())), key, Buffer.from(m.signature, 'hex'));
 }
 
 // The key the App verifies manifests with: LIVE6IX_UPDATE_KEY when set (the App was built with it),
@@ -123,7 +124,9 @@ function askPassphrase(prompt) {
   if (!process.stdin.isTTY) throw new Error('the key is encrypted and there is no terminal to ask its passphrase');
   return new Promise((done) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    rl._writeToOutput = (s) => { if (s.includes(prompt)) process.stdout.write(s); };
+    // readline writes the prompt alone, and again with the line typed so far when it redraws
+    // (Backspace, arrows, Ctrl-U, a resize): only the prompt ever goes out.
+    rl._writeToOutput = (s) => { if (s.includes(prompt)) process.stdout.write(prompt); };
     rl.question(prompt, (answer) => { rl.close(); process.stdout.write('\n'); done(answer); });
   });
 }
@@ -156,6 +159,8 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   const wanted = appPublicKey ?? appKey();
   const have = publicHex(key);
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
+  const app = read(opts.app, '--app');
+  if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
 
   // 2. Fetch.
   let { ffmpegExe, ffmpegSource } = opts;
@@ -187,7 +192,6 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   if (!mediamtx) throw new Error("MediaMTX's zip has no mediamtx.exe");
   const mediamtxPath = join(work, 'mediamtx.exe');
   writeFileSync(mediamtxPath, mediamtx);
-  const app = read(opts.app, '--app');
 
   // 4. Assemble.
   const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), mediamtx: mediamtxPath, version, out: work });

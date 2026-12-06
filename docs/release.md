@@ -14,7 +14,7 @@ It refuses to sign when:
 
 - any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`, `ffmpeg-source.tar` against its `.sha256`, MediaMTX's zip against `app/mediamtx.json`;
 - any file the zip carries differs from what was checked;
-- the key's public half isn't the one the App verifies with.
+- the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key).
 
 ## What you need
 

@@ -33,7 +33,7 @@ function setup({ encrypted } = {}) {
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
   const mediamtxZip = zip([{ name: 'mediamtx.exe', bytes: Buffer.from('MZ mediamtx') }, { name: 'LICENSE', bytes: Buffer.from('MIT License') }, { name: 'mediamtx.yml', bytes: Buffer.from('logLevel: info') }]);
   writeFileSync(join(dir, 'mediamtx.zip'), mediamtxZip);
-  writeFileSync(join(dir, 'Live6ix.exe'), 'MZ the App');
+  writeFileSync(join(dir, 'Live6ix.exe'), `MZ the App ${publicHex(privateKey)} more of it`);
   const opts = {
     app: join(dir, 'Live6ix.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
     mediamtxZip: join(dir, 'mediamtx.zip'), version: '1.2.3', work: join(dir, 'work'), upload: false,
@@ -142,6 +142,17 @@ test('a key whose public half is not the App\'s is refused before anything is fe
   const { opts, env, calls, done } = setup();
   try {
     await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, { ...env, appPublicKey: 'ab'.repeat(32) }), /the App verifies with abab.*not signing/);
+    assert.deepEqual(calls, []);
+  } finally {
+    done();
+  }
+});
+
+test('an App built with another key (a dry run\'s) is refused before anything is fetched', async () => {
+  const { opts, env, calls, done } = setup();
+  try {
+    writeFileSync(opts.app, `MZ the App ${'cd'.repeat(32)}`);
+    await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, env), /doesn't hold the key .*Rebuild it: not signing/);
     assert.deepEqual(calls, []);
   } finally {
     done();
