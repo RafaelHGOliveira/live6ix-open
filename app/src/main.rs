@@ -5,7 +5,7 @@ use screen_share::local::Local;
 use screen_share::channel::{self, Channel};
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
-use screen_share::{config, direct, console, headless, inventory, job::Job, paths, restart, shortcut, siblings, ui, update, window};
+use screen_share::{config, direct, console, headless, inventory, job::Job, paths, restart, siblings, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -77,15 +77,9 @@ async fn run() -> ExitCode {
     if let Some(path) = std::env::var_os("SCREEN_SHARE_JOB_STATS") {
         job.clone().log_accounting(path.into());
     }
+    // The first run asks nothing (issue #38): no desktop shortcut offer, the checks start by
+    // themselves, and Start goes on air with the defaults of an empty config.
     let saved = config::load(&env.config_path);
-    // The first windowed run of a release build offers a desktop shortcut, once (shortcut.rs).
-    if ui::windowed() && !cfg!(debug_assertions) && !saved.desktop_shortcut_asked {
-        // After the rename current_exe() may still name the old file: the shortcut points at the new one.
-        if let Some(exe) = renamed.or_else(|| std::env::current_exe().ok()) {
-            let _ = tokio::task::spawn_blocking(move || shortcut::offer(&exe)).await;
-        }
-        let _ = config::update(&env.config_path, |c| c.desktop_shortcut_asked = true);
-    }
     // The Host page (issue #26): served on 127.0.0.1 and opened in the browser before the slow
     // inventory, which it waits for. Its control socket drives the session; headless, stdin does too
     // and every event is also a stdout line.
@@ -116,7 +110,7 @@ async fn run() -> ExitCode {
     let local = match Local::start(0, local_events, commands_tx.clone()).await {
         Ok(local) => local,
         Err(e) => {
-            ui::fatal(&format!("The Host page could not start on 127.0.0.1: {e}"));
+            ui::fatal(&format!("{}: {e}", ui_text::HOST_PAGE_FAILED));
             return ExitCode::FAILURE;
         }
     };
@@ -124,7 +118,7 @@ async fn run() -> ExitCode {
     let network = match Network::start(network::PORT, network_events, commands_tx).await {
         Ok(network) => network,
         Err(e) => {
-            ui::fatal(&format!("The viewer link could not start: {e}"));
+            ui::fatal(&format!("{}: {e}", ui_text::LINK_FAILED));
             return ExitCode::FAILURE;
         }
     };

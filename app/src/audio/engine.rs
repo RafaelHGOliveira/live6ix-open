@@ -166,7 +166,7 @@ fn default_id(direction: &Direction) -> Option<String> {
 }
 
 /// The warning while the chosen microphone is missing (issue #29, ruling 2026-10-31).
-pub const MIC_MISSING: &str = "The chosen microphone isn't connected: nothing from it goes on air.";
+pub use screen_share_core::ui_text::MIC_MISSING;
 
 /// The microphone's check found another device wanted (a new pick, the chosen one back, a new
 /// default on Windows default): `spawn_capture` reopens at once, without the pause after a failure.

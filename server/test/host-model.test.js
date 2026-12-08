@@ -505,3 +505,22 @@ test('stats and thumbnail: kept with their arrival; stats forgotten off air, bot
   h.closed(1006);
   assert.deepEqual([h.stats, h.thumb], [null, null]);
 });
+
+// Issue #38: the README quotes the Host page's own failure lines word for word (the App's are
+// app-core's ui_text::documented()).
+test('the README quotes the Host page\'s failure lines', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const h = live();
+  h.receive(state({ connected: false }), ON);
+  const lines = [
+    errorView('FFmpeg failed: [Parsed_gfxcapture_0 @ 0] Failed to setup graphics capture for window').text,
+    errorView('FFmpeg failed: Error while opening encoder').text,
+    errorView('FFmpeg failed: something else').text,
+    createHostModel().status().text,
+    h.status().text,
+  ];
+  const ended = live();
+  ended.closed(4404);
+  lines.push(ended.status().text);
+  for (const line of lines) assert.ok(readme.includes(line), `README.md doesn't quote: ${line}`);
+});

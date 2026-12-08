@@ -260,9 +260,18 @@ const DRAIN_WAIT: Duration = Duration::from_millis(500);
 /// The host page's error stays under live-control's 2000-character `state.message`, as FFmpeg's does.
 const MESSAGE_MAX: usize = 1500;
 
+/// The Stream's errors when MediaMTX fails, each before ": <its output or the reason>" (the README
+/// quotes them, `ui_text::documented`).
+pub const FAILED: &str = "MediaMTX failed";
+pub const SILENT: &str = "MediaMTX did not answer in 5 s";
+pub const NO_PORT: &str = "No free port for MediaMTX";
+pub const NOT_STARTED: &str = "MediaMTX did not start";
+/// The Stream's error when MediaMTX exits before its API answers and prints nothing.
+pub const NO_OUTPUT: &str = "MediaMTX exited without any output.";
+
 /// MediaMTX's output in an error for the host page, cut to `MESSAGE_MAX`.
 pub fn failed(tail: &str) -> String {
-    format!("MediaMTX failed: {tail}").chars().take(MESSAGE_MAX).collect()
+    format!("{FAILED}: {tail}").chars().take(MESSAGE_MAX).collect()
 }
 
 /// Why a start attempt failed.
@@ -277,10 +286,10 @@ enum Failure {
 impl Failure {
     fn message(self) -> String {
         match self {
-            Failure::Exited(tail) if tail.is_empty() => "MediaMTX exited without any output.".into(),
+            Failure::Exited(tail) if tail.is_empty() => NO_OUTPUT.into(),
             Failure::Exited(tail) => failed(&tail),
-            Failure::Silent(tail) if tail.is_empty() => "MediaMTX did not answer in 5 s.".into(),
-            Failure::Silent(tail) => format!("MediaMTX did not answer in 5 s: {tail}").chars().take(MESSAGE_MAX).collect(),
+            Failure::Silent(tail) if tail.is_empty() => format!("{SILENT}."),
+            Failure::Silent(tail) => format!("{SILENT}: {tail}").chars().take(MESSAGE_MAX).collect(),
             Failure::Other(m) => m,
         }
     }
@@ -318,7 +327,7 @@ impl Direct {
     }
 
     async fn start_once<P: Platform>(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job, ports: &mut impl FnMut() -> std::io::Result<Ports>) -> Result<Direct, Failure> {
-        let ports = ports().map_err(|e| Failure::Other(format!("No free port for MediaMTX: {e}")))?;
+        let ports = ports().map_err(|e| Failure::Other(format!("{NO_PORT}: {e}")))?;
         let secret = random_secret().map_err(Failure::Other)?;
         let me = std::process::id();
         let config = dir.join(format!("mediamtx-{me}.yml"));
@@ -333,9 +342,9 @@ impl Direct {
         command.arg(&config).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // Windows: no console window (`app/src/platform.rs`).
         <P::Job as Job>::prepare(&mut command);
-        let mut child = command.spawn().map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
+        let mut child = command.spawn().map_err(|e| Failure::Other(format!("{NOT_STARTED}: {e}")))?;
         // Windows: into the Job Object, which kills it with the app.
-        job.assign(&child).map_err(|e| Failure::Other(format!("MediaMTX did not start: {e}")))?;
+        job.assign(&child).map_err(|e| Failure::Other(format!("{NOT_STARTED}: {e}")))?;
         if let Some(pid) = child.id() {
             let _ = std::fs::write(&pid_file, pid.to_string());
         }

@@ -94,10 +94,15 @@ fn tell_replay_result<P: Platform>(events: &mpsc::UnboundedSender<control::Event
     let _ = events.send(control::Event::ReplayResult { ok, message });
 }
 
+/// A picked Clips folder whose path can't be shown.
+pub const PATH_TOO_LONG: &str = "Failed: that folder's path is too long";
+/// A picked Clips folder `config.json` couldn't keep.
+pub const KEEP_FAILED: &str = "Failed: couldn't keep that folder";
+
 /// The picker's answer, in `config.json`: the path for the headless stdout, or the line saying why it wasn't kept.
 fn keep_clips_folder(config_path: &Path, picked: &Path) -> Result<String, String> {
-    let path = folder_text(picked).ok_or("Failed: that folder's path is too long")?;
-    config::update(config_path, |c| c.clips_dir = Some(picked.to_path_buf())).map_err(|_| "Failed: couldn't keep that folder")?;
+    let path = folder_text(picked).ok_or(PATH_TOO_LONG)?;
+    config::update(config_path, |c| c.clips_dir = Some(picked.to_path_buf())).map_err(|_| KEEP_FAILED)?;
     Ok(path)
 }
 
@@ -264,7 +269,7 @@ impl<P: Platform> App<'_, P> {
         self.direct = None;
         let _ = self.events.send(control::Event::Reader(None));
         let last = lines.lines().last().unwrap_or("no output").to_string();
-        P::ui().warn(&format!("The local MediaMTX stopped: {last}"));
+        P::ui().warn(&crate::ui_text::mediamtx_stopped(&last));
         if self.transmitter.is_none() || self.stream.off_air() {
             return;
         }
@@ -584,7 +589,7 @@ impl<P: Platform> App<'_, P> {
     async fn transmitter_status(&mut self, status: Status) {
         match &status {
             Status::BitrateFailed(e) => {
-                P::ui().warn(&format!("The bitrate didn't change on the air ({e}): restarting the stream"));
+                P::ui().warn(&crate::ui_text::bitrate_failed(e));
                 let action = self.on_air.reconfigure_failed();
                 self.act(action).await;
                 return;
@@ -1069,6 +1074,27 @@ mod tests {
         };
         let ((), ()) = tokio::join!(session_loop(&env, Arc::new(TestJob::default()), control, &mut shutdown), script);
         assert!(press().is_none(), "closed");
+    }
+
+    /// Issue #38: a first launch, with no config.json yet, starts the Stream from Start alone, on what
+    /// `main.rs` restores from an empty config: monitor 0 with Transmit on, nothing asked first.
+    #[tokio::test]
+    async fn a_first_launch_with_no_config_starts_the_stream_from_start_alone() {
+        let env = env("first-run");
+        assert!(!env.config_path.exists(), "no config.json");
+        let inventory = inventory();
+        let start = config::restore(&config::load(&env.config_path), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
+        let (control, commands, mut events) = fresh_control();
+        let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+        let job = Arc::new(TestJob::default());
+        let script = async {
+            commands.send(Command::Start).unwrap();
+            let on = state_event(&mut events, StreamState::Restarting).await;
+            assert_eq!((on.config.source, on.config.transmit), (Source::Monitor { index: 0 }, true));
+            shutdown_tx.send(()).unwrap();
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run_session::<TestPlatform>(&env, job.clone(), inventory, start, &mut shutdown, control), script) }).await.expect("the session ended");
+        assert_eq!(job.codecs.lock().unwrap().len(), 1, "one transmitter started");
     }
 
     /// Headless mode (spec 2026-10-10-app-host-window 6): the page's messages as stdin lines start a

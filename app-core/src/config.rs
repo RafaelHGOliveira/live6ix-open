@@ -14,7 +14,8 @@ pub struct AppConfig {
     /// bitrate no longer fits.
     #[serde(default)]
     pub last_codec: Option<Codec>,
-    /// Windows: the first windowed run offered a desktop shortcut (asked once, whatever the answer).
+    /// Windows, up to the first-run flow of issue #38: the first windowed run offered a desktop
+    /// shortcut. Nothing asks any more; kept so the field of an older config.json round-trips.
     #[serde(default)]
     pub desktop_shortcut_asked: bool,
     /// The join/leave chime (spec 5.7).

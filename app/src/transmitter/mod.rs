@@ -1,7 +1,7 @@
 //! Transmitter (spec 3.1, 5): FFmpeg + audio, supervised and restarted.
 pub mod args;
 pub mod control;
-pub use screen_share_core::transmitter::{CAPTURE_GONE, Publish, Settings, Status, policy};
+pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, Publish, Settings, Status, policy};
 pub mod process;
 
 use crate::audio::engine;
@@ -89,7 +89,7 @@ async fn run(
                 let _ = status.send(match ended {
                     Ended::Requested => Status::Stopped,
                     Ended::WindowClosed => Status::Error(CAPTURE_GONE.into()),
-                    Ended::Failed(tail) => Status::Error(truncate(&format!("FFmpeg failed: {tail}"), 1500)),
+                    Ended::Failed(tail) => Status::Error(truncate(&format!("{FFMPEG_FAILED}: {tail}"), 1500)),
                 });
                 return;
             }
