@@ -534,11 +534,14 @@ mod tests {
         assert_eq!(size(&with(r#""later": [1, 2]"#)), Some(None), "a field this app doesn't know");
     }
 
+    /// The round trip of issue #39: tests/fixtures/manifest-signed.json is scripts/release.mjs's
+    /// `signManifest` with a throwaway key (only its public half, manifest-signed.key, was kept), as
+    /// server/test/release.test.js says.
     #[test]
-    fn a_manifest_from_sign_manifest_mjs_verifies() {
+    fn a_manifest_from_release_mjs_verifies() {
         let text = include_str!("../tests/fixtures/manifest-signed.json");
         let key = include_str!("../tests/fixtures/manifest-signed.key").trim();
-        assert_eq!(parse_manifest(text, "windows", key), Some(Offer { version: Version(0, 2, 0), sha256: "a".repeat(64), file: "screen-share.exe".into(), size: None }));
+        assert_eq!(parse_manifest(text, "windows", key), Some(Offer { version: Version(0, 2, 0), sha256: "a".repeat(64), file: "Live6ix-0.2.0.zip".into(), size: Some(123_456) }));
     }
 
     #[test]

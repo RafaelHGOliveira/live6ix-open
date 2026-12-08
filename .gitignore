@@ -3,7 +3,7 @@ tools/
 target/
 *.key
 *.pem
-# public half of update.rs's test key (a_manifest_from_sign_manifest_mjs_verifies), not a secret
+# public half of update.rs's test key (a_manifest_from_release_mjs_verifies), not a secret
 !app-core/tests/fixtures/manifest-signed.key
 app/ffmpeg/out/
 ffbuild-sources/

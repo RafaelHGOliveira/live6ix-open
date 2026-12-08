@@ -1,0 +1,104 @@
+# Releasing Live6ix
+
+The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only: the App is built there, and the update key never leaves it. GitHub Actions builds `ffmpeg.exe` (`.github/workflows/ffmpeg-windows.yml`) and never sees the key or this procedure.
+
+`scripts/release.mjs` does steps 2 to 6:
+
+2. fetch the CI-built `ffmpeg.exe` with its Corresponding Source, and the official MediaMTX release;
+3. check every SHA-256;
+4. assemble the Release zip (`scripts/release-zip.mjs`);
+5. sign the Update manifest, `version-windows.json`;
+6. upload the zip, the manifest and `ffmpeg-source.tar` to a GitHub release, a draft by default.
+
+It refuses to sign when:
+
+- any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`, `ffmpeg-source.tar` against its `.sha256`, MediaMTX's zip against `app/mediamtx.json`;
+- any file the zip carries differs from what was checked;
+- the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key).
+
+## What you need
+
+- Windows with the App's Rust toolchain (`cargo build` in `app/`), Node 22 or later, and [GitHub CLI](https://cli.github.com) logged in to an account that can create releases on `RafaelHGOliveira/live6ix-open` (`gh auth login`).
+- `openssl`, which comes with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`), to make the key.
+- The update key (below), and its passphrase.
+
+## The update key
+
+The App trusts an update only when its manifest is signed by the Live6ix Local Ed25519 key. The key is made for Live6ix Local only, never live6ix's. Its public half is in the App (`UPDATE_KEY` in `app-core/src/update.rs`). Its private half exists only on Rafael's PC and in his backups.
+
+### Making it (once, #40)
+
+In PowerShell, in a folder outside the repo:
+
+```powershell
+openssl genpkey -algorithm ed25519 -aes-256-cbc -out live6ix-update-key.pem
+node <repo>\scripts\release.mjs public-key --key live6ix-update-key.pem
+```
+
+`openssl` asks for a passphrase twice: choose a long one and keep it in your password manager. The second command asks for it too, and prints the public half, 64 hex digits. Put that public half in `app-core/src/update.rs`, in place of `PLACEHOLDER_KEY` on `UPDATE_KEY`'s `None =>` arm, and commit that. Until then, a release build of the App fails on purpose with "UPDATE_KEY is the placeholder".
+
+### Storing it
+
+- Keep `live6ix-update-key.pem` outside the repo. `.gitignore` drops `*.pem` anyway, but don't rely on that.
+- Never put it, or its passphrase, in a GitHub secret, a CI job, a cloud drive that syncs in the clear, a chat or an email. Nothing in CI reads it, and nothing should.
+- Make two offline backups of the encrypted `.pem`, for example two USB drives kept in different places, and keep the passphrase in your password manager. The file is useless without the passphrase, and the passphrase is useless without the file.
+
+### Losing it
+
+**If the key is lost, every installed App is stranded on its version.** The Apps out there accept updates signed by that key only. Without it, no new version can reach them by themselves: every Broadcaster has to find out, download the new zip and extract it by hand. A new key needs a new App, which only a manual download brings. The same holds if the passphrase is lost.
+
+If the key leaks, whoever has it can sign an update that every App installs. Make a new key, release a version with the new public half at once, and tell Broadcasters to download it by hand.
+
+## A release, step by step
+
+1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
+2. **FFmpeg.** Run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`. If the build changed on purpose, update that pin (and the notices, `node scripts/third-party-notices.mjs`) in a PR first.
+3. **Build the App**, from a clean checkout of `main`: `cargo build --release` in `app/`. The App is `app\target\release\Live6ix.exe`.
+4. **Run the script** from the repo's root:
+
+   ```powershell
+   node scripts/release.mjs --app app\target\release\Live6ix.exe --run <run id> --key <path>\live6ix-update-key.pem
+   ```
+
+   It asks for the key's passphrase, downloads both FFmpeg artifacts and MediaMTX, checks, assembles and signs into `build\release-<version>\`, prints the SHA-256 of the zip and of `ffmpeg-source.tar`, and creates the **draft** release `v<version>` with the three files. With `--no-upload` it stops before the upload and prints the `gh release create` command instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`. `--mediamtx-zip <zip>` takes MediaMTX's zip already downloaded.
+5. **Check the draft** on GitHub: three assets (`Live6ix-<version>.zip`, `version-windows.json`, `ffmpeg-source.tar`), and the notes. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+6. **Publish** the draft. From then on, the `latest/download/version-windows.json` of the repo serves the new manifest, and every App updates at its next launch. The repo must be public for an App to download it.
+
+## A dry run, with a test key and a draft release
+
+Do this before the first real release, and again whenever this procedure changes. Nothing in it touches the real key.
+
+1. **A test key**, in a temporary folder:
+
+   ```powershell
+   $t = New-Item -ItemType Directory "$env:TEMP\live6ix-dry-run"
+   openssl genpkey -algorithm ed25519 -out "$t\test-key.pem"
+   node scripts/release.mjs public-key --key "$t\test-key.pem"
+   ```
+
+   This test key has no passphrase. It is thrown away in step 7.
+2. **Build the App with the test key's public half**, which replaces `UPDATE_KEY` at build time, at a version that will never be released for real: set `version = "0.0.1"` in `app/Cargo.toml`, locally, never committed.
+
+   ```powershell
+   $env:LIVE6IX_UPDATE_KEY = "<the 64 hex digits>"
+   cargo build --release     # in app\
+   ```
+
+   Keep `LIVE6IX_UPDATE_KEY` set in this terminal: the script checks the key against it.
+3. **Run the script without uploading** (it takes the version, 0.0.1, from `app/Cargo.toml`):
+
+   ```powershell
+   node scripts/release.mjs --app app\target\release\Live6ix.exe --run <run id> --key "$t\test-key.pem" --work "$t\work" --no-upload
+   ```
+
+   Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`. Then check that it refuses: edit one byte of `$t\work\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again with `--ffmpeg-exe "$t\work\ci\ffmpeg-exe" --ffmpeg-source "$t\work\ci\ffmpeg-source"` in place of `--run`. It must stop with "ffmpeg.exe is … says …" and sign nothing.
+4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with its three assets.
+5. **The update, locally** (optional, while the repo is private): copy `$t\work\Live6ix-0.0.1.zip`'s three exes into a new folder, then build an older App with `version = "0.0.0"` and the same `LIVE6IX_UPDATE_KEY`, and put its `Live6ix.exe` in that folder in place of the new one. Serve `$t\work` on `http://127.0.0.1:8000` with the paths the App asks for:
+
+   ```powershell
+   node -e "const fs=require('fs'),p=require('path');require('http').createServer((q,s)=>fs.createReadStream(p.join(process.argv[1],p.basename(q.url))).on('error',()=>{s.statusCode=404;s.end()}).pipe(s)).listen(8000)" "$t\work"
+   ```
+
+   Then open the old App with `$env:SCREEN_SHARE_UPDATES = "http://127.0.0.1:8000"`. The Card offers 0.0.1. **Update** swaps `Live6ix.exe`, `ffmpeg.exe` and `mediamtx.exe` and restarts. Check that the three files have no Mark of the Web: `Get-Item <file> -Stream Zone.Identifier` finds nothing.
+6. **Delete the draft**: `gh release delete v0.0.1 -R RafaelHGOliveira/live6ix-open --yes`. A draft creates no tag, so no tag is left to delete.
+7. **Throw the test key away**: `Remove-Item -Recurse $t`, then `Remove-Item Env:LIVE6IX_UPDATE_KEY`, and put `app/Cargo.toml`'s version back (`git checkout app/Cargo.toml app/Cargo.lock`). Then rebuild before any real release: an App built with the test key must never ship.
