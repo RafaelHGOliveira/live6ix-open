@@ -106,6 +106,8 @@ pub fn documented() -> Vec<String> {
         format!("{}: …", crate::transmitter::FFMPEG_FAILED),
         format!("{}: …", crate::direct::FAILED),
         format!("{}: …", crate::direct::SILENT),
+        format!("{}.", crate::direct::SILENT),
+        crate::direct::NO_OUTPUT.to_string(),
         format!("{}: …", crate::direct::NO_PORT),
         format!("{}: …", crate::direct::NOT_STARTED),
         crate::app::PATH_TOO_LONG.to_string(),

@@ -2,7 +2,7 @@
 
 A fully local version of live6ix, meant to be published with its source: a single Windows `.exe` that captures your screen, encodes it on your own GPU and serves the stream to your friends' browsers straight from your PC, with no VPS, no account and nothing hosted by the author. It is source-available, not open source: see License below. The decisions behind v1 live in this repo's GitHub issues, starting from the map issue labelled `wayfinder:map`.
 
-Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser.
+Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser. **v1 can't run where Smart App Control is on**: check before you download (below).
 
 ## Install and first run
 
@@ -49,7 +49,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "The captured window is gone. Pick another source.", on the Host page: the same, from FFmpeg.
 - "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
 - "The local MediaMTX stopped: …": MediaMTX, which sends the video to your friends, quit; the App starts it again with the stream.
-- "MediaMTX did not start: …", "MediaMTX failed: …", "MediaMTX did not answer in 5 s: …" or "No free port for MediaMTX: …", after Start (on the Card as "! Error: …"): nothing went on air. An antivirus may have blocked or removed `mediamtx.exe`, or the Windows Firewall prompt for it was declined. Allow it (or extract the zip again), then press Start again.
+- "MediaMTX did not start: …", "MediaMTX failed: …", "MediaMTX exited without any output.", "MediaMTX did not answer in 5 s." or "MediaMTX did not answer in 5 s: …" or "No free port for MediaMTX: …", after Start (on the Card as "! Error: …"): nothing went on air. An antivirus may have blocked or removed `mediamtx.exe`. Allow it (or extract the zip again), then press Start again.
 - "FFmpeg failed: …" on the Card: the Host page says what happened in one line, with FFmpeg's log under it.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.

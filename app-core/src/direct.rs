@@ -266,6 +266,8 @@ pub const FAILED: &str = "MediaMTX failed";
 pub const SILENT: &str = "MediaMTX did not answer in 5 s";
 pub const NO_PORT: &str = "No free port for MediaMTX";
 pub const NOT_STARTED: &str = "MediaMTX did not start";
+/// The Stream's error when MediaMTX exits before its API answers and prints nothing.
+pub const NO_OUTPUT: &str = "MediaMTX exited without any output.";
 
 /// MediaMTX's output in an error for the host page, cut to `MESSAGE_MAX`.
 pub fn failed(tail: &str) -> String {
@@ -284,9 +286,9 @@ enum Failure {
 impl Failure {
     fn message(self) -> String {
         match self {
-            Failure::Exited(tail) if tail.is_empty() => "MediaMTX exited without any output.".into(),
+            Failure::Exited(tail) if tail.is_empty() => NO_OUTPUT.into(),
             Failure::Exited(tail) => failed(&tail),
-            Failure::Silent(tail) if tail.is_empty() => "MediaMTX did not answer in 5 s.".into(),
+            Failure::Silent(tail) if tail.is_empty() => format!("{SILENT}."),
             Failure::Silent(tail) => format!("{SILENT}: {tail}").chars().take(MESSAGE_MAX).collect(),
             Failure::Other(m) => m,
         }
