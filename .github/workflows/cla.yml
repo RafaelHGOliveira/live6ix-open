@@ -32,3 +32,10 @@ jobs:
           branch: cla-signatures
           # exact names: a `*` pattern is an unanchored regex upstream
           allowlist: RafaelHGOliveira,openbotgit[bot]
+          # upstream's default asks "like many open-source projects": Live6ix isn't open source
+          custom-notsigned-prcomment: >-
+            <br/>Thank you for your contribution. Live6ix is source-available, not open source, so before
+            it can be merged, $you need to sign its
+            [Contributor License Agreement](${{ github.server_url }}/${{ github.repository }}/blob/main/CLA.md)
+            once (CONTRIBUTING.md says what it means). To sign, post a comment on this pull request with
+            exactly the line below and nothing else.<br/>
