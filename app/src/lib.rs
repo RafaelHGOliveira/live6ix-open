@@ -37,4 +37,3 @@ pub mod window;
 pub mod platform;
 pub mod paths;
 pub mod folder_picker;
-pub mod shortcut;

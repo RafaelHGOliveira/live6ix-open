@@ -52,6 +52,9 @@ pub struct ReplayOutput {
     pub source: ClipSource,
 }
 
+/// `Status::Error`'s text when FFmpeg ends in an error, before ": <its last output lines>".
+pub const FFMPEG_FAILED: &str = "FFmpeg failed";
+
 /// `Status::Error`'s text when the captured window or monitor went away (`Ended::WindowClosed`).
 pub const CAPTURE_GONE: &str = "The captured window or monitor is gone. Pick another source.";
 
