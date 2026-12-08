@@ -209,9 +209,16 @@ pub fn zip_path(exe: &Path, pid: u32) -> PathBuf {
 }
 
 /// `<exe>.old` and every `<exe>.<pid>.new` and `<exe>.<pid>.zip` left by an earlier run. A file
-/// still in use stays and goes next open.
+/// still in use stays and goes next open. A `.old` whose `exe` is gone (a rollback whose own rename
+/// failed) goes back to its place instead: it is the only copy left.
 pub fn cleanup(exe: &Path) {
-    let _ = std::fs::remove_file(old_path(exe));
+    let old = old_path(exe);
+    let gone = std::fs::symlink_metadata(exe).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if gone && old.exists() {
+        let _ = std::fs::rename(&old, exe);
+    } else {
+        let _ = std::fs::remove_file(&old);
+    }
     let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
     let prefix = format!("{}.", name.to_string_lossy());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -285,7 +292,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Streams `url` into `dest`, hashing as it goes; `progress` gets each new whole percent up to 100 when the size is
-/// known: the response's Content-Length, else `size` (the exe's bytes from the manifest; the client decodes gzip and
+/// known: the response's Content-Length, else `size` (the zip's bytes from the manifest; the client decodes gzip and
 /// zstd, which leaves no length). The hash is of the decoded bytes. On any error `dest` is deleted.
 pub async fn download(client: &reqwest::Client, url: &str, dest: &Path, sha256: &str, size: Option<u64>, progress: impl FnMut(u8)) -> Result<(), String> {
     let result = fetch(client, url, dest, sha256, size, progress).await;
@@ -361,8 +368,9 @@ pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Pat
     };
     match P::apply_update(exe, &files) {
         Failed::Untouched(e) => {
+            // The staged files go, and a `.old` a failed rollback left goes back to its place.
             for file in &files {
-                let _ = std::fs::remove_file(&file.new);
+                cleanup(&file.target);
             }
             ui.warn(&format!("Couldn't update ({e}). Download it at {DOWNLOAD_PAGE}"));
         }
@@ -759,6 +767,22 @@ mod tests {
         assert_eq!((text(&files[0].target), text(&files[2].target)), ("old Live6ix.exe".into(), "old mediamtx.exe".into()));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    #[test]
+    fn cleanup_puts_back_a_old_whose_file_is_gone() {
+        // A rollback whose own rename failed: ffmpeg.exe only at its .old, its staged file still there.
+        let (dir, _, files) = installed("put-back");
+        std::fs::rename(&files[1].target, old_path(&files[1].target)).unwrap();
+        cleanup(&files[1].target);
+        assert_eq!(text(&files[1].target), "old ffmpeg.exe");
+        assert!(!old_path(&files[1].target).exists() && !files[1].new.exists());
+        // Beside its file, a .old is only stale and goes.
+        std::fs::write(old_path(&files[2].target), "stale").unwrap();
+        cleanup(&files[2].target);
+        assert_eq!(text(&files[2].target), "old mediamtx.exe");
+        assert!(!old_path(&files[2].target).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
