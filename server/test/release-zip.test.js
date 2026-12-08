@@ -1,0 +1,153 @@
+// The Release zip (issue #35): scripts/release-zip.mjs run on dummy artifacts, read back with a
+// small ZIP reader of its own (central directory, then each local header).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+import { ZIP_FILES, zip } from '../../scripts/release-zip.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../../scripts/release-zip.mjs', import.meta.url));
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+// name -> bytes, for every entry, checking each one's CRC-free sizes against the central directory.
+function unzip(buf) {
+  const end = buf.length - 22;
+  assert.equal(buf.readUInt32LE(end), 0x06054b50, 'end of central directory');
+  const count = buf.readUInt16LE(end + 10);
+  let at = buf.readUInt32LE(end + 16);
+  const out = new Map();
+  for (let i = 0; i < count; i++) {
+    assert.equal(buf.readUInt32LE(at), 0x02014b50, 'central directory entry');
+    const method = buf.readUInt16LE(at + 10);
+    const size = buf.readUInt32LE(at + 20);
+    const plain = buf.readUInt32LE(at + 24);
+    const nameLength = buf.readUInt16LE(at + 28);
+    const extra = buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+    const local = buf.readUInt32LE(at + 42);
+    const name = buf.toString('utf8', at + 46, at + 46 + nameLength);
+    assert.equal(buf.readUInt32LE(local), 0x04034b50, `local header of ${name}`);
+    const data = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    const raw = buf.subarray(data, data + size);
+    const bytes = method === 8 ? inflateRawSync(raw) : Buffer.from(raw);
+    assert.equal(bytes.length, plain, `size of ${name}`);
+    out.set(name, bytes);
+    at += 46 + nameLength + extra;
+  }
+  return out;
+}
+
+// Dummy artifacts in a folder whose path has spaces and non-ASCII characters.
+function artifacts() {
+  const dir = mkdtempSync(join(tmpdir(), 'release zip ção '));
+  const files = {
+    app: Buffer.from('MZ the App'),
+    ffmpeg: Buffer.alloc(300000, 'ffmpeg '),
+    license: Buffer.from('GNU GENERAL PUBLIC LICENSE\nVersion 3\n'),
+    mediamtx: Buffer.from('MZ mediamtx'),
+  };
+  mkdirSync(join(dir, 'ci artifact'));
+  writeFileSync(join(dir, 'Live6ix.exe'), files.app);
+  writeFileSync(join(dir, 'ci artifact', 'ffmpeg.exe'), files.ffmpeg);
+  writeFileSync(join(dir, 'ci artifact', 'LICENSE.txt'), files.license);
+  writeFileSync(join(dir, 'mediamtx.exe'), files.mediamtx);
+  return { dir, files };
+}
+
+const artifactArgs = (dir) => [
+  '--app', join(dir, 'Live6ix.exe'),
+  '--ffmpeg', join(dir, 'ci artifact', 'ffmpeg.exe'),
+  '--ffmpeg-license', join(dir, 'ci artifact', 'LICENSE.txt'),
+  '--mediamtx', join(dir, 'mediamtx.exe'),
+  '--out', join(dir, 'out'),
+];
+const script = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+const run = (dir) => script(...artifactArgs(dir), '--version', '1.2.3');
+
+test('the zip holds exactly the App, both siblings, the licenses, the notices and the source pointer', () => {
+  const { dir, files } = artifacts();
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+    const path = join(dir, 'out', 'Live6ix-1.2.3.zip');
+    const entries = unzip(readFileSync(path));
+    assert.deepEqual([...entries.keys()], ZIP_FILES);
+    assert.deepEqual(ZIP_FILES, ['Live6ix.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
+    assert.deepEqual(entries.get('Live6ix.exe'), files.app);
+    assert.deepEqual(entries.get('ffmpeg.exe'), files.ffmpeg);
+    assert.deepEqual(entries.get('mediamtx.exe'), files.mediamtx);
+    assert.deepEqual(entries.get('FFMPEG-LICENSE.txt'), files.license);
+    for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
+      assert.deepEqual(entries.get(name), readFileSync(join(ROOT, name)), name);
+    }
+    const pointer = entries.get('FFMPEG-SOURCE.txt').toString();
+    assert.match(pointer, /https:\/\/github\.com\/RafaelHGOliveira\/live6ix-open\/releases\/download\/v1\.2\.3\/ffmpeg-source\.tar/);
+    assert.match(pointer, /https:\/\/github\.com\/RafaelHGOliveira\/live6ix-open\/releases\/tag\/v1\.2\.3/);
+    // Every file's SHA-256, then the zip's, as sha256sum prints them.
+    const lines = r.stdout.trim().split('\n');
+    for (const [name, bytes] of entries) assert.ok(lines.includes(`${sha(bytes)}  ${name}`), `${name} in\n${r.stdout}`);
+    assert.ok(lines.includes(`${sha(readFileSync(path))}  Live6ix-1.2.3.zip`), r.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the same artifacts give the same zip, byte for byte', () => {
+  const { dir } = artifacts();
+  try {
+    assert.equal(run(dir).status, 0);
+    const first = readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip'));
+    assert.equal(run(dir).status, 0);
+    assert.deepEqual(readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip')), first);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a missing artifact fails, names it, and leaves no zip', () => {
+  const { dir } = artifacts();
+  try {
+    rmSync(join(dir, 'mediamtx.exe'));
+    const r = run(dir);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /mediamtx\.exe/);
+    assert.equal(existsSync(join(dir, 'out', 'Live6ix-1.2.3.zip')), false);
+    const flags = script('--app', join(dir, 'Live6ix.exe'));
+    assert.notEqual(flags.status, 0);
+    assert.match(flags.stderr, /--ffmpeg/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the version defaults to the App crate\'s', () => {
+  const { dir } = artifacts();
+  try {
+    const r = script(...artifactArgs(dir));
+    assert.equal(r.status, 0, r.stderr);
+    const version = readFileSync(join(ROOT, 'app', 'Cargo.toml'), 'utf8').match(/^version = "(.+)"$/m)[1];
+    assert.ok(existsSync(join(dir, 'out', `Live6ix-${version}.zip`)), r.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a file that does not compress is stored', () => {
+  const random = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 2654435761) >>> 24));
+  const entries = unzip(zip([{ name: 'a.bin', bytes: random }, { name: 'b.txt', bytes: Buffer.alloc(0) }]));
+  assert.deepEqual(entries.get('a.bin'), random);
+  assert.deepEqual(entries.get('b.txt'), Buffer.alloc(0));
+});
+
+test('the README\'s Notes for v1 list the zip\'s files', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const line = readme.split('\n').find((l) => l.startsWith('- **What the zip holds.**'));
+  assert.ok(line, 'a "What the zip holds" note in README.md');
+  const named = [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(named)].sort(), [...ZIP_FILES].sort());
+});
