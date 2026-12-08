@@ -78,7 +78,7 @@ pub struct View {
     pub progress: Option<u8>,
     /// Inventory summary, dimmed in the footer.
     pub summary: String,
-    /// Update screen: "Version 0.2.0 is available (you have 0.1.0)."
+    /// Update screen: "A new version is ready: 0.2.0 (you have 0.1.0)." (`update::ready_text`)
     pub update_text: String,
     pub status: String,
     pub detail: String,
@@ -150,7 +150,7 @@ impl View {
             }
             Event::AskUpdate { current, available } => {
                 self.screen = Screen::Update;
-                self.update_text = format!("Version {available} is available (you have {current}).");
+                self.update_text = crate::update::ready_text(&current, &available);
             }
             Event::Fatal(message) => {
                 self.screen = Screen::End;
@@ -252,7 +252,7 @@ mod tests {
         let mut v = View::default();
         v.apply(Event::AskUpdate { current: "0.1.0".into(), available: "0.2.0".into() });
         assert_eq!(v.screen, Screen::Update);
-        assert_eq!(v.update_text, "Version 0.2.0 is available (you have 0.1.0).");
+        assert_eq!(v.update_text, "A new version is ready: 0.2.0 (you have 0.1.0).");
     }
 
     #[test]

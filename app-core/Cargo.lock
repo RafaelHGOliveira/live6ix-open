@@ -4402,6 +4402,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "k256",
  "reqwest",

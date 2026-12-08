@@ -1,6 +1,6 @@
-//! Swap and restart on Windows (spec 2026-10-07-auto-update-design.md, 4.4). The OS-neutral part
-//! is `update.rs`.
-use crate::update::{Failed, UPDATED_FROM, old_path};
+//! Restart on Windows (spec 2026-10-07-auto-update-design.md, 4.4). The OS-neutral part, the swap
+//! of the App and its two siblings included, is `update.rs`.
+use crate::update::{Failed, Swap, UPDATED_FROM, old_path};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Win32::System::Console::{GetConsoleWindow, SetConsoleCtrlHandler};
@@ -30,24 +30,13 @@ pub fn rename_legacy(exe: &Path) -> Option<PathBuf> {
     Some(renamed)
 }
 
-/// Swaps `new` in and restarts into it. Returns only on failure; otherwise the process exits.
-pub fn apply(exe: &Path, new: &Path) -> Failed {
-    if let Err(e) = swap(exe, new) {
+/// Swaps the App and its siblings (`update::swap`) and restarts into the new App. Returns only on
+/// failure; otherwise the process exits.
+pub fn apply(exe: &Path, files: &[Swap]) -> Failed {
+    if let Err(e) = crate::update::swap(files) {
         return e;
     }
     restart(exe)
-}
-
-/// The running exe to `.old` (Windows renames a running exe but won't overwrite it), then the
-/// download into its place; if that fails, `.old` goes back.
-pub fn swap(exe: &Path, new: &Path) -> Result<(), Failed> {
-    let old = old_path(exe);
-    std::fs::rename(exe, &old).map_err(|e| Failed::Untouched(e.to_string()))?;
-    if let Err(e) = std::fs::rename(new, exe) {
-        let _ = std::fs::rename(&old, exe);
-        return Err(Failed::Untouched(e.to_string()));
-    }
-    Ok(())
 }
 
 /// Starts the new exe with the same arguments and standard handles. Window mode leaves at once:
@@ -84,6 +73,11 @@ mod tests {
     use crate::update::{Failed, old_path};
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
+
+    /// One file through the core's swap, on Windows's own renames.
+    fn swap(exe: &Path, new: &Path) -> Result<(), Failed> {
+        crate::update::swap(&[Swap { target: exe.into(), new: new.into() }])
+    }
 
     /// `a.exe` with "old" and `a.exe.1.new` with "new" in a fresh folder.
     fn setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {

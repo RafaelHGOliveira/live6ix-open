@@ -1,6 +1,8 @@
 *.sh text eol=lf
 app-core/tests/fixtures/manifest-signed.json -text
 app-core/tests/fixtures/manifest-signed.key -text
+# made by scripts/release-zip.mjs's zip() (unzip.rs's test says how)
+app-core/tests/fixtures/release.zip -text
 app/ffmpeg/** text eol=lf
 # A patch's empty context line is one space: not a whitespace error.
 *.patch -whitespace
