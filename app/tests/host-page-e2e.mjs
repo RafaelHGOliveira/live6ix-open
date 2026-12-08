@@ -85,7 +85,8 @@ try {
   const first = await stopped;
   assert.equal(first.connected, true);
   assert.equal(existsSync(config), false, 'a first launch: no config.json yet');
-  assert.deepEqual([first.config.source, first.config.transmit], [{ type: 'monitor', index: 0 }, true], 'the defaults of an empty config');
+  // `transmit` is left out of the state while on (protocol.rs), and the page reads it missing as on.
+  assert.deepEqual([first.config.source, first.config.transmit !== false], [{ type: 'monitor', index: 0 }, true], 'the defaults of an empty config');
 
   send({ type: 'start' });
   await state('streaming', ON_AIR_MS);
