@@ -26,7 +26,7 @@
 // Nothing in CI reads this script or the key (server/test/release.test.js checks the workflows).
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -166,6 +166,8 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   let { ffmpegExe, ffmpegSource } = opts;
   if (opts.run) {
     const ci = join(work, 'ci');
+    // gh run download refuses to overwrite a file, so a second run (a retry, the dry run's step 4) starts afresh.
+    rmSync(ci, { recursive: true, force: true });
     exec(['run', 'download', String(opts.run), '-R', REPO, '-n', 'ffmpeg-exe', '-n', 'ffmpeg-source', '-D', ci]);
     [ffmpegExe, ffmpegSource] = [join(ci, 'ffmpeg-exe'), join(ci, 'ffmpeg-source')];
   }

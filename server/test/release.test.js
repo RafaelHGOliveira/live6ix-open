@@ -78,18 +78,21 @@ test('the upload is a draft release unless --publish', async () => {
 test('a CI run is fetched with gh run download, both artifacts', async () => {
   const { opts, env, calls, done } = setup();
   try {
-    // The stub "downloads" by copying the dummy artifacts where gh would put them.
+    // The stub "downloads" by copying the dummy artifacts where gh would put them, refusing to
+    // overwrite a file as gh does.
     const exec = (args) => {
       calls.push(args);
       if (args[0] !== 'run') return;
       const into = args[args.indexOf('-D') + 1];
       for (const name of ['ffmpeg-exe', 'ffmpeg-source']) {
         mkdirSync(join(into, name), { recursive: true });
-        for (const f of readdirSync(opts[name === 'ffmpeg-exe' ? 'ffmpegExe' : 'ffmpegSource'])) writeFileSync(join(into, name, f), readFileSync(join(opts[name === 'ffmpeg-exe' ? 'ffmpegExe' : 'ffmpegSource'], f)));
+        for (const f of readdirSync(opts[name === 'ffmpeg-exe' ? 'ffmpegExe' : 'ffmpegSource'])) writeFileSync(join(into, name, f), readFileSync(join(opts[name === 'ffmpeg-exe' ? 'ffmpegExe' : 'ffmpegSource'], f)), { flag: 'wx' });
       }
     };
     await release({ ...opts, ffmpegExe: undefined, ffmpegSource: undefined, run: '12345' }, { ...env, exec });
     assert.deepEqual(calls[0], ['run', 'download', '12345', '-R', 'RafaelHGOliveira/live6ix-open', '-n', 'ffmpeg-exe', '-n', 'ffmpeg-source', '-D', join(opts.work, 'ci')]);
+    // Again into the same folder, as a retry or the dry run's step 4 does.
+    await release({ ...opts, ffmpegExe: undefined, ffmpegSource: undefined, run: '12345' }, { ...env, exec });
   } finally {
     done();
   }
