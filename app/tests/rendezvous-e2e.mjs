@@ -160,6 +160,7 @@ try {
 
   const viewer = await browser.newPage();
   await viewer.goto(link);
+  await viewer.waitForFunction(() => location.hash === '', null, { timeout: STEP_MS });
   assert.equal(new URL(viewer.url()).hash, '', 'the secret and the key left the address bar');
   await viewer.fill('#gate-name', 'Ana');
   await viewer.press('#gate-name', 'Enter');

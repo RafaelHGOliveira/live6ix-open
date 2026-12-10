@@ -175,7 +175,7 @@ test('an encrypted key file asks its passphrase', async () => {
 });
 
 test('the App\'s key is UPDATE_KEY\'s, or LIVE6IX_UPDATE_KEY\'s as for the build of a dry run', () => {
-  assert.equal(appKey({}), 'ef81f8e78e0229bf61371baf66e5f4bb6fad6763e854f9d17d29a05bfcceefa7', 'the placeholder until #40');
+  assert.equal(appKey({}), 'a5d958523040656cba23f150d130850d273709f8b254b666f0b6d0b89ac241bd', 'the shipped Live6ix Local update key (#40)');
   assert.equal(appKey({ LIVE6IX_UPDATE_KEY: 'AB'.repeat(32) }), 'ab'.repeat(32));
 });
 

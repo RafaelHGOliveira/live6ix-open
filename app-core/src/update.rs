@@ -19,11 +19,10 @@ pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-ope
 pub const PLACEHOLDER_KEY: &str = "ef81f8e78e0229bf61371baf66e5f4bb6fad6763e854f9d17d29a05bfcceefa7";
 /// The Ed25519 public key, in hex, that Update manifests are signed with: made only for Live6ix
 /// Local, its private half on Rafael's PC alone (ADR 0004). `LIVE6IX_UPDATE_KEY` at build time
-/// replaces it (the release procedure's dry run with a test key). Until the real key is generated
-/// (#40) and replaces PLACEHOLDER_KEY on the `None` arm, it is the placeholder.
+/// replaces it (the release procedure's dry run with a test key).
 pub const UPDATE_KEY: &str = match option_env!("LIVE6IX_UPDATE_KEY") {
     Some(key) => key,
-    None => PLACEHOLDER_KEY,
+    None => "a5d958523040656cba23f150d130850d273709f8b254b666f0b6d0b89ac241bd",
 };
 /// A release build stops here while UPDATE_KEY is the placeholder or not 32 bytes of hex.
 #[cfg(not(debug_assertions))]
@@ -700,7 +699,7 @@ mod tests {
             assert!(!key_ships(bad), "{bad}");
         }
         if option_env!("LIVE6IX_UPDATE_KEY").is_none() {
-            assert_eq!(UPDATE_KEY, PLACEHOLDER_KEY, "until #40: the build of this test refuses release");
+            assert!(key_ships(UPDATE_KEY), "the shipped update key is valid and not the placeholder");
         }
     }
 
