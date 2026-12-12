@@ -37,6 +37,8 @@ pub(crate) mod stand_ins;
 /// The STUN servers built in (spec): Google's and Cloudflare's. `config.json`'s `stun_servers`
 /// overrides them; the Host page never shows them.
 pub const STUN_SERVERS: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
+/// What the Card and the Host page say while the checks run, with no link yet (issue #63).
+pub const CHECKING_TEXT: &str = "Checking who can watch…";
 /// What the Card and the Host page say when only the LAN can watch.
 pub const LAN_TEXT: &str = "Only people on this Wi-Fi can watch";
 /// What they say when a Path reaches every Viewer: the Mapped one or the IPv6 one.
@@ -131,6 +133,8 @@ impl Settings {
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
+    /// The checks run: no link to send yet, not even the LAN's (issue #63).
+    Checking,
     Lan,
     /// Friends anywhere can try: a Path that some networks can't get through.
     Try,
@@ -140,6 +144,7 @@ pub enum Scope {
 impl Scope {
     pub fn text(self) -> &'static str {
         match self {
+            Scope::Checking => CHECKING_TEXT,
             Scope::Lan => LAN_TEXT,
             Scope::Try => TRY_TEXT,
             Scope::Anywhere => ANYWHERE_TEXT,
@@ -149,6 +154,7 @@ impl Scope {
     /// The next step the Card and the Host page show under the text.
     pub fn step(self) -> &'static str {
         match self {
+            Scope::Checking => "",
             Scope::Lan => LAN_STEP,
             Scope::Try => TRY_STEP,
             Scope::Anywhere => ANYWHERE_STEP,
@@ -232,6 +238,13 @@ pub struct State {
 }
 
 impl State {
+    /// While the checks run: no link at all, so the Broadcaster never sends the LAN's for a few
+    /// seconds before the internet's comes (issue #63).
+    fn checking() -> State {
+        State { reach: Scope::Checking, text: Scope::Checking.text().into(), step: Scope::Checking.step().into(), tried: Vec::new(), links: Vec::new(), checks: None }
+    }
+
+    #[cfg(test)]
     fn lan(url: String, checks: Option<Checks>) -> State {
         State { reach: Scope::Lan, text: Scope::Lan.text().into(), step: Scope::Lan.step().into(), tried: Vec::new(), links: vec![Link { path: Path::Lan, url }], checks }
     }
@@ -338,12 +351,12 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// Starts the checks at once; the Reach is the LAN's from the first moment. The room key of the
-    /// Punched link is new with each module, as the Link secret is with each Live.
+    /// Starts the checks at once; the Reach is Checking, with no link, until they end. The room
+    /// key of the Punched link is new with each module, as the Link secret is with each Live.
     pub fn start(ports: Ports, secret: String, settings: Settings) -> Reach {
         let key = RoomKey::new();
         let mut lan = (settings.lan)();
-        let (tx, state) = watch::channel(State::lan(link(lan, ports.network, &secret), None));
+        let (tx, state) = watch::channel(State::checking());
         let (media, media_on) = watch::channel(false);
         let (quit, quitting) = watch::channel(false);
         let task = tokio::spawn(async move {
@@ -354,7 +367,7 @@ impl Reach {
                 if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
                     return;
                 }
-                tx.send_replace(State::lan(link(lan, ports.network, &secret), None));
+                tx.send_replace(State::checking());
             }
         });
         Reach { state, media: Arc::new(media), quit, task }
@@ -566,7 +579,7 @@ mod tests {
         let igd = stand_ins::igd(PUBLIC).await;
         let (_quiet, nat_pmp) = stand_ins::silent().await;
         let reach = Reach::start(PORTS, SECRET.into(), settings(two_stuns(PUBLIC).await, igd.ssdp, nat_pmp));
-        only_lan(&reach.state().borrow());
+        assert_eq!(*reach.state().borrow(), State::checking(), "no link while the checks run, not even the LAN's");
         let state = checked(&reach).await;
         let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(PUBLIC), verdict: Verdict::PublicIpv4, ipv6: None };
         assert_eq!(state.checks, Some(checks));
@@ -647,20 +660,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forward_sends_each_reach_and_the_lan_link_once_per_change() {
-        let (tx, state) = watch::channel(State::lan("http://192.168.1.20:8190/a".into(), None));
+    async fn forward_sends_each_reach_and_the_link_once_per_change() {
+        let (tx, state) = watch::channel(State::checking());
         let (events, mut seen) = mpsc::unbounded_channel();
         let cards = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let card = cards.clone();
         let task = tokio::spawn(forward(state, events, move |s: &State| card.lock().unwrap().push(s.text.clone())));
-        assert_eq!(seen.recv().await, Some(Event::Link { url: "http://192.168.1.20:8190/a".into() }));
-        assert!(matches!(seen.recv().await, Some(Event::Reach(s)) if s.checks.is_none()));
+        assert!(matches!(seen.recv().await, Some(Event::Reach(s)) if s.reach == Scope::Checking), "no link while checking");
         let checks = Checks { stun: None, mapping: None, router: None, wan: None, verdict: Verdict::Unknown, ipv6: None };
+        tx.send_replace(State::lan("http://192.168.1.20:8190/a".into(), Some(checks.clone())));
+        assert_eq!(seen.recv().await, Some(Event::Link { url: "http://192.168.1.20:8190/a".into() }));
+        assert!(matches!(seen.recv().await, Some(Event::Reach(s)) if s.checks.is_some()));
         tx.send_replace(State::lan("http://192.168.1.20:8190/a".into(), Some(checks)));
         assert!(matches!(seen.recv().await, Some(Event::Reach(s)) if s.checks.is_some()), "the same link isn't sent again");
         drop(tx);
         task.await.unwrap();
-        assert_eq!(cards.lock().unwrap().as_slice(), [LAN_TEXT, LAN_TEXT]);
+        assert_eq!(cards.lock().unwrap().as_slice(), [CHECKING_TEXT, LAN_TEXT, LAN_TEXT]);
+    }
+
+    #[test]
+    fn the_checking_reach_message_is_reach_checking_json() {
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/reach-checking.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(Event::Reach(State::checking())).unwrap(), fixture);
     }
 
     use stand_ins::{Grants, Speaks};

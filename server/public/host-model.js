@@ -16,11 +16,10 @@ const ENDED = ['ended', 'stats', 'preview'];
 const RECONNECTING = { badge: 'reconnecting', label: 'Reconnecting', log: null };
 
 // The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31, #34): who can
-// watch, its one next step as the App words it, and the LAN link under the link field once the
-// field holds an internet one (the first link is the one to send), so people in the house keep theirs.
+// watch, its one next step as the App words it, and the link to send, the first one: none while
+// the checks run, and the LAN's only when no internet Path holds (issue #63).
 export function reachLines(reach) {
-  const lan = reach.links?.find((l) => l.path === 'lan')?.url ?? '';
-  return { text: reach.text, step: reach.step ?? '', lan: reach.links?.[0]?.path === 'lan' ? '' : lan };
+  return { text: reach.text, step: reach.step ?? '', link: reach.links?.[0]?.url ?? '' };
 }
 
 // The Room's groups from `viewers` (viewers.json, issue #34): each Viewer by its state, playing,

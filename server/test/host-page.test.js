@@ -81,19 +81,26 @@ test('every card the host model can draw has a drawer in page.js\'s apply', () =
 test('the Reach text sits in the link card, under the link, from the App\'s reach message', () => {
   const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
   assert.ok(card.indexOf('id="link"') < card.indexOf('<p id="reach"'), 'the Reach text is under the link');
-  assert.ok(card.indexOf('<p id="reach"') < card.indexOf('<p id="lan-link"'), 'the LAN link line is under the Reach text');
+  assert.ok(!card.includes('lan-link'), 'no LAN link line (issue #63)');
   assert.ok(page.includes("$('reach').textContent = lines.text;") && page.includes('const lines = reachLines(m);'), 'page.js does not draw the Reach text');
+  assert.ok(page.includes("$('link').value = lines.link;"), 'page.js does not fill the link field from the Reach');
   const reach = fixture('reach');
   assert.equal(reach.text, 'Only people on this Wi-Fi can watch');
   assert.equal(reach.links.find((l) => l.path === 'lan').url, fixture('link').url, 'the LAN link is the link field\'s');
-  assert.deepEqual(reachLines(reach), { text: 'Only people on this Wi-Fi can watch', step: 'Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.', lan: '' }, 'the LAN link is already in the field');
+  assert.deepEqual(reachLines(reach), { text: 'Only people on this Wi-Fi can watch', step: 'Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.', link: fixture('link').url }, 'no internet Path: the LAN link is the one to send');
+});
+
+// Issue #63: while the App checks who can watch, no link at all, not even the LAN's.
+test('while the checks run the link field is empty and Copy copies nothing', () => {
+  const reach = fixture('reach-checking');
+  assert.deepEqual(reachLines(reach), { text: 'Checking who can watch…', step: '', link: '' });
+  assert.ok(page.includes("if (!$('link').value) return;"), 'Copy acts on an empty field');
 });
 
 // Issue #34: the core's reach::Scope gives each Reach text its next step; the page shows it as sent.
 test('the next step sits under the Reach text, word for word from the App\'s reach message', () => {
   const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
   assert.ok(card.indexOf('<p id="reach"') < card.indexOf('<p id="reach-step"'), 'the next step is under the Reach text');
-  assert.ok(card.indexOf('<p id="reach-step"') < card.indexOf('<p id="lan-link"'), 'and above the LAN link line');
   assert.ok(page.includes("$('reach-step').textContent = lines.step;"), 'page.js does not draw the next step');
   assert.deepEqual([fixture('reach'), fixture('reach-mapped')].map((m) => [m.text, reachLines(m).step]), [
     ['Only people on this Wi-Fi can watch', 'Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.'],
@@ -128,20 +135,20 @@ test('the mark comes with the viewers message that carries it: the Room draws at
   assert.deepEqual(roomGroups(host.room).unreachable.map((v) => v.name), ['Ana']);
 });
 
-test('on the Mapped path the link field holds the internet link, and the LAN link stays under the Reach text', () => {
+test('on the Mapped path the link field holds the internet link only', () => {
   const reach = fixture('reach-mapped');
   assert.equal(reach.text, 'Friends anywhere can watch');
   assert.deepEqual(reach.tried, ['mapped']);
   assert.equal(reach.links[0].url, 'http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the internet\'s');
-  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', link: 'http://203.0.113.7:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 
-test('on the IPv6 path, tried after the Mapped one, the link field holds the IPv6 link and the LAN link stays', () => {
+test('on the IPv6 path, tried after the Mapped one, the link field holds the IPv6 link only', () => {
   const reach = fixture('reach-ipv6');
   assert.equal(reach.text, 'Friends anywhere can watch');
   assert.deepEqual(reach.tried, ['mapped', 'ipv6'], 'Mapped first, then IPv6');
   assert.equal(reach.links[0].url, 'http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz', 'the App\'s `link` is the first one: the IPv6 one');
-  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', lan: 'http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz' });
+  assert.deepEqual(reachLines(reach), { text: 'Friends anywhere can watch', step: 'Copy the link and send it to your friends.', link: 'http://[2804:14c:5b80::1a2b]:8190/abcdefghijklmnopqrstuvwxyz' });
 });
 
 test('the Host page has no setting for the STUN servers: they come from config.json', () => {

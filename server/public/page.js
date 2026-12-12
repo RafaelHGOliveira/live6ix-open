@@ -1307,6 +1307,7 @@ function hostMode(key) {
   // A hidden tab doesn't keep the app capturing thumbnails (spec 2026-10-09-host-thumbnail 3).
   document.addEventListener('visibilitychange', () => ctl.send({ type: 'visible', visible: !document.hidden }));
   $('copy').addEventListener('click', async () => {
+    if (!$('link').value) return; // no link while the checks run
     try { await navigator.clipboard.writeText($('link').value); } catch { $('link').select(); return; }
     const button = $('copy');
     button.classList.add('done');
@@ -1330,11 +1331,11 @@ function hostMode(key) {
       chat.online(true);
       if (document.hidden) ctl.send({ type: 'visible', visible: false }); // the server starts every host as visible
     } else if (m.type === 'link') $('link').value = m.url;
-    else if (m.type === 'reach') { // who can watch (reach.json), by the link; the LAN link under an internet one
+    else if (m.type === 'reach') { // who can watch (reach.json), by the link: none while the checks run
       const lines = reachLines(m);
+      $('link').value = lines.link;
       $('reach').textContent = lines.text;
       $('reach-step').textContent = lines.step;
-      $('lan-link').textContent = lines.lan && `On this Wi-Fi: ${lines.lan}`;
     }
     else if (m.type === 'preview') previewToken = m.token;
     else if (m.type === 'chat_history') {
