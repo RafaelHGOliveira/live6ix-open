@@ -120,3 +120,23 @@ test("no agent while the secrets file is readable by others", () => {
   const dir = repo({ [SECRETS]: `GH_TOKEN=${canary()}\n` }, 0o644);
   assert.throws(() => checkSecrets(dir), /readable by group or others/);
 });
+
+test("the prompts' gh lines, run before claude starts, get GH_TOKEN", async () => {
+  const gh = canary();
+  const dir = repo({ [SECRETS]: `GH_TOKEN=${gh}\n`, ".env": "" });
+  // a stand-in for the real gh, after the shim on PATH
+  const fake = temp("sandcastle-fake-gh-");
+  writeFileSync(join(fake, "gh"), ["#!/bin/sh", `[ "$GH_TOKEN" = '${gh}' ] && echo gh-ok`].join("\n"), { mode: 0o700 });
+  const path = process.env.PATH;
+  process.env.PATH = `${fake}:${path}`;
+  const sandbox = await createSandbox({ branch: "test", sandbox: agentSandbox(dir), cwd: dir })
+    .finally(() => { process.env.PATH = path; });
+  try {
+    // as Sandcastle expands a prompt's !`gh issue view ...`
+    const r = await sandbox.exec("gh issue view 1");
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "gh-ok");
+  } finally {
+    await sandbox.close();
+  }
+});

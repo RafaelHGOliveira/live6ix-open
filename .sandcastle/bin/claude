@@ -1,10 +1,11 @@
 #!/bin/sh
 # First on the PATH of Sandcastle's sandboxes (sandbox.mts): loads the agents' tokens from the
 # read-only file that SANDCASTLE_SECRETS names into this process's environment, then runs the
-# real claude, whose tools (gh) inherit them. Read with `read` and set with the `export`
-# builtin, they never reach a command line: bwrap's would show them to every user (issue #53).
+# real program this shim is named after: claude, whose tools (gh) inherit them, or gh, which the
+# prompts' `!`gh ...`` lines run before claude starts (bin/gh links here). Read with `read` and
+# set with the `export` builtin, they never reach a command line: bwrap's would show them to every user (issue #53).
 set -eu
-# Outside a sandbox (no SANDCASTLE_SECRETS) it only runs the real claude.
+# Outside a sandbox (no SANDCASTLE_SECRETS) it only runs the real program.
 if [ -n "${SANDCASTLE_SECRETS-}" ]; then
   # Lines read as Sandcastle reads .env: trimmed, `#` comments, KEY=value, optional quotes; also
   # an `export ` prefix. A bad line is named by its number only, never shown: it may hold a token.
@@ -22,12 +23,13 @@ if [ -n "${SANDCASTLE_SECRETS-}" ]; then
   done <"$SANDCASTLE_SECRETS"
 fi
 self=$(readlink -f "$0")
+name=${0##*/}
 set -f
 IFS=:
 for dir in $PATH; do
-  if [ -n "$dir" ] && [ -x "$dir/claude" ] && [ "$(readlink -f "$dir/claude")" != "$self" ]; then
-    exec "$dir/claude" "$@"
+  if [ -n "$dir" ] && [ -x "$dir/$name" ] && [ "$(readlink -f "$dir/$name")" != "$self" ]; then
+    exec "$dir/$name" "$@"
   fi
 done
-echo "$0: no claude on PATH besides this shim" >&2
+echo "$0: no $name on PATH besides this shim" >&2
 exit 127
