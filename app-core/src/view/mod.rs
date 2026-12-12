@@ -348,6 +348,16 @@ mod tests {
     }
 
     #[test]
+    fn while_the_checks_run_the_card_shows_no_viewer_link() {
+        let mut v = View::default();
+        v.apply(Event::Links { viewer: String::new(), host: "http://127.0.0.1:1/".into() });
+        v.apply(Event::Reach { text: crate::reach::CHECKING_TEXT.into(), step: String::new(), link: String::new() });
+        assert_eq!((v.reach.as_str(), v.viewer_shown(), v.host_shown()), ("Checking who can watch…", false, true), "no LAN link to Copy beforehand");
+        v.apply(Event::Reach { text: crate::reach::TRY_TEXT.into(), step: crate::reach::TRY_STEP.into(), link: "https://example.org/#abc.key".into() });
+        assert!(v.viewer_shown(), "the link comes with the checks' end");
+    }
+
+    #[test]
     fn the_card_shows_the_internet_link_and_friends_anywhere_once_the_mapped_path_holds() {
         let mut v = View::default();
         v.apply(Event::Links { viewer: "http://192.168.1.20:8190/abc".into(), host: "http://127.0.0.1:1/".into() });

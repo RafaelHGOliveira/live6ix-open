@@ -23,7 +23,7 @@ v1 has no code-signing certificate: the free services don't take this project, a
 
 ## Who can watch
 
-The App tries to reach friends anywhere by itself, and the Card and the Host page tell you who can watch, with one next step:
+The App tries to reach friends anywhere by itself. For a few seconds after it opens, and again when your network changes, the Card and the Host page say "Checking who can watch…" and show no link yet. Then they tell you who can watch, with the link to send and one next step:
 
 - "Friends anywhere can watch": Copy the link and send it to your friends.
 - "Friends anywhere can try; some networks may not connect": Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data.

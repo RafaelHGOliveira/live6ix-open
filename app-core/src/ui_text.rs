@@ -86,7 +86,7 @@ pub fn documented() -> Vec<String> {
     use crate::replay::Saved;
     use crate::siblings::{FFMPEG, MEDIAMTX, Missing};
     let missing = |files: Vec<&'static str>| Missing { dir: "…".into(), files }.to_string();
-    let mut all: Vec<String> = [Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text().to_string(), s.step().to_string()]).collect();
+    let mut all: Vec<String> = [Scope::Checking, Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text(), s.step()]).filter(|t| !t.is_empty()).map(String::from).collect();
     all.extend([
         crate::update::ready_text("…", "…"),
         crate::update::failed_text("…"),

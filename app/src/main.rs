@@ -123,10 +123,10 @@ async fn run() -> ExitCode {
         }
     };
     let host = local.url();
-    let link = network.link();
     if ui::windowed() {
-        // The Card shows the LAN link with Copy; its button opens the Host page again.
-        ui::links(&link, &host);
+        // The Card's button opens the Host page again; its Viewer link comes with the Reach, once
+        // the checks end (issue #63), never the LAN's beforehand.
+        ui::links("", &host);
         console::open_browser(&host);
     } else {
         let _ = events.send(Event::HostPage { url: host });

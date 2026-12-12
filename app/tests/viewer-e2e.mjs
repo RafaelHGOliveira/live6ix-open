@@ -7,7 +7,7 @@
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
 // app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
 // SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
-// - the App prints the viewer link, on this PC's LAN address, and nothing answers without the
+// - the App's checked Reach holds the viewer link on this PC's LAN address, and nothing answers without the
 //   Link secret or with a wrong one;
 // - a Viewer watches with under a second of delay in its jitter buffer, a proxy for sub-second
 //   latency on a LAN (no clock is shared with the capture);
@@ -37,7 +37,7 @@ const line = (type) => new Promise((resolve) => (printed[type] ? resolve(printed
 createInterface({ input: app.stdout }).on('line', (text) => {
   if (!text.startsWith('event ')) return;
   const event = JSON.parse(text.slice('event '.length));
-  if (printed[event.type]) return;
+  if (printed[event.type] || (event.type === 'reach' && !event.checks)) return; // the Reach once checked
   printed[event.type] = event.url ?? event;
   lines.get(event.type)?.(printed[event.type]);
 });
@@ -66,7 +66,10 @@ const playing = (page) => page.waitForFunction(() => {
 const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
 try {
   const host = new URL(await within(STEP_MS * 6, line('host_page'), 'host_page line'));
-  const link = new URL(await within(STEP_MS * 6, line('link'), 'link line'));
+  // The LAN link, among the checked Reach's links: the `link` line is the internet one when a Path
+  // holds, and no link is printed while the checks run (issue #63).
+  const reach = await within(STEP_MS * 6, line('reach'), 'reach line');
+  const link = new URL(reach.links.find((l) => l.path === 'lan').url);
   assert.notEqual(link.hostname, '127.0.0.1', 'the LAN link names this PC on the network');
   const secret = link.pathname.slice(1);
   assert.match(secret, /^[a-z2-7]{26}$/, 'a 130-bit Link secret');
