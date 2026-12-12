@@ -38,8 +38,8 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime")
 }
 
-/// Where the Update manifest and the Release zip are read (issues #37, #64): this repo's GitHub
-/// Pages and GitHub releases, or one server for both, SCREEN_SHARE_UPDATES, in development.
+/// Where the Update manifest and the Release zip are read (issues #37, #64): this repo's `updates`
+/// branch and GitHub releases, or one server for both, SCREEN_SHARE_UPDATES, in development.
 fn updates() -> (String, String) {
     match std::env::var("SCREEN_SHARE_UPDATES") {
         Ok(base) => (base.clone(), base),

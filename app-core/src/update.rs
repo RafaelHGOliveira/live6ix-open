@@ -1,5 +1,5 @@
 //! Auto-update (spec 2026-10-07-auto-update-design.md, 4; issue #37, ADR 0004): the OS-neutral
-//! part. At launch the App reads the Update manifest on this repo's GitHub Pages (issue #64), checks
+//! part. At launch the App reads the Update manifest on this repo's `updates` branch (issue #64), checks
 //! its Ed25519 signature, downloads the Release zip it names from its GitHub release, checks its SHA-256, takes the App,
 //! `ffmpeg.exe` and `mediamtx.exe` out of it and swaps all three (`swap`), rolling every one back
 //! when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
@@ -11,9 +11,9 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// This repo's GitHub Pages, which serves the Update manifest (issue #64), and its GitHub releases,
+/// This repo's `updates` branch, which holds the Update manifest (issue #64), and its GitHub releases,
 /// which carry the Release zips: the only places the App reads updates from (ADR 0004).
-pub const MANIFESTS: &str = "https://rafaelhgoliveira.github.io/live6ix-open";
+pub const MANIFESTS: &str = "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates";
 pub const RELEASES: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases";
 pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest";
 /// A placeholder: a key made for the snapshot of live6ix whose private half was thrown away, so no
@@ -135,7 +135,8 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::builder().read_timeout(READ_TIMEOUT).build().expect("http client")
 }
 
-/// The Update manifest under `base` (MANIFESTS), which the Pages workflow publishes once its zip is.
+/// The Update manifest under `base` (MANIFESTS), which `release.mjs announce` commits once its zip
+/// is public.
 pub fn manifest_url(base: &str, os: &str) -> String {
     format!("{base}/version-{os}.json")
 }
@@ -707,7 +708,7 @@ mod tests {
 
     #[test]
     fn updates_come_from_this_repo_s_github_releases_only() {
-        assert_eq!(manifest_url(MANIFESTS, "windows"), "https://rafaelhgoliveira.github.io/live6ix-open/version-windows.json");
+        assert_eq!(manifest_url(MANIFESTS, "windows"), "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json");
         let offer = Offer { version: Version(0, 6, 0), sha256: "a".repeat(64), file: "Live6ix-0.6.0.zip".into(), size: None };
         assert_eq!(zip_url(RELEASES, &offer), "https://github.com/RafaelHGOliveira/live6ix-open/releases/download/v0.6.0/Live6ix-0.6.0.zip");
         assert!(DOWNLOAD_PAGE.starts_with(RELEASES));

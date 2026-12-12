@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
-import { MANIFEST, REPO, UPDATES_BRANCH, appKey, checkZip, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
+import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -40,27 +40,31 @@ function setup({ encrypted } = {}) {
   };
   const calls = [];
   const { query, asked } = github();
-  const env = { pins: { ffmpeg: sha256(ffmpeg), mediamtxZip: sha256(mediamtxZip) }, appPublicKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {}, dryRun: false };
-  return { dir, opts, env, calls, asked, source, done: () => rmSync(dir, { recursive: true, force: true }) };
+  // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
+  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source), mediamtxZip: sha256(mediamtxZip) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
+  return { dir, opts, env, calls, asked, source, privateKey, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-// gh's answers, stubbed: `source` is FFmpeg's source release as `gh release view --json` gives it
-// (none by default), `branch` the `updates` branch's head (none by default); every other API call
-// (a tree, a commit, a ref) answers a made-up sha.
-function github({ source = null, branch = null } = {}) {
+// gh's answers, stubbed: `releases` maps a tag to the release `gh release view --json` gives (none
+// by default), `branch` is the `updates` branch's head and `current` the manifest on it (none by
+// default); every other API call (a tree, a commit, a ref) answers a made-up sha.
+function github({ releases = {}, branch = null, current = null } = {}) {
   const asked = [];
   const query = (args, input) => {
     asked.push({ args, input });
-    if (args[0] === 'release') return source && JSON.stringify(source);
+    if (args[0] === 'release') return releases[args[2]] ? JSON.stringify(releases[args[2]]) : null;
+    if (args[1].includes('/contents/')) return current;
     if (args.length === 2) return branch && JSON.stringify({ object: { sha: branch } });
     return JSON.stringify({ sha: `sha${asked.length}` });
   };
   return { query, asked };
 }
 
+const writes = (asked) => asked.filter((q) => q.args.includes('-X'));
+
 const TAG = `ffmpeg-${readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim()}`;
 
-test('a dry run assembles the zip, signs a manifest the App verifies, and uploads nothing', async () => {
+test('--no-upload assembles the zip, signs a manifest the App verifies, and uploads nothing', async () => {
   const { opts, env, calls, done } = setup();
   try {
     const out = await release(opts, env);
@@ -92,7 +96,7 @@ test('the upload is a draft release unless --publish', async () => {
   }
 });
 
-test('the upload goes in order: the source release, the manifest on the updates branch, then the zip alone', async () => {
+test('the upload creates the source release first, then the zip\'s release with the zip alone; the updates branch waits for announce', async () => {
   const { opts, env, calls, asked, source, done } = setup();
   try {
     const out = await release({ ...opts, upload: true }, env);
@@ -102,14 +106,9 @@ test('the upload goes in order: the source release, the manifest on the updates 
     assert.ok(calls[0].includes('--prerelease') && calls[0].includes('--latest=false'), 'never Latest');
     assert.equal(calls[0].at(-1), join(opts.ffmpegSource, 'ffmpeg-source.tar'));
     assert.deepEqual(calls[1], out.args);
-    // The manifest, as the one file of the updates branch's first commit, before the zip's release.
-    const tree = asked.find((q) => q.args.includes(`repos/${REPO}/git/trees`));
-    assert.deepEqual(JSON.parse(tree.input).tree, [{ path: MANIFEST, mode: '100644', type: 'blob', content: readFileSync(out.manifest, 'utf8') }]);
-    const commit = asked.find((q) => q.args.includes(`repos/${REPO}/git/commits`));
-    assert.deepEqual(JSON.parse(commit.input).parents, [], 'a branch of its own');
-    const ref = asked.find((q) => q.args.includes(`repos/${REPO}/git/refs`));
-    assert.equal(JSON.parse(ref.input).ref, `refs/heads/${UPDATES_BRANCH}`);
-    // And FFMPEG-SOURCE.txt names that release and the tar's hash.
+    assert.equal(out.args.at(-1), out.zip);
+    assert.ok(!asked.some((q) => q.args[0] === 'api'), 'nothing touches the updates branch');
+    // FFMPEG-SOURCE.txt names that release and the tar's hash.
     const pointer = readZip(readFileSync(out.zip)).get('FFMPEG-SOURCE.txt').toString();
     assert.ok(pointer.includes(`/releases/download/${TAG}/ffmpeg-source.tar`) && pointer.includes(sha256(source)), pointer);
   } finally {
@@ -120,34 +119,56 @@ test('the upload goes in order: the source release, the manifest on the updates 
 test('a second release reuses the source release when it carries the same tar, and refuses another', async () => {
   const { opts, env, calls, source, done } = setup();
   try {
-    const same = github({ source: { isDraft: false, isPrerelease: true, assets: [{ name: 'ffmpeg-source.tar', digest: `sha256:${sha256(source)}` }] }, branch: 'abc' });
+    const carrying = (digest, more = {}) => ({ isDraft: false, isPrerelease: true, assets: [{ name: 'ffmpeg-source.tar', digest }], ...more });
+    const same = github({ releases: { [TAG]: carrying(`sha256:${sha256(source)}`) } });
     await release({ ...opts, upload: true }, { ...env, query: same.query });
     assert.equal(calls.length, 1, 'only the zip\'s release');
-    const commit = same.asked.find((q) => q.args.includes(`repos/${REPO}/git/commits`));
-    assert.deepEqual(JSON.parse(commit.input).parents, ['abc'], 'on top of the updates branch');
-    assert.ok(same.asked.some((q) => q.args.includes('PATCH') && q.args.includes(`repos/${REPO}/git/refs/heads/${UPDATES_BRANCH}`)));
     for (const [what, found] of [
-      ['another tar', { isDraft: false, isPrerelease: true, assets: [{ name: 'ffmpeg-source.tar', digest: `sha256:${'0'.repeat(64)}` }] }],
+      ['another tar', carrying(`sha256:${'0'.repeat(64)}`)],
       ['no tar', { isDraft: false, isPrerelease: true, assets: [] }],
-      ['a draft', { isDraft: true, isPrerelease: true, assets: [{ name: 'ffmpeg-source.tar', digest: `sha256:${sha256(source)}` }] }],
+      ['a draft', carrying(`sha256:${sha256(source)}`, { isDraft: true })],
+      ['not a pre-release', carrying(`sha256:${sha256(source)}`, { isPrerelease: false })],
     ]) {
       calls.length = 0;
-      const other = github({ source: found });
-      await assert.rejects(release({ ...opts, upload: true }, { ...env, query: other.query }), /source release .*not uploading/, what);
+      await assert.rejects(release({ ...opts, upload: true }, { ...env, query: github({ releases: { [TAG]: found } }).query }), /source release .*not uploading/, what);
       assert.deepEqual(calls, [], `${what}: nothing uploaded`);
-      assert.ok(!other.asked.some((q) => q.args[0] === 'api'), `${what}: no manifest put`);
     }
   } finally {
     done();
   }
 });
 
-test('a dry run\'s manifest (a test key) never reaches the updates branch', async () => {
+test('the tar must be the repo\'s pin, wherever the artifacts come from; a placeholder pin refuses', async () => {
+  const { opts, env, calls, done } = setup();
+  try {
+    // A tar from another build, with its own matching .sha256 next to it: it used to pass.
+    const other = Buffer.from('the source of another build');
+    writeFileSync(join(opts.ffmpegSource, 'ffmpeg-source.tar'), other);
+    writeFileSync(join(opts.ffmpegSource, 'ffmpeg-source.tar.sha256'), `${sha256(other)}  ffmpeg-source.tar\n`);
+    await assert.rejects(release({ ...opts, upload: true }, env), /ffmpeg-source\.tar is .*app\/ffmpeg\/ffmpeg-source\.tar\.sha256/);
+    assert.equal(existsSync(join(opts.work, MANIFEST)), false, 'nothing signed');
+    await assert.rejects(release({ ...opts, upload: true }, { ...env, pins: { ...env.pins, source: SOURCE_PIN_PLACEHOLDER } }), /is the placeholder: pin the tar/);
+    assert.deepEqual(calls, [], 'nothing uploaded');
+    // The repo's own pin file: a placeholder until a CI run's tar is pinned, or a SHA-256.
+    const pin = readFileSync(join(ROOT, 'app', 'ffmpeg', 'ffmpeg-source.tar.sha256'), 'utf8').trim().split(/\s+/);
+    assert.deepEqual(pin.slice(1), ['ffmpeg-source.tar']);
+    assert.ok(pin[0] === SOURCE_PIN_PLACEHOLDER || /^[0-9a-f]{64}$/.test(pin[0]), pin[0]);
+  } finally {
+    done();
+  }
+});
+
+test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, never touches the source release, and refuses --publish', async () => {
   const { opts, env, calls, asked, done } = setup();
   try {
-    const out = await release({ ...opts, upload: true }, { ...env, dryRun: true });
-    assert.deepEqual(calls.at(-1), out.args, 'the draft release still goes up');
-    assert.ok(!asked.some((q) => q.args[0] === 'api'), 'the updates branch untouched');
+    const dry = { ...env, shippedKey: 'ab'.repeat(32) };
+    await assert.rejects(release({ ...opts, upload: true, publish: true }, dry), /dry run .*never publishes/);
+    assert.deepEqual(calls, [], 'nothing went up');
+    const out = await release({ ...opts, upload: true }, dry);
+    assert.equal(out.dryRun, true);
+    assert.deepEqual(calls, [out.args], 'the draft alone');
+    assert.ok(out.args.includes('--draft'));
+    assert.deepEqual(asked, [], 'the source release was not even looked at');
   } finally {
     done();
   }
@@ -158,6 +179,78 @@ test('--attach-manifest also attaches the manifest to the release, for the Apps 
   try {
     const out = await release({ ...opts, attachManifest: true }, env);
     assert.deepEqual(out.args.slice(-2), [out.zip, out.manifest]);
+  } finally {
+    done();
+  }
+});
+
+// A release's zip as GitHub describes it, from the zip and manifest a run wrote.
+const published = (out, more = {}) => {
+  const zipBytes = readFileSync(out.zip);
+  return { isDraft: false, assets: [{ name: 'Live6ix-1.2.3.zip', digest: `sha256:${sha256(zipBytes)}`, size: zipBytes.length }], ...more };
+};
+
+test('announce commits the manifest as the only file of the updates branch once the release is published with its zip', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const text = readFileSync(out.manifest, 'utf8');
+    // The first announce: the branch doesn't exist yet.
+    const first = github({ releases: { 'v1.2.3': published(out) } });
+    announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: first.query, log: () => {} });
+    const [tree, commit, ref] = writes(first.asked);
+    assert.deepEqual(tree.args.slice(0, 4), ['api', '-X', 'POST', `repos/${REPO}/git/trees`]);
+    assert.deepEqual(JSON.parse(tree.input), { tree: [{ path: MANIFEST, mode: '100644', type: 'blob', content: text }] }, 'one file, no base tree');
+    assert.deepEqual(JSON.parse(commit.input).parents, [], 'a branch of its own');
+    assert.deepEqual([ref.args[2], JSON.parse(ref.input).ref], ['POST', `refs/heads/${UPDATES_BRANCH}`]);
+    // Then on top of it, over an older version's manifest.
+    const next = github({ releases: { 'v1.2.3': published(out) }, branch: 'abc', current: JSON.stringify({ version: '1.2.2' }) });
+    announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: next.query, log: () => {} });
+    const [, commit2, ref2] = writes(next.asked);
+    assert.deepEqual(JSON.parse(commit2.input).parents, ['abc']);
+    assert.deepEqual(ref2.args.slice(2, 4), ['PATCH', `repos/${REPO}/git/refs/heads/${UPDATES_BRANCH}`]);
+  } finally {
+    done();
+  }
+});
+
+test('announce refuses, writing nothing, unless the release is published with the very zip the manifest names', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const zipBytes = readFileSync(out.zip);
+    const cases = [
+      ['no release', {}, /no release v1\.2\.3/],
+      ['a draft', { 'v1.2.3': published(out, { isDraft: true }) }, /still a draft/],
+      ['no zip', { 'v1.2.3': { isDraft: false, assets: [] } }, /carries no Live6ix-1\.2\.3\.zip/],
+      ['a rebuilt zip', { 'v1.2.3': published(out, { assets: [{ name: 'Live6ix-1.2.3.zip', digest: `sha256:${'1'.repeat(64)}`, size: zipBytes.length }] }) }, /but the manifest names/],
+      ['another size', { 'v1.2.3': published(out, { assets: [{ name: 'Live6ix-1.2.3.zip', digest: `sha256:${sha256(zipBytes)}`, size: zipBytes.length + 1 }] }) }, /but the manifest names/],
+    ];
+    for (const [what, releases, message] of cases) {
+      const gh = github({ releases });
+      assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query }), message, what);
+      assert.deepEqual(writes(gh.asked), [], `${what}: nothing written`);
+    }
+    // A newer version already announced.
+    const ahead = github({ releases: { 'v1.2.3': published(out) }, current: JSON.stringify({ version: '1.10.0' }) });
+    assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: ahead.query }), /already announces 1\.10\.0/);
+    assert.deepEqual(writes(ahead.asked), []);
+    // Another version's manifest.
+    assert.throws(() => announce({ version: '1.2.4', manifestPath: out.manifest }, { shippedKey: env.shippedKey, query: github().query }), /not 1\.2\.4/);
+  } finally {
+    done();
+  }
+});
+
+test('announce never takes a manifest signed with a test key: a dry run never announces', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, { ...env, shippedKey: 'ab'.repeat(32) });
+    assert.equal(out.dryRun, true);
+    const gh = github({ releases: { 'v1.2.3': published(out) } });
+    // Against UPDATE_KEY's own key (the repo's): the throwaway key's signature doesn't verify.
+    assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { query: gh.query }), /isn't signed with UPDATE_KEY's key a5d95852/);
+    assert.deepEqual(gh.asked, [], 'GitHub not even asked');
   } finally {
     done();
   }
