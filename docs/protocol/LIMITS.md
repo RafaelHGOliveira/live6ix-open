@@ -23,7 +23,7 @@ The App serves the Host page itself, with no live-control: `app-core/src/local.r
 | host → App | `configure`, `start`, `stop`, `refresh_inventory`, `save_replay`, `choose_clips_folder`, `visible`, `quit`. A `configure` that doesn't parse gets `rejected`; any other message is ignored. `visible` is combined over every Host page (a page is visible from its `hello`): the session hears visible while any page is, and only when that changes |
 | App → host | `inventory`, `state` (with `connected: true`: the App is the server), `count`, `viewers`, `stats`, `thumbnail`, `replay_result`; at End stream, `ended` with `reason: "app_closed"`, then close 1000 |
 | One message | 1 MiB |
-| App → host, also | `link` (`link.json`): the LAN viewer link, for the link field and its Copy; kept for a page that joins later |
+| App → host, also | `link` (`link.json`): the link to send, the internet Path's when one holds, else the LAN's; and `reach` (`reach*.json`), who can watch with its links. Both are kept for a page that joins later. The Host page's link field and Copy follow `reach` only: empty while the checks run (`reach-checking.json`, issue #63) |
 
 ## The App's network listener (issue #27)
 

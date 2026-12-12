@@ -95,6 +95,9 @@ test('while the checks run the link field is empty and Copy copies nothing', () 
   const reach = fixture('reach-checking');
   assert.deepEqual(reachLines(reach), { text: 'Checking who can watch…', step: '', link: '' });
   assert.ok(page.includes("if (!$('link').value) return;"), 'Copy acts on an empty field');
+  // A reload replays the kept `link` (a LAN one from before) and then `reach`: only `reach` may
+  // fill the field, or the old link shows beside "Checking who can watch…".
+  assert.ok(!/m\.type === 'link'/.test(page), 'page.js fills the link field from `link` too');
 });
 
 // Issue #34: the core's reach::Scope gives each Reach text its next step; the page shows it as sent.

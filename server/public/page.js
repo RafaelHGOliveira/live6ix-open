@@ -699,7 +699,7 @@ function hostMode(key) {
   drawTitle();
   const BITRATE_HELP = $('bitrate-help').textContent; // index.html's note, put back after a warning
   const KEYFRAME_HELP = $('adv-keyframe-help').textContent;
-  $('link').value = ''; // the App's `link` (link.json) fills it: the network listener's, not this one's
+  $('link').value = ''; // the App's `reach` (reach.json) fills it: the network listener's, not this one's
   const previewVideo = $('preview');
   const previewStream = new MediaStream();
   previewVideo.srcObject = previewStream;
@@ -1330,8 +1330,7 @@ function hostMode(key) {
     if (m.type === 'hello_ok') {
       chat.online(true);
       if (document.hidden) ctl.send({ type: 'visible', visible: false }); // the server starts every host as visible
-    } else if (m.type === 'link') $('link').value = m.url;
-    else if (m.type === 'reach') { // who can watch (reach.json), by the link: none while the checks run
+    } else if (m.type === 'reach') { // who can watch (reach.json) and the link field, its only source: none while the checks run
       const lines = reachLines(m);
       $('link').value = lines.link;
       $('reach').textContent = lines.text;

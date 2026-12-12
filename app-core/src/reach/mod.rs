@@ -364,10 +364,10 @@ impl Reach {
             let mut media_on = media_on;
             loop {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
+                // `hold` leaves the Reach Checking when it returns for a new network.
                 if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
                     return;
                 }
-                tx.send_replace(State::checking());
             }
         });
         Reach { state, media: Arc::new(media), quit, task }
@@ -464,6 +464,16 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
             _ = quitting.changed() => return true,
         };
     }
+    // The network changed during the checks: their links would name the old one. Start over, still
+    // Checking, with nothing published.
+    let now = (settings.lan)();
+    if now != *lan {
+        if let Some(h) = held {
+            h.remove(g).await;
+        }
+        *lan = now;
+        return false;
+    }
     let lan_link = link(*lan, ports.network, secret);
     let punched_link = punched.as_ref().map(|_| Link { path: Path::Punched, url: punched_link(&settings.rendezvous, secret, key) });
     let publish = |held: &Option<mapped::Held>| {
@@ -485,6 +495,9 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
             _ = tokio::time::sleep(settings.every) => {
                 let now = (settings.lan)();
                 if now != *lan {
+                    // Checking at once: the old links stop being offered before the old router's
+                    // mappings are removed, which may wait on it.
+                    tx.send_replace(State::checking());
                     *lan = now;
                     break false;
                 }
@@ -657,6 +670,22 @@ mod tests {
         assert_eq!(moved.checks.unwrap().verdict, Verdict::PublicIpv4);
         reach.stop().await;
         assert!(state.changed().await.is_err(), "nothing runs after stop");
+    }
+
+    static SWITCHED: AtomicU32 = AtomicU32::new(0xc0a8_0114);
+
+    #[tokio::test]
+    async fn a_network_change_during_the_checks_never_publishes_the_old_lan_link() {
+        let (_a, stun) = stand_ins::silent().await;
+        let (_b, ssdp) = stand_ins::silent().await;
+        let (_c, nat_pmp) = stand_ins::silent().await;
+        let s = Settings { lan: || Ipv4Addr::from(SWITCHED.load(Ordering::Relaxed)), ..settings(vec![stun.to_string()], ssdp, nat_pmp) };
+        let reach = Reach::start(PORTS, SECRET.into(), s);
+        // The silent checks take `wait`: the PC moves to another network meanwhile.
+        SWITCHED.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
+        let state = checked(&reach).await;
+        assert_eq!(state.lan_link(), Some(format!("http://10.0.0.5:8190/{SECRET}").as_str()), "never the old network's link");
+        reach.stop().await;
     }
 
     #[tokio::test]
