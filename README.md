@@ -70,3 +70,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - **Made with Slint.** The App's window is built with [Slint](https://slint.dev), under its Royalty-free License 2.0, which asks for this badge:
 
   <a href="https://slint.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="server/public/made-with-slint-dark.svg"><img alt="#MadeWithSlint" src="server/public/made-with-slint-light.svg"></picture></a>
+
+## Support
+
+<a href="https://buymeacoffee.com/rafaelh9six"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" width="150"></a>
