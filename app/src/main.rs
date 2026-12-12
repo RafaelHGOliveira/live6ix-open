@@ -38,10 +38,13 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime")
 }
 
-/// Where the Update manifest and the Release zip are read (issue #37): this repo's GitHub releases,
-/// or SCREEN_SHARE_UPDATES in development.
-fn updates() -> String {
-    std::env::var("SCREEN_SHARE_UPDATES").unwrap_or_else(|_| update::RELEASES.into())
+/// Where the Update manifest and the Release zip are read (issues #37, #64): this repo's GitHub
+/// Pages and GitHub releases, or one server for both, SCREEN_SHARE_UPDATES, in development.
+fn updates() -> (String, String) {
+    match std::env::var("SCREEN_SHARE_UPDATES") {
+        Ok(base) => (base.clone(), base),
+        Err(_) => (update::MANIFESTS.into(), update::RELEASES.into()),
+    }
 }
 
 /// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg and
@@ -58,7 +61,8 @@ async fn run() -> ExitCode {
     ui::header();
     // Auto-update spec 4.1: before the Job Object, so the reopened app starts clean. Release builds
     // only.
-    update::run::<Windows>(&updates()).await;
+    let (manifests, releases) = updates();
+    update::run::<Windows>(&manifests, &releases).await;
     let renamed = std::env::current_exe().ok().and_then(|exe| restart::rename_legacy(&exe));
     if let Some(renamed) = &renamed {
         ui::step(&format!("The app is now {}", renamed.display()));

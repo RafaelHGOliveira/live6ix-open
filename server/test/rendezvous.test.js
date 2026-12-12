@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { schnorr } from '../public/noble-secp256k1.js';
 import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, mediaPost, hex } from '../public/rendezvous.js';
-import { build, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
+import { build, liveManifest, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
 import { fixture } from './helpers.js';
 
 const SECRET = 'abcdefghijklmnopqrstuvwxyz';
@@ -254,4 +254,21 @@ test('the Pages workflow runs by hand or on a published release, never on a push
   assert.ok(!/\bpush:|pull_request|schedule:/.test(on), on);
   assert.match(workflow, /node scripts\/build-rendezvous\.mjs --out _site/);
   assert.match(workflow, /actions\/deploy-pages@/);
+  // The Update manifest (#64): from the updates branch, through the build's --manifest.
+  assert.match(workflow, /contents\/version-windows\.json\?ref=updates/);
+  assert.match(workflow, /build-rendezvous\.mjs --out _site --manifest /);
+});
+
+test('the Pages site serves the Update manifest only once the zip it names is public', async () => {
+  const manifest = `${JSON.stringify({ version: '0.6.1', sha256: 'a'.repeat(64), file: 'Live6ix-0.6.1.zip', size: 1, signature: 'b'.repeat(128) }, null, 2)}\n`;
+  const asked = [];
+  const answer = (status) => async (url, init) => { asked.push({ url, init }); return new Response(status === 206 ? 'P' : 'Not Found', { status }); };
+  assert.equal(await liveManifest(manifest, answer(206)), manifest, 'public: served as it is');
+  assert.equal(asked[0].url, 'https://github.com/RafaelHGOliveira/live6ix-open/releases/download/v0.6.1/Live6ix-0.6.1.zip');
+  assert.equal(asked[0].init.headers.Range, 'bytes=0-0', 'one byte, not the whole zip');
+  assert.equal(await liveManifest(manifest, answer(404)), null, 'a draft\'s zip is not public');
+  assert.equal(await liveManifest(manifest, async () => { throw new Error('offline'); }), null, 'no answer');
+  for (const bad of ['', 'not json', '{}', JSON.stringify({ version: '0.6.1', file: '../x.zip' }), JSON.stringify({ version: 'v1', file: 'a.zip' })]) {
+    assert.equal(await liveManifest(bad, answer(206)), null, bad);
+  }
 });

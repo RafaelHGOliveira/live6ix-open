@@ -2,6 +2,8 @@
 # deployed to this repo's GitHub Pages, which the Punched path's links point at. It runs by hand or
 # when a release is published, never on a plain push: Pages is enabled only when the repo goes
 # public at the first release (#40), and until then the tests use a local relay and loopback.
+# The same site serves the Update manifest the App reads (issue #64): version-windows.json of the
+# `updates` branch, published only once the zip it names is public.
 name: rendezvous-pages
 on:
   workflow_dispatch:
@@ -24,7 +26,11 @@ jobs:
         with:
           node-version: 22
       - run: node --test server/test/*.test.js
-      - run: node scripts/build-rendezvous.mjs --out _site
+      # The manifest from the `updates` branch through the API (no cache), when there is one.
+      - run: gh api "repos/${{ github.repository }}/contents/version-windows.json?ref=updates" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/version-windows.json" || rm -f "$RUNNER_TEMP/version-windows.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: node scripts/build-rendezvous.mjs --out _site --manifest "$RUNNER_TEMP/version-windows.json"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
