@@ -11,7 +11,7 @@
 // app/Cargo.toml), holds exactly ZIP_FILES at its root: the App and its two siblings, the license
 // with its additional permission, the third-party notices, FFmpeg's own LICENSE.txt (its GPL and
 // the notices of what it links), and a pointer to FFmpeg's Corresponding Source: `ffmpeg-source.tar`
-// on its own release, `ffmpeg-<app/ffmpeg/release.txt>` (issue #64), with its SHA-256. The same
+// on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
 // artifacts give the same zip, byte for byte (fixed dates). Checking the artifacts' hashes is the
 // release script's (#39).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,9 +28,11 @@ export const ZIP_FILES = ['Live6ix.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.
 export const zipName = (version) => `Live6ix-${version}.zip`;
 
 // FFmpeg's version as the build names it (app/ffmpeg/release.txt), and the tag of the release that
-// carries its Corresponding Source: one per FFmpeg build, shared by every Live6ix release that ships it.
+// carries its Corresponding Source, the tar of SHA-256 `hash`: one per FFmpeg build, shared by every
+// Live6ix release that ships it. The hash's first 12 digits tell apart two builds of one version (a
+// new patch, a new toolchain), so a new build never meets an older build's release.
 export const ffmpegVersion = () => readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim();
-export const sourceTag = (ffmpeg = ffmpegVersion()) => `ffmpeg-${ffmpeg}`;
+export const sourceTag = (hash, ffmpeg = ffmpegVersion()) => `ffmpeg-${ffmpeg}-${hash.slice(0, 12)}`;
 
 // FFMPEG-SOURCE.txt: where ffmpeg-source.tar is, `source` = { tag, sha256 }.
 export function sourcePointer({ tag, sha256 }) {
@@ -130,6 +132,10 @@ export function assemble({ app, ffmpeg, ffmpegLicense, mediamtx, source, version
   return { path, sums };
 }
 
+// MAJOR.MINOR.PATCH as the App writes it back (update.rs parses each part as a u32 and prints it):
+// no leading zero, nothing past u32, so the tag checked here is the tag the App downloads from.
+export const isVersion = (v) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(`${v}`) && `${v}`.split('.').every((n) => Number(n) <= 0xffffffff);
+
 export const appVersion = () => readFileSync(join(ROOT, 'app', 'Cargo.toml'), 'utf8').match(/^version = "(\d+\.\d+\.\d+)"$/m)[1];
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -137,12 +143,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   const version = arg('--version') ?? appVersion();
   try {
-    if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
+    if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
     const tar = arg('--ffmpeg-source');
     if (!tar || !existsSync(tar)) throw new Error(`--ffmpeg-source (ffmpeg-source.tar): ${tar ?? 'no ffmpeg-source.tar'} does not exist`);
+    const hash = sha256(readFileSync(tar));
     const { path, sums } = assemble({
       app: arg('--app'), ffmpeg: arg('--ffmpeg'), ffmpegLicense: arg('--ffmpeg-license'), mediamtx: arg('--mediamtx'), version,
-      source: { tag: sourceTag(), sha256: sha256(readFileSync(tar)) },
+      source: { tag: sourceTag(hash), sha256: hash },
       out: resolve(arg('--out') ?? join(ROOT, 'build', 'release')),
     });
     console.log(sums.join('\n'));

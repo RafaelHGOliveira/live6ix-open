@@ -88,9 +88,10 @@ test('the zip holds exactly the App, both siblings, the licenses, the notices an
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
       assert.deepEqual(entries.get(name), readFileSync(join(ROOT, name)), name);
     }
-    // FFmpeg's source is on its own release (#64), named after app/ffmpeg/release.txt, with its hash.
+    // FFmpeg's source is on its own release (#64), named after app/ffmpeg/release.txt and the tar's
+    // hash (two builds of one version never share it), with that hash.
     const pointer = entries.get('FFMPEG-SOURCE.txt').toString();
-    const tag = `ffmpeg-${readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim()}`;
+    const tag = `ffmpeg-${readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim()}-${sha(files.source).slice(0, 12)}`;
     assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/download/${tag}/ffmpeg-source.tar`), pointer);
     assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/tag/${tag}`), pointer);
     assert.ok(pointer.includes(`SHA-256 ${sha(files.source)}`), pointer);

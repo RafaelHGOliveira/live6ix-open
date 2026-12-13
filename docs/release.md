@@ -9,7 +9,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only: the Ap
 4. assemble the Release zip (`scripts/release-zip.mjs`);
 5. sign the Update manifest, `version-windows.json`, into the work folder;
 6. upload (issue #64):
-   - `ffmpeg-source.tar` to FFmpeg's own source release, `ffmpeg-<app/ffmpeg/release.txt>`. This release is a pre-release, so it never becomes Latest. The script creates it when it's missing, and otherwise checks that it already carries the same tar;
+   - `ffmpeg-source.tar` to FFmpeg's own source release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, first 12 digits>`. This release is a pre-release, so it never becomes Latest. The hash in its tag gives each FFmpeg build its own release, so a new build (a new patch, a new toolchain) never meets the tar an older zip points to. The script creates it when it's missing, and otherwise checks that it already carries the same tar;
    - the zip alone to the release `v<version>`, a draft by default;
 7. once Rafael has published that draft, `announce` commits the manifest as the only file of the `updates` branch.
 
@@ -31,7 +31,10 @@ It refuses to upload when the source release already exists but doesn't carry th
 - the manifest isn't signed with `UPDATE_KEY`'s own key (a dry run's never is);
 - the release `v<version>` doesn't exist or is still a draft;
 - the release doesn't carry the zip the manifest names, with GitHub's SHA-256 and the size the manifest gives (a zip rebuilt after signing);
+- the release carries a `version-windows.json` (0.6.1's, `--attach-manifest`) that isn't this manifest;
 - the `updates` branch already announces a newer version.
+
+It reads the branch's head, checks the manifest at that commit, and moves the branch only by a fast forward from it. If anything moved the branch in between (another `announce`), GitHub refuses and nothing changes: run it again. It fails, and never says "Announced", when GitHub doesn't confirm the branch is at the new commit.
 
 ## What you need
 
@@ -77,10 +80,10 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs --app app\target\release\Live6ix.exe --run <run id> --key <path>\live6ix-update-key.pem
    ```
 
-   It asks for the key's passphrase, downloads both FFmpeg artifacts and MediaMTX, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`. `--mediamtx-zip <zip>` takes MediaMTX's zip already downloaded.
+   It asks for the key's passphrase, downloads both FFmpeg artifacts and MediaMTX, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`. `--mediamtx-zip <zip>` takes MediaMTX's zip already downloaded.
 
    **0.6.1 only: add `--attach-manifest`, and publish 0.6.1 as Latest.** The Apps of 0.6.0 read the manifest from the Latest release (`releases/latest/download/version-windows.json`), not from the `updates` branch. So 0.6.1's release must carry it too, and must be the Latest release, which publishing a draft makes it by default. Those Apps then update to 0.6.1, which reads the `updates` branch. Later releases leave the flag out. Once 0.6.2 is Latest, a 0.6.0 App that didn't update while 0.6.1 was Latest finds no manifest any more, and only a manual download moves it.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip` (two for 0.6.1, with `version-windows.json`), and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip` (two for 0.6.1, with `version-windows.json`), and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet. For 0.6.1 only, the 0.6.0 Apps hear of it from the release's own manifest.
 7. **Announce** it from the repo's root:
 
@@ -118,7 +121,7 @@ Do this before the first real release, and again whenever this procedure changes
    ```
 
    Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`. Then check that it refuses: edit one byte of `$t\work\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again with `--ffmpeg-exe "$t\work\ci\ffmpeg-exe" --ffmpeg-source "$t\work\ci\ffmpeg-source"` in place of `--run`. It must stop with "ffmpeg.exe is … says …" and sign nothing.
-4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with the zip alone. The key isn't `UPDATE_KEY`'s own, so the script treats the run as a dry run: it uses the local tar only and never creates or changes the FFmpeg source release, and it refuses `--publish`. Never run `announce` for a dry run. It would refuse anyway, because the manifest isn't signed with `UPDATE_KEY`'s key.
+4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with the zip alone. The key isn't `UPDATE_KEY`'s own, so the script treats the run as a dry run: it uses the local tar only and never creates or changes the FFmpeg source release, it refuses `--publish`, and it uploads only as a `0.0.x`, a tag no real release has. Delete the draft when you're done. Never run `announce` for a dry run. It would refuse anyway, because the manifest isn't signed with `UPDATE_KEY`'s key.
 5. **The update, locally** (optional, while the repo is private): copy `$t\work\Live6ix-0.0.1.zip`'s three exes into a new folder, then build an older App with `version = "0.0.0"` and the same `LIVE6IX_UPDATE_KEY`, and put its `Live6ix.exe` in that folder in place of the new one. Serve `$t\work` on `http://127.0.0.1:8000` with the paths the App asks for:
 
    ```powershell
