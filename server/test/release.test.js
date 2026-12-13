@@ -169,6 +169,10 @@ test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0
     // A real release's tag (the App's own version, by default): its draft could be published as one.
     await assert.rejects(release({ ...opts, upload: true }, dry), /uploads only as 0\.0\.x, never as 1\.2\.3/);
     assert.deepEqual(calls, [], 'nothing went up');
+    // Nor does --no-upload print the command that would upload it as one.
+    const said = [];
+    await release(opts, { ...dry, log: (s) => said.push(s) });
+    assert.ok(said.some((s) => /uploads only as 0\.0\.x, never as 1\.2\.3/.test(s)) && !said.some((s) => s.includes('gh release create')), said.join('\n'));
     const out = await release({ ...opts, version: '0.0.1', upload: true }, dry);
     assert.equal(out.dryRun, true);
     assert.deepEqual(calls, [out.args], 'the draft alone');

@@ -310,7 +310,9 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open Live6ix.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the zip's ffmpeg.exe (GPL) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
   const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
-  if (opts.upload === false) {
+  if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {
+    log(`Not uploaded (--no-upload). A dry run uploads only as 0.0.x, never as ${version}: no upload command to give`);
+  } else if (opts.upload === false) {
     log(`Not uploaded (--no-upload). To upload: ${dryRun ? '' : `ffmpeg-source.tar to the pre-release ${sourceRef.tag} (created if missing), then `}${command}`);
   } else {
     if (dryRun) log(`A dry run (a test key): the source release ${sourceRef.tag} stays as it is`);
