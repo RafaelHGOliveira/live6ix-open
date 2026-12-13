@@ -4,6 +4,8 @@
 //   node scripts/release.mjs --app <Live6ix.exe> --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
 //                            [--mediamtx-zip <zip>] [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish]
+//                            [--attach-manifest]
+//   node scripts/release.mjs announce --version <x.y.z> [--manifest <version-windows.json>]
 //   node scripts/release.mjs public-key --key <update key .pem>
 //
 //  2. Fetches FFmpeg: the `ffmpeg-exe` and `ffmpeg-source` artifacts of a run of
@@ -11,8 +13,9 @@
 //     --ffmpeg-source already hold them. Fetches MediaMTX: app/mediamtx.json's official zip (or
 //     --mediamtx-zip), and takes its mediamtx.exe.
 //  3. Checks every SHA-256: ffmpeg.exe against its artifact's ffmpeg.exe.sha256 and the repo's pin
-//     app/ffmpeg/ffmpeg.exe.sha256, ffmpeg-source.tar against its .sha256, MediaMTX's zip against
-//     app/mediamtx.json. Any difference stops here.
+//     app/ffmpeg/ffmpeg.exe.sha256, ffmpeg-source.tar against its .sha256 and the repo's pin
+//     app/ffmpeg/ffmpeg-source.tar.sha256 (a placeholder until one is set, which it refuses),
+//     MediaMTX's zip against app/mediamtx.json. Any difference stops here.
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless every file in it has the hash it was checked
 //     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
@@ -20,8 +23,23 @@
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
 //     for the build of a dry run), and the --app exe must hold it, as the hex string update.rs
 //     decodes at launch. The key is never copied, printed or sent anywhere.
-//  6. Uploads the zip, the manifest and ffmpeg-source.tar to the GitHub release v<version>, a draft
-//     unless --publish (`gh release create`). --no-upload stops before, printing the command.
+//  6. Uploads (issue #64): ffmpeg-source.tar to FFmpeg's own source release,
+//     ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>, a pre-release that is never Latest, created when missing and
+//     otherwise checked to carry the same tar (it refuses when it doesn't); then the zip alone to
+//     the GitHub release v<version>, a draft unless --publish (`gh release create`).
+//     --attach-manifest also attaches the manifest to that release, for the Apps of 0.6.0, which read
+//     it from the Latest release. --no-upload stops before both, printing what it would do. The
+//     manifest stays in the work folder: nothing here touches the `updates` branch.
+//
+// A dry run is a run whose key isn't UPDATE_KEY's own (LIVE6IX_UPDATE_KEY's test key): it refuses
+// --publish and never touches the source release, so only its draft goes up, and only as a 0.0.x.
+//
+// `announce` (step 7), once Rafael has published the draft: refuses unless the manifest verifies
+// with UPDATE_KEY's own key, the release v<version> is published, its zip asset is the one the
+// manifest names (GitHub's own SHA-256 and the size), a manifest it carries is this one, and the
+// `updates` branch announces nothing newer; then commits the manifest as the only file of that
+// branch, where the App reads it (raw.githubusercontent.com, update::MANIFESTS), moving the branch
+// only by a fast forward from the head it checked.
 //
 // Nothing in CI reads this script or the key (server/test/release.test.js checks the workflows).
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
@@ -31,12 +49,16 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { ZIP_FILES, appVersion, assemble, sourcePointer, zipName } from './release-zip.mjs';
+import { ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const REPO = 'RafaelHGOliveira/live6ix-open';
 export const OS = 'windows';
 export const MANIFEST = `version-${OS}.json`;
+// The branch that holds the signed manifest the App reads: one file, no history of the code.
+export const UPDATES_BRANCH = 'updates';
+// What app/ffmpeg/ffmpeg-source.tar.sha256 holds until the tar of a CI run is pinned (docs/release.md).
+export const SOURCE_PIN_PLACEHOLDER = 'placeholder';
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -62,7 +84,7 @@ export function manifestVerifies(text, publicKey) {
 }
 
 // The key the App verifies manifests with: LIVE6IX_UPDATE_KEY when set (the App was built with it),
-// else the `None` arm of update.rs's UPDATE_KEY.
+// else the `None` arm of update.rs's UPDATE_KEY, the shipped key (`appKey({})`).
 export function appKey(env = process.env) {
   if (env.LIVE6IX_UPDATE_KEY) return env.LIVE6IX_UPDATE_KEY.toLowerCase();
   const source = readFileSync(join(ROOT, 'app-core', 'src', 'update.rs'), 'utf8');
@@ -142,17 +164,76 @@ export async function loadKey(path, ask = askPassphrase) {
 
 const gh = (args) => execFileSync('gh', args, { stdio: 'inherit' });
 
+// gh's output, or null when gh says what was asked for is not there. Only a lookup may take null for
+// "not there": a write goes through `wrote`.
+function ghQuery(args, input) {
+  try {
+    return execFileSync('gh', args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (e) {
+    if (/not found|HTTP 404/i.test(`${e.stderr}`)) return null;
+    throw new Error(`gh ${args.join(' ')}: ${`${e.stderr}`.trim() || e.message}`);
+  }
+}
+
+// FFmpeg's source release `tag`: created with the tar when missing, else checked to carry the same
+// tar (GitHub's own SHA-256 of the asset). Refuses a release with another tar, or none.
+export function sourceRelease(tag, tarPath, hash, { exec, query, log }) {
+  const found = query(['release', 'view', tag, '-R', REPO, '--json', 'assets,isDraft,isPrerelease']);
+  if (found === null) {
+    const notes = `The Corresponding Source of FFmpeg ${ffmpegVersion()} (ffmpeg-source.tar, SHA-256 ${hash}), the ffmpeg.exe of the Live6ix release zips whose FFMPEG-SOURCE.txt names this release. Its README.md says how to rebuild ffmpeg.exe from it. Not a Live6ix release: download Live6ix from the Latest release.\n`;
+    exec(['release', 'create', tag, '-R', REPO, '--title', `FFmpeg ${ffmpegVersion()} source (${hash.slice(0, 12)})`, '--notes', notes, '--prerelease', '--latest=false', tarPath]);
+    log(`Created the source release ${tag}`);
+    return;
+  }
+  const release = JSON.parse(found);
+  const asset = release.assets.find((a) => a.name === 'ffmpeg-source.tar');
+  if (!asset) throw new Error(`the source release ${tag} has no ffmpeg-source.tar: not uploading`);
+  if (asset.digest !== `sha256:${hash}`) throw new Error(`the source release ${tag}'s ffmpeg-source.tar is ${asset.digest}, not the sha256:${hash} checked here: not uploading`);
+  if (release.isDraft || !release.isPrerelease) throw new Error(`the source release ${tag} must be a published pre-release: not uploading`);
+  log(`The source release ${tag} already carries this ffmpeg-source.tar`);
+}
+
+// A write to GitHub's API, parsed: never null, as a 404 here means the write didn't happen.
+function wrote(query, method, path, body) {
+  const out = query(['api', '-X', method, `repos/${REPO}/${path}`, '--input', '-'], JSON.stringify(body));
+  if (out === null) throw new Error(`${method} ${path}: GitHub found nothing there (did the ${UPDATES_BRANCH} branch go?): not announced`);
+  return JSON.parse(out);
+}
+
+// The manifest as the one file of the `updates` branch, on top of `parent` (the head whose manifest
+// announce checked), or as the branch's first commit. The ref moves only from `parent` itself, a fast
+// forward: if another announce moved it meanwhile, GitHub refuses, and nothing changes.
+function putManifest(manifest, version, parent, { query }) {
+  const tree = wrote(query, 'POST', 'git/trees', { tree: [{ path: MANIFEST, mode: '100644', type: 'blob', content: manifest }] }).sha;
+  const commit = wrote(query, 'POST', 'git/commits', { message: `Update manifest for v${version}`, tree, parents: parent ? [parent] : [] }).sha;
+  let ref;
+  try {
+    ref = parent
+      ? wrote(query, 'PATCH', `git/refs/heads/${UPDATES_BRANCH}`, { sha: commit, force: false })
+      : wrote(query, 'POST', 'git/refs', { ref: `refs/heads/${UPDATES_BRANCH}`, sha: commit });
+  } catch (e) {
+    throw new Error(`${e.message}\nThe ${UPDATES_BRANCH} branch moved since announce read it (another announce?): nothing changed. Run announce again.`);
+  }
+  if (ref.object?.sha !== commit) throw new Error(`the ${UPDATES_BRANCH} branch is at ${ref.object?.sha}, not ${commit}: check it before announcing again`);
+  return commit;
+}
+
+const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-${version}`));
+
 // Steps 2 to 6. `opts`: app, key (path), run or ffmpegExe + ffmpegSource (dirs), mediamtxZip,
-// version, work, upload (default true), publish. `pins` and `appPublicKey` replace the repo's for
-// tests; `exec` runs gh; `build` assembles the zip.
-export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = console.log, build = assemble } = {}) {
+// version, work, upload (default true), publish, attachManifest. `pins`, `appPublicKey` (the key
+// the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
+// runs gh, `query` runs it for its output (null: not found); `build` assembles the zip.
+export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, log = console.log, build = assemble } = {}) {
   const version = opts.version ?? appVersion();
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
+  if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
   const tag = `v${version}`;
-  const work = resolve(opts.work ?? join(ROOT, 'build', `release-${version}`));
+  const work = workDir(version, opts.work);
   mkdirSync(work, { recursive: true });
   const mediamtxPin = JSON.parse(readFileSync(join(ROOT, 'app', 'mediamtx.json'), 'utf8'));
-  pins = pins ?? { ffmpeg: pinned(readFileSync(join(ROOT, 'app', 'ffmpeg', 'ffmpeg.exe.sha256'), 'utf8')), mediamtxZip: mediamtxPin.sha256 };
+  const pin = (name) => pinned(readFileSync(join(ROOT, 'app', 'ffmpeg', name), 'utf8'));
+  pins = pins ?? { ffmpeg: pin('ffmpeg.exe.sha256'), source: pin('ffmpeg-source.tar.sha256'), mediamtxZip: mediamtxPin.sha256 };
+  if (!/^[0-9a-f]{64}$/.test(pins.source)) throw new Error(`app/ffmpeg/ffmpeg-source.tar.sha256 is the ${pins.source === SOURCE_PIN_PLACEHOLDER ? 'placeholder' : `"${pins.source}", not a SHA-256`}: pin the tar of the FFmpeg run first (docs/release.md, step 2)`);
 
   // The key first: no download is worth making with a key the App would refuse.
   const key = await loadKey(opts.key, ask);
@@ -161,6 +242,11 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
   const app = read(opts.app, '--app');
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
+  // A test key: a dry run, whose draft is the only thing that goes up.
+  const dryRun = have !== (shippedKey ?? appKey({}));
+  if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
+  // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
+  if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: add --version 0.0.1, or --no-upload`);
 
   // 2. Fetch.
   let { ffmpegExe, ffmpegSource } = opts;
@@ -189,6 +275,7 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   const sourcePath = join(ffmpegSource, 'ffmpeg-source.tar');
   const source = read(sourcePath, 'ffmpeg-source.tar');
   same('ffmpeg-source.tar', sha256(source), pinned(read(`${sourcePath}.sha256`, 'ffmpeg-source.tar.sha256').toString()), 'ffmpeg-source.tar.sha256');
+  same('ffmpeg-source.tar', sha256(source), pins.source, 'app/ffmpeg/ffmpeg-source.tar.sha256');
   same(`MediaMTX's zip`, sha256(mediamtxZip), pins.mediamtxZip, 'app/mediamtx.json');
   const mediamtx = readZip(mediamtxZip).get('mediamtx.exe');
   if (!mediamtx) throw new Error("MediaMTX's zip has no mediamtx.exe");
@@ -196,7 +283,8 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   writeFileSync(mediamtxPath, mediamtx);
 
   // 4. Assemble.
-  const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), mediamtx: mediamtxPath, version, out: work });
+  const sourceRef = { tag: sourceTag(sha256(source)), sha256: sha256(source) };
+  const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), mediamtx: mediamtxPath, source: sourceRef, version, out: work });
 
   // 5. Check what the zip carries, then sign.
   const zip = readFileSync(zipPath);
@@ -205,7 +293,7 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
     'ffmpeg.exe': sha256(ffmpeg),
     'mediamtx.exe': sha256(mediamtx),
     'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
-    'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(version))),
+    'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(sourceRef))),
   };
   for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) expected[name] = sha256(readFileSync(join(ROOT, name)));
   if (Object.keys(expected).sort().join() !== [...ZIP_FILES].sort().join()) throw new Error('release.mjs and release-zip.mjs disagree on the zip\'s files');
@@ -214,20 +302,66 @@ export async function release(opts, { pins, appPublicKey, exec = gh, ask, log = 
   if (!manifestVerifies(manifest, wanted)) throw new Error('the manifest just signed does not verify');
   const manifestPath = join(work, MANIFEST);
   writeFileSync(manifestPath, manifest);
-  for (const [name, bytes] of [[zipName(version), zip], ['ffmpeg-source.tar', source]]) log(`${sha256(bytes)}  ${name}`);
+  for (const [name, hash] of [[zipName(version), sha256(zip)], ['ffmpeg-source.tar', sourceRef.sha256]]) log(`${hash}  ${name}`);
   log(`Signed ${manifestPath}`);
 
-  // 6. Upload.
+  // 6. Upload: the source first (the zip points at it), then the zip. The manifest waits for announce.
   const notes = join(work, 'notes.md');
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open Live6ix.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nffmpeg-source.tar is the Corresponding Source of the zip's ffmpeg.exe (GPL).\n`);
-  const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, manifestPath, sourcePath];
-  if (opts.upload === false) {
-    log(`Not uploaded (--no-upload). To upload: gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open Live6ix.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the zip's ffmpeg.exe (GPL) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
+  const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
+  if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {
+    log(`Not uploaded (--no-upload). A dry run uploads only as 0.0.x, never as ${version}: no upload command to give`);
+  } else if (opts.upload === false) {
+    log(`Not uploaded (--no-upload). To upload: ${dryRun ? '' : `ffmpeg-source.tar to the pre-release ${sourceRef.tag} (created if missing), then `}${command}`);
   } else {
+    if (dryRun) log(`A dry run (a test key): the source release ${sourceRef.tag} stays as it is`);
+    else sourceRelease(sourceRef.tag, sourcePath, sourceRef.sha256, { exec, query, log });
     exec(args);
-    log(`Uploaded to the ${opts.publish ? 'published' : 'draft'} release ${tag}`);
+    log(`Uploaded to the ${opts.publish ? 'published' : 'draft'} release ${tag}. Once it is published: node scripts/release.mjs announce --version ${version}`);
   }
-  return { zip: zipPath, manifest: manifestPath, args };
+  return { zip: zipPath, manifest: manifestPath, args, dryRun };
+}
+
+const semver = (v) => v.split('.').map(Number);
+const newer = (a, b) => { const [x, y] = [semver(a), semver(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+
+// Step 7: the manifest of v<version> (the work folder's, or `manifestPath`) on the `updates` branch,
+// once its release is published with the very zip it names. `shippedKey` replaces UPDATE_KEY's for
+// tests; `query` runs gh for its output.
+export function announce({ version, manifestPath, work }, { shippedKey, query = ghQuery, log = console.log } = {}) {
+  if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
+  const path = manifestPath ?? join(workDir(version, work), MANIFEST);
+  const text = read(path, 'the manifest').toString();
+  const m = JSON.parse(text);
+  if (m.version !== version || m.file !== zipName(version)) throw new Error(`${path} is for ${m.version} (${m.file}), not ${version}: not announcing`);
+  const key = shippedKey ?? appKey({});
+  let verifies = false;
+  try {
+    verifies = manifestVerifies(text, key);
+  } catch {
+    // A signature that isn't hex, or no key: it doesn't verify.
+  }
+  if (!verifies) throw new Error(`${path} isn't signed with UPDATE_KEY's key ${key} (a dry run's?): not announcing`);
+  const found = query(['release', 'view', `v${version}`, '-R', REPO, '--json', 'isDraft,assets']);
+  if (found === null) throw new Error(`there is no release v${version}: not announcing`);
+  const release = JSON.parse(found);
+  if (release.isDraft) throw new Error(`v${version} is still a draft: publish it, then announce`);
+  const asset = release.assets.find((a) => a.name === m.file);
+  if (!asset) throw new Error(`v${version} carries no ${m.file}: not announcing`);
+  if (asset.digest !== `sha256:${m.sha256}` || asset.size !== m.size) throw new Error(`v${version}'s ${m.file} is ${asset.digest} (${asset.size} bytes), but the manifest names sha256:${m.sha256} (${m.size} bytes): not announcing`);
+  // A release with --attach-manifest (0.6.1, for the Apps of 0.6.0): the manifest it carries is this one.
+  const attached = release.assets.find((a) => a.name === MANIFEST);
+  if (attached && attached.digest !== `sha256:${sha256(text)}`) throw new Error(`v${version}'s ${MANIFEST} is ${attached.digest}, not ${path} (sha256:${sha256(text)}): not announcing`);
+  // The head first, then the manifest at that very commit, which the new commit goes on top of.
+  const head = query(['api', `repos/${REPO}/git/ref/heads/${UPDATES_BRANCH}`]);
+  const parent = head === null ? null : JSON.parse(head).object.sha;
+  const current = parent && query(['api', `repos/${REPO}/contents/${MANIFEST}?ref=${parent}`, '-H', 'Accept: application/vnd.github.raw']);
+  const was = current ? JSON.parse(current).version : null;
+  if (was && newer(was, version)) throw new Error(`the ${UPDATES_BRANCH} branch already announces ${was}, newer than ${version}: not announcing`);
+  const commit = putManifest(text, version, parent, { query });
+  log(`Announced ${version} (${commit}): every App from 0.6.1 on offers it at its next launch, within the few minutes raw.githubusercontent.com caches the old one`);
+  return commit;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -239,10 +373,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(publicHex(await loadKey(arg('--key'))));
       process.exit(0);
     }
+    if (args[0] === 'announce') {
+      announce({ version: arg('--version'), manifestPath: arg('--manifest'), work: arg('--work') });
+      process.exit(0);
+    }
     await release({
       app: arg('--app'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
       mediamtxZip: arg('--mediamtx-zip'), version: arg('--version'), work: arg('--work'),
-      upload: !args.includes('--no-upload'), publish: args.includes('--publish'),
+      upload: !args.includes('--no-upload'), publish: args.includes('--publish'), attachManifest: args.includes('--attach-manifest'),
     });
   } catch (e) {
     console.error(`release: ${e.message}`);

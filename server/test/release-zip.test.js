@@ -56,6 +56,8 @@ function artifacts() {
   writeFileSync(join(dir, 'ci artifact', 'ffmpeg.exe'), files.ffmpeg);
   writeFileSync(join(dir, 'ci artifact', 'LICENSE.txt'), files.license);
   writeFileSync(join(dir, 'mediamtx.exe'), files.mediamtx);
+  files.source = Buffer.from('ffmpeg source tar');
+  writeFileSync(join(dir, 'ci artifact', 'ffmpeg-source.tar'), files.source);
   return { dir, files };
 }
 
@@ -63,6 +65,7 @@ const artifactArgs = (dir) => [
   '--app', join(dir, 'Live6ix.exe'),
   '--ffmpeg', join(dir, 'ci artifact', 'ffmpeg.exe'),
   '--ffmpeg-license', join(dir, 'ci artifact', 'LICENSE.txt'),
+  '--ffmpeg-source', join(dir, 'ci artifact', 'ffmpeg-source.tar'),
   '--mediamtx', join(dir, 'mediamtx.exe'),
   '--out', join(dir, 'out'),
 ];
@@ -85,9 +88,14 @@ test('the zip holds exactly the App, both siblings, the licenses, the notices an
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
       assert.deepEqual(entries.get(name), readFileSync(join(ROOT, name)), name);
     }
+    // FFmpeg's source is on its own release (#64), named after app/ffmpeg/release.txt and the tar's
+    // hash (two builds of one version never share it), with that hash.
     const pointer = entries.get('FFMPEG-SOURCE.txt').toString();
-    assert.match(pointer, /https:\/\/github\.com\/RafaelHGOliveira\/live6ix-open\/releases\/download\/v1\.2\.3\/ffmpeg-source\.tar/);
-    assert.match(pointer, /https:\/\/github\.com\/RafaelHGOliveira\/live6ix-open\/releases\/tag\/v1\.2\.3/);
+    const tag = `ffmpeg-${readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim()}-${sha(files.source).slice(0, 12)}`;
+    assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/download/${tag}/ffmpeg-source.tar`), pointer);
+    assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/tag/${tag}`), pointer);
+    assert.ok(pointer.includes(`SHA-256 ${sha(files.source)}`), pointer);
+    assert.doesNotMatch(pointer, /v1\.2\.3/, 'not on the Live6ix release');
     // Every file's SHA-256, then the zip's, as sha256sum prints them.
     const lines = r.stdout.trim().split('\n');
     for (const [name, bytes] of entries) assert.ok(lines.includes(`${sha(bytes)}  ${name}`), `${name} in\n${r.stdout}`);

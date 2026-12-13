@@ -16,6 +16,8 @@ permissions:
   id-token: write
 jobs:
   build:
+    # FFmpeg's source pre-releases (ffmpeg-*, issue #64) change nothing the page holds.
+    if: ${{ !startsWith(github.event.release.tag_name, 'ffmpeg-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

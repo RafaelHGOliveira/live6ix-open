@@ -1,6 +1,6 @@
 //! Auto-update (spec 2026-10-07-auto-update-design.md, 4; issue #37, ADR 0004): the OS-neutral
-//! part. At launch the App reads the Update manifest of this repo's latest GitHub release, checks
-//! its Ed25519 signature, downloads the Release zip it names, checks its SHA-256, takes the App,
+//! part. At launch the App reads the Update manifest on this repo's `updates` branch (issue #64), checks
+//! its Ed25519 signature, downloads the Release zip it names from its GitHub release, checks its SHA-256, takes the App,
 //! `ffmpeg.exe` and `mediamtx.exe` out of it and swaps all three (`swap`), rolling every one back
 //! when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
 //! from `P: Platform`.
@@ -11,7 +11,9 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// This repo's GitHub releases: the only place the App reads updates from (ADR 0004).
+/// This repo's `updates` branch, which holds the Update manifest (issue #64), and its GitHub releases,
+/// which carry the Release zips: the only places the App reads updates from (ADR 0004).
+pub const MANIFESTS: &str = "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates";
 pub const RELEASES: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases";
 pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest";
 /// A placeholder: a key made for the snapshot of live6ix whose private half was thrown away, so no
@@ -133,10 +135,10 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::builder().read_timeout(READ_TIMEOUT).build().expect("http client")
 }
 
-/// The Update manifest of the latest release under `base` (RELEASES): GitHub redirects
-/// `latest/download/<asset>` to that asset of the newest release.
+/// The Update manifest under `base` (MANIFESTS), which `release.mjs announce` commits once its zip
+/// is public.
 pub fn manifest_url(base: &str, os: &str) -> String {
-    format!("{base}/latest/download/version-{os}.json")
+    format!("{base}/version-{os}.json")
 }
 
 /// The Release zip `offer` names, on its own release `v<version>`.
@@ -342,17 +344,18 @@ async fn fetch(client: &reqwest::Client, url: &str, dest: &Path, sha256: &str, s
 
 /// Spec 4: on open, before anything else. Returns when the app goes on as it is; a successful
 /// update does not return (the process exits). Release builds only.
-pub async fn run<P: Platform>(base: &str) {
+/// `manifests` (MANIFESTS) serves the manifest, `releases` (RELEASES) the zips.
+pub async fn run<P: Platform>(manifests: &str, releases: &str) {
     if cfg!(debug_assertions) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
-    update::<P>(&client(), base, &P::update_target(&exe), std::env::var(UPDATED_FROM).ok(), UPDATE_KEY).await;
+    update::<P>(&client(), manifests, releases, &P::update_target(&exe), std::env::var(UPDATED_FROM).ok(), UPDATE_KEY).await;
 }
 
 /// `run` for the exe at `exe`. `updated_from` (UPDATED_FROM): this process is the restart into an
 /// update, which says so and checks nothing: one update per launch (spec 4.4).
-pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Path, updated_from: Option<String>, key: &str) {
+pub async fn update<P: Platform>(client: &reqwest::Client, manifests: &str, releases: &str, exe: &Path, updated_from: Option<String>, key: &str) {
     let pid = std::process::id();
     for (_, file) in swaps(exe, pid) {
         cleanup(&file.target);
@@ -362,7 +365,7 @@ pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Pat
         return ui.step(&format!("Updated from {from} to {}", P::VERSION));
     }
     let current = Version::parse(P::VERSION).expect("the crate version is MAJOR.MINOR.PATCH");
-    let Some(offer) = check(client, base, P::OS, current, key).await else { return };
+    let Some(offer) = check(client, manifests, P::OS, current, key).await else { return };
     let available = offer.version.to_string();
     let asked = available.clone();
     let yes = tokio::task::spawn_blocking(move || P::ui().ask_update(P::VERSION, &asked)).await.unwrap_or(false);
@@ -371,7 +374,7 @@ pub async fn update<P: Platform>(client: &reqwest::Client, base: &str, exe: &Pat
     }
     ui.step(&format!("Downloading {available}…"));
     let progress = |percent: u8| ui.download(&available, percent);
-    let files = match stage(client, base, &offer, exe, pid, progress).await {
+    let files = match stage(client, releases, &offer, exe, pid, progress).await {
         Ok(files) => files,
         Err(e) => return ui.warn(&failed_text(&e)),
     };
@@ -705,7 +708,7 @@ mod tests {
 
     #[test]
     fn updates_come_from_this_repo_s_github_releases_only() {
-        assert_eq!(manifest_url(RELEASES, "windows"), "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest/download/version-windows.json");
+        assert_eq!(manifest_url(MANIFESTS, "windows"), "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json");
         let offer = Offer { version: Version(0, 6, 0), sha256: "a".repeat(64), file: "Live6ix-0.6.0.zip".into(), size: None };
         assert_eq!(zip_url(RELEASES, &offer), "https://github.com/RafaelHGOliveira/live6ix-open/releases/download/v0.6.0/Live6ix-0.6.0.zip");
         assert!(DOWNLOAD_PAGE.starts_with(RELEASES));
@@ -922,10 +925,10 @@ mod tests {
         let (base, requests) = counting(manifest.into_bytes()).await;
         let dir = scratch("once");
         let exe = dir.join("Live6ix.exe");
-        update::<TestPlatform>(&client(), &base, &exe, Some("7.6.0".into()), &key).await;
+        update::<TestPlatform>(&client(), &base, &base, &exe, Some("7.6.0".into()), &key).await;
         assert_eq!(requests.load(Ordering::SeqCst), 0, "no check after the restart");
         assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l == "step: Updated from 7.6.0 to 7.7.7"));
-        update::<TestPlatform>(&client(), &base, &exe, None, &key).await;
+        update::<TestPlatform>(&client(), &base, &base, &exe, None, &key).await;
         assert_eq!(requests.load(Ordering::SeqCst), 1, "a fresh launch reads the manifest");
         assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l == "ask_update: 7.7.7 8.0.0"), "and asks (the test UI says no)");
         only(&dir, &[]);

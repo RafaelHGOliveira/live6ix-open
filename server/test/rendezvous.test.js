@@ -252,6 +252,8 @@ test('the Pages workflow runs by hand or on a published release, never on a push
   assert.match(on, /workflow_dispatch:/);
   assert.match(on, /release:\n\s+types: \[published\]/);
   assert.ok(!/\bpush:|pull_request|schedule:/.test(on), on);
+  // Not on FFmpeg's source pre-releases (#64); by hand, tag_name is empty and it runs.
+  assert.ok(workflow.includes("if: ${{ !startsWith(github.event.release.tag_name, 'ffmpeg-') }}"));
   assert.match(workflow, /node scripts\/build-rendezvous\.mjs --out _site/);
   assert.match(workflow, /actions\/deploy-pages@/);
 });
