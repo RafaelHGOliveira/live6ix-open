@@ -253,7 +253,7 @@ pub struct Swap {
 /// entry it comes from and where it is staged (`new_path`).
 pub fn swaps(exe: &Path, pid: u32) -> Vec<(&'static str, Swap)> {
     let dir = exe.parent().unwrap_or(Path::new(""));
-    [("Live6ix.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
+    [("live6ix-open.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
         .into_iter()
         .map(|(entry, target)| (entry, Swap { new: new_path(&target, pid), target }))
         .collect()
@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn the_test_platform_updates_the_exe_itself() {
         use crate::platform::{testing::TestPlatform, Platform};
-        assert_eq!(TestPlatform::update_target(Path::new("/x/Live6ix.exe")), PathBuf::from("/x/Live6ix.exe"));
+        assert_eq!(TestPlatform::update_target(Path::new("/x/live6ix-open.exe")), PathBuf::from("/x/live6ix-open.exe"));
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -722,7 +722,7 @@ mod tests {
     /// The App and its siblings in a fresh folder with "old <name>", and each staged as "new <name>".
     fn installed(name: &str) -> (PathBuf, PathBuf, Vec<Swap>) {
         let dir = scratch(name);
-        let exe = dir.join("Live6ix.exe");
+        let exe = dir.join("live6ix-open.exe");
         let files: Vec<Swap> = swaps(&exe, 42).into_iter().map(|(_, s)| s).collect();
         for f in &files {
             let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
@@ -743,10 +743,10 @@ mod tests {
         let files = swaps(&exe, 42);
         let names: Vec<(&str, PathBuf, PathBuf)> = files.into_iter().map(|(e, s)| (e, s.target, s.new)).collect();
         assert_eq!(names, [
-            ("Live6ix.exe", exe.clone(), dir.join("Live6ix (1).exe.42.new")),
+            ("live6ix-open.exe", exe.clone(), dir.join("Live6ix (1).exe.42.new")),
             ("ffmpeg.exe", dir.join("ffmpeg.exe"), dir.join("ffmpeg.exe.42.new")),
             ("mediamtx.exe", dir.join("mediamtx.exe"), dir.join("mediamtx.exe.42.new")),
-        ], "the running exe keeps its name; the zip's Live6ix.exe goes there");
+        ], "the running exe keeps its name; the zip's live6ix-open.exe goes there");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -774,12 +774,12 @@ mod tests {
             assert_eq!(text(&f.target), format!("old {n}"), "{n} back in place");
             assert!(!old_path(&f.target).exists(), "{n}: no .old left");
         }
-        assert_eq!((text(&files[0].new), text(&files[1].new)), ("new Live6ix.exe".into(), "new ffmpeg.exe".into()), "staged again, for cleanup");
+        assert_eq!((text(&files[0].new), text(&files[1].new)), ("new live6ix-open.exe".into(), "new ffmpeg.exe".into()), "staged again, for cleanup");
         // The middle one fails: the first goes back, the last was never touched.
         let (dir2, _, files) = installed("rollback-middle");
         std::fs::remove_file(&files[1].target).unwrap();
         assert!(matches!(swap(&files), Err(Failed::Untouched(_))));
-        assert_eq!((text(&files[0].target), text(&files[2].target)), ("old Live6ix.exe".into(), "old mediamtx.exe".into()));
+        assert_eq!((text(&files[0].target), text(&files[2].target)), ("old live6ix-open.exe".into(), "old mediamtx.exe".into()));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&dir2).unwrap();
     }
@@ -803,12 +803,12 @@ mod tests {
     #[test]
     fn cleanup_takes_a_zip_left_by_an_earlier_run() {
         let dir = scratch("zip-cleanup");
-        let exe = dir.join("Live6ix.exe");
+        let exe = dir.join("live6ix-open.exe");
         std::fs::write(zip_path(&exe, 7), b"half a zip").unwrap();
-        std::fs::write(dir.join("Live6ix.exe.notes.zip"), b"not ours").unwrap();
+        std::fs::write(dir.join("live6ix-open.exe.notes.zip"), b"not ours").unwrap();
         cleanup(&exe);
         assert!(!zip_path(&exe, 7).exists());
-        assert!(dir.join("Live6ix.exe.notes.zip").exists());
+        assert!(dir.join("live6ix-open.exe.notes.zip").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -834,13 +834,13 @@ mod tests {
         let zip = release_zip();
         let base = serve("200 OK", zip.clone(), true, false, None).await;
         let dir = scratch("stage");
-        let exe = dir.join("Live6ix.exe");
+        let exe = dir.join("live6ix-open.exe");
         let files = stage(&client(), &base, &offer_for(&zip), &exe, 42, |_| {}).await.unwrap();
-        assert_eq!(files.iter().map(|f| f.new.clone()).collect::<Vec<_>>(), [dir.join("Live6ix.exe.42.new"), dir.join("ffmpeg.exe.42.new"), dir.join("mediamtx.exe.42.new")]);
+        assert_eq!(files.iter().map(|f| f.new.clone()).collect::<Vec<_>>(), [dir.join("live6ix-open.exe.42.new"), dir.join("ffmpeg.exe.42.new"), dir.join("mediamtx.exe.42.new")]);
         assert_eq!(text(&files[1].new), "ffmpeg.exe of the fixture\n");
         assert_eq!(text(&files[2].new), "mediamtx.exe of the fixture\n");
-        assert_eq!(text(&files[0].new), "Live6ix.exe of the fixture\n".repeat(100));
-        only(&dir, &["Live6ix.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
+        assert_eq!(text(&files[0].new), "live6ix-open.exe of the fixture\n".repeat(100));
+        only(&dir, &["live6ix-open.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -851,7 +851,7 @@ mod tests {
         let dir = scratch("stage-hash");
         let mut offer = offer_for(&zip);
         offer.sha256 = sha(b"another zip");
-        assert_eq!(stage(&client(), &base, &offer, &dir.join("Live6ix.exe"), 42, |_| {}).await.unwrap_err(), "checksum mismatch");
+        assert_eq!(stage(&client(), &base, &offer, &dir.join("live6ix-open.exe"), 42, |_| {}).await.unwrap_err(), "checksum mismatch");
         only(&dir, &[]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -861,7 +861,7 @@ mod tests {
         let zip = release_zip();
         let base = serve_truncated(zip.clone()).await;
         let dir = scratch("stage-truncated");
-        assert!(stage(&client(), &base, &offer_for(&zip), &dir.join("Live6ix.exe"), 42, |_| {}).await.is_err());
+        assert!(stage(&client(), &base, &offer_for(&zip), &dir.join("live6ix-open.exe"), 42, |_| {}).await.is_err());
         only(&dir, &[]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -878,7 +878,7 @@ mod tests {
         };
         let base = serve("200 OK", zip.clone(), true, false, None).await;
         let dir = scratch("stage-incomplete");
-        assert_eq!(stage(&client(), &base, &offer_for(&zip), &dir.join("Live6ix.exe"), 42, |_| {}).await.unwrap_err(), "mediamtx.exe is not in the zip");
+        assert_eq!(stage(&client(), &base, &offer_for(&zip), &dir.join("live6ix-open.exe"), 42, |_| {}).await.unwrap_err(), "mediamtx.exe is not in the zip");
         only(&dir, &[]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -924,7 +924,7 @@ mod tests {
         let (manifest, key) = signed("test", "8.0.0", &"a".repeat(64), "Live6ix-8.0.0.zip");
         let (base, requests) = counting(manifest.into_bytes()).await;
         let dir = scratch("once");
-        let exe = dir.join("Live6ix.exe");
+        let exe = dir.join("live6ix-open.exe");
         update::<TestPlatform>(&client(), &base, &base, &exe, Some("7.6.0".into()), &key).await;
         assert_eq!(requests.load(Ordering::SeqCst), 0, "no check after the restart");
         assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l == "step: Updated from 7.6.0 to 7.7.7"));

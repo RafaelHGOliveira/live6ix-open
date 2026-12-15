@@ -4,10 +4,10 @@
 // capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
 //
 //   npm install --no-save playwright ws && npx playwright install chromium
-//   node app/tests/rendezvous-e2e.mjs [path\to\Live6ix.exe]
+//   node app/tests/rendezvous-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
-// app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
 // SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. Nothing leaves the PC: the relay,
 // the STUN server and the page are on 127.0.0.1, and the App's config (a temporary one,
 // SCREEN_SHARE_CONFIG) names them. It checks that:
@@ -31,7 +31,7 @@ import { chromium } from 'playwright';
 import { WebSocketServer } from 'ws';
 import { build } from '../../scripts/build-rendezvous.mjs';
 
-const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.exe', import.meta.url));
+const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-open.exe', import.meta.url));
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 const within = (ms, promise, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`no ${what} in ${ms} ms`)), ms))]);

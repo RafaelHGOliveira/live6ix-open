@@ -1,6 +1,6 @@
 # Files that what the App ships leaves out, taken from its sources: URL (a file in a package's
 # tarball after #), its SHA-256, then the file under app/notices/upstream/, in a folder named after
-# what ships it: a crate Live6ix.exe links, or the MediaMTX app/mediamtx.json pins.
+# what ships it: a crate live6ix-open.exe links, or the MediaMTX app/mediamtx.json pins.
 # A crate's comes from its repository at the commit its package was published from
 # (.cargo_vcs_info.json). aws-lc-sys's comes from aws-lc-rs at that commit (its NOTICE) and from
 # AWS-LC at the commit aws-lc-rs pins as its aws-lc submodule, cd481c2, whose files are those its

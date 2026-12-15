@@ -84,7 +84,7 @@ THE SOFTWARE.
 
 `app/assets/livesix.png` was generated with OpenAI's gpt-image on 2026-10-09 (OpenAI Media Service API), as its C2PA manifest says; the file keeps that manifest, and this script fails if it goes. Its other sizes, `app/assets/livesix.ico` and `app-core/assets/livesix-256.png`, and the page images `server/public/favicon-32.png`, `server/public/favicon-48.png` and `server/public/apple-touch-icon.png` carry no manifest.
 
-## Rust crates linked into Live6ix.exe
+## Rust crates linked into live6ix-open.exe
 
 314 crates, for x86_64-pc-windows-msvc.
 

@@ -2,10 +2,10 @@
 // way the Host page drives it. Windows only (real capture, FFmpeg and MediaMTX): it does not run in
 // the Linux suite.
 //
-//   node app/tests/host-page-e2e.mjs [path\to\Live6ix.exe]
+//   node app/tests/host-page-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later (its WebSocket), a built App (`cargo build` in app/; default
-// app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
 // SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
 // - the App prints the Host page's address, on 127.0.0.1, and serves the page there;
 // - the listener refuses the same port on every other address of this PC;
@@ -23,7 +23,7 @@ import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
-const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.exe', import.meta.url));
+const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-open.exe', import.meta.url));
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 

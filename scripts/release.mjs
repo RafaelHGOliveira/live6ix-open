@@ -1,7 +1,7 @@
 // The release procedure on Rafael's PC (issue #39, ADR 0004), steps 2 to 6; docs/release.md is the
 // runbook. Step 1, building the App, comes first (`cargo build --release` in app/).
 //
-//   node scripts/release.mjs --app <Live6ix.exe> --key <update key .pem>
+//   node scripts/release.mjs --app <live6ix-open.exe> --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
 //                            [--mediamtx-zip <zip>] [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish]
 //                            [--attach-manifest]
@@ -289,7 +289,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   // 5. Check what the zip carries, then sign.
   const zip = readFileSync(zipPath);
   const expected = {
-    'Live6ix.exe': sha256(app),
+    'live6ix-open.exe': sha256(app),
     'ffmpeg.exe': sha256(ffmpeg),
     'mediamtx.exe': sha256(mediamtx),
     'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
@@ -307,7 +307,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 6. Upload: the source first (the zip points at it), then the zip. The manifest waits for announce.
   const notes = join(work, 'notes.md');
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open Live6ix.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the zip's ffmpeg.exe (GPL) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the zip's ffmpeg.exe (GPL) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
   const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
   if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {

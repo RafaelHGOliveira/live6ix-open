@@ -7,10 +7,10 @@ Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser. **v1 can't r
 ## Install and first run
 
 1. Download the zip, `Live6ix-<version>.zip`, from the [latest release](https://github.com/RafaelHGOliveira/live6ix-open/releases/latest).
-2. Right-click it, **Extract All…**, and pick a folder of your own, such as `Documents\Live6ix`. Keep the files together: `Live6ix.exe` needs `ffmpeg.exe` and `mediamtx.exe` next to it.
-3. Open `Live6ix.exe`. Windows shows **"Windows protected your PC"**: click **More info**, then **Run anyway**. Live6ix is unsigned (below), so Windows shows this for every new version.
+2. Right-click it, **Extract All…**, and pick a folder of your own, such as `Documents\Live6ix`. Keep the files together: `live6ix-open.exe` needs `ffmpeg.exe` and `mediamtx.exe` next to it.
+3. Open `live6ix-open.exe`. Windows shows **"Windows protected your PC"**: click **More info**, then **Run anyway**. Live6ix is unsigned (below), so Windows shows this for every new version.
 4. Windows asks whether to let an app from an unknown publisher make changes to your device: click **Yes**. Live6ix runs as administrator, to give its encoder priority on the GPU.
-5. Windows Firewall asks twice, once for `Live6ix.exe` and once for `mediamtx.exe`, when they first open their ports. **Allow both**, on private and public networks: the App answers your friends' browsers, and MediaMTX sends them the video. Blocking either one means friends can't watch.
+5. Windows Firewall asks twice, once for `live6ix-open.exe` and once for `mediamtx.exe`, when they first open their ports. **Allow both**, on private and public networks: the App answers your friends' browsers, and MediaMTX sends them the video. Blocking either one means friends can't watch.
 6. The App's window (the Card) and the Host page in your browser open by themselves, and the App checks your screens, sound, encoders and network with nothing to answer. The Host page starts with your first monitor chosen: press **Start**, then send the link with the **Copy** button, on the Card or the Host page.
 
 ## v1 is unsigned, and what that costs
@@ -18,7 +18,7 @@ Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser. **v1 can't r
 v1 has no code-signing certificate: the free services don't take this project, and a paid certificate costs more than v1 can justify. So:
 
 - **Every** new version shows "Windows protected your PC" once: **More info**, then **Run anyway**.
-- **Smart App Control blocks v1.** On a PC where Smart App Control is on (Windows Security → App & browser control → Smart App Control), Windows blocks `Live6ix.exe` and its `ffmpeg.exe` and `mediamtx.exe`, with no way to allow them. v1 can't run there.
+- **Smart App Control blocks v1.** On a PC where Smart App Control is on (Windows Security → App & browser control → Smart App Control), Windows blocks `live6ix-open.exe` and its `ffmpeg.exe` and `mediamtx.exe`, with no way to allow them. v1 can't run there.
 - **Antivirus may warn.** Some antivirus flag new unsigned programs, and may quarantine `ffmpeg.exe` or `mediamtx.exe`. If one goes missing, the Card says so; extract the zip again, and if your antivirus keeps removing it, restore it there and allow it, if you trust this release.
 
 ## Who can watch
@@ -35,7 +35,7 @@ With Replay on, the App keeps the last minutes of your screen in memory, and sav
 
 ## Updates
 
-At launch, the App reads this repo's update notice on GitHub (the `updates` branch), and contacts nothing else for updates but the release on GitHub that notice names. When there is one, the Card says "A new version is ready: … (you have …)." with **Update** and **Not now**. Update downloads the release's whole zip, checks it against a signature only the author can make, replaces `Live6ix.exe`, `ffmpeg.exe` and `mediamtx.exe`, and opens the new version. If any of the three can't be replaced, all three stay as they were. The new exes are unsigned too, so Windows may show "Windows protected your PC" again.
+At launch, the App reads this repo's update notice on GitHub (the `updates` branch), and contacts nothing else for updates but the release on GitHub that notice names. When there is one, the Card says "A new version is ready: … (you have …)." with **Update** and **Not now**. Update downloads the release's whole zip, checks it against a signature only the author can make, replaces `live6ix-open.exe`, `ffmpeg.exe` and `mediamtx.exe`, and opens the new version. If any of the three can't be replaced, all three stay as they were. The new exes are unsigned too, so Windows may show "Windows protected your PC" again.
 
 ## When something goes wrong
 
@@ -64,7 +64,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 
 ## Notes for v1
 
-- **What the zip holds.** Each release's zip holds, side by side in one folder: the App `Live6ix.exe`, its two sibling programs `ffmpeg.exe` and `mediamtx.exe`, Live6ix's license `LICENSE.md` with its `ADDITIONAL-PERMISSION.md`, the third-party notices `THIRD-PARTY-NOTICES.md`, FFmpeg's own license `FFMPEG-LICENSE.txt`, and `FFMPEG-SOURCE.txt`, which points to FFmpeg's source (on its own release of this repo; for 0.6.0, on the same release as the zip). Unzip the whole zip into any folder and run `Live6ix.exe` from there: it needs the other two programs next to it.
+- **What the zip holds.** Each release's zip holds, side by side in one folder: the App `live6ix-open.exe`, its two sibling programs `ffmpeg.exe` and `mediamtx.exe`, Live6ix's license `LICENSE.md` with its `ADDITIONAL-PERMISSION.md`, the third-party notices `THIRD-PARTY-NOTICES.md`, FFmpeg's own license `FFMPEG-LICENSE.txt`, and `FFMPEG-SOURCE.txt`, which points to FFmpeg's source (on its own release of this repo; for 0.6.0, on the same release as the zip). Unzip the whole zip into any folder and run `live6ix-open.exe` from there: it needs the other two programs next to it.
 - **Kick and Ban.** From the Host page's room list, Kick takes a Viewer out now, and reloading the page brings them back. Ban keeps them out for the rest of the Live, matched by their internet address (IP) and a mark kept in their browser. It is easy to dodge: someone who changes network (mobile data instead of the Wi-Fi) and browser (or opens a private window) gets past it. A Ban also blocks anyone else who joins from the same internet connection, such as the same home network.
 - **License.** Free to use for anything, monetized streams included; not to be sold. Live6ix is source-available, not open source: the [PolyForm Noncommercial License 1.0.0](LICENSE.md) with an [additional permission](ADDITIONAL-PERMISSION.md) to run it, changed or not, for any purpose, while distributing it for a commercial purpose (selling it, charging for access, bundling it with something sold) needs a separate license from the author. Contributions are welcome under a [Contributor License Agreement](CLA.md) that keeps the author the only one who licenses and sells Live6ix: see [CONTRIBUTING.md](CONTRIBUTING.md). `ffmpeg.exe` with its patches and build scripts (GPL), `mediamtx.exe` (MIT), the Slint badge and the vendored noble-secp256k1 (MIT) are not covered by it and keep their own licenses. FFmpeg's complete source, `ffmpeg-source.tar`, is on a release of its own in this repo, one for each FFmpeg build (a pre-release named `ffmpeg-<its version>-<its hash>`), and the zip's `FFMPEG-SOURCE.txt` points to it with its SHA-256 (0.6.0, the first release, carries it next to its zip instead); `THIRD-PARTY-NOTICES.md` lists everything else Live6ix ships, with its license.
 - **Made with Slint.** The App's window is built with [Slint](https://slint.dev), under its Royalty-free License 2.0, which asks for this badge:

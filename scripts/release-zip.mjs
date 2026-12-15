@@ -1,7 +1,7 @@
 // Assembles the Release zip (issue #35, ADR 0002) from built artifacts, and prints each file's
 // SHA-256 and the zip's, as sha256sum does.
 //
-//   node scripts/release-zip.mjs --app <Live6ix.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt>
+//   node scripts/release-zip.mjs --app <live6ix-open.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt>
 //                                --ffmpeg-source <ffmpeg-source.tar> --mediamtx <mediamtx.exe>
 //                                [--version <x.y.z>] [--out <dir>]
 //
@@ -23,7 +23,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const REPO = 'https://github.com/RafaelHGOliveira/live6ix-open';
 
-export const ZIP_FILES = ['Live6ix.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
+export const ZIP_FILES = ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
 
 export const zipName = (version) => `Live6ix-${version}.zip`;
 
@@ -113,7 +113,7 @@ export function assemble({ app, ffmpeg, ffmpegLicense, mediamtx, source, version
     return readFileSync(path);
   };
   const files = {
-    'Live6ix.exe': read(app, '--app (Live6ix.exe)'),
+    'live6ix-open.exe': read(app, '--app (live6ix-open.exe)'),
     'ffmpeg.exe': read(ffmpeg, '--ffmpeg (ffmpeg.exe)'),
     'mediamtx.exe': read(mediamtx, '--mediamtx (mediamtx.exe)'),
     'LICENSE.md': read(join(ROOT, 'LICENSE.md'), 'LICENSE.md'),
@@ -156,7 +156,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(`Release zip: ${path}`);
   } catch (e) {
     console.error(`release-zip: ${e.message}`);
-    console.error('usage: node scripts/release-zip.mjs --app <Live6ix.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt> --ffmpeg-source <ffmpeg-source.tar> --mediamtx <mediamtx.exe> [--version <x.y.z>] [--out <dir>]');
+    console.error('usage: node scripts/release-zip.mjs --app <live6ix-open.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt> --ffmpeg-source <ffmpeg-source.tar> --mediamtx <mediamtx.exe> [--version <x.y.z>] [--out <dir>]');
     process.exit(1);
   }
 }

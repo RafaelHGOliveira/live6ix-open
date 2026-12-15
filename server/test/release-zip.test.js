@@ -52,7 +52,7 @@ function artifacts() {
     mediamtx: Buffer.from('MZ mediamtx'),
   };
   mkdirSync(join(dir, 'ci artifact'));
-  writeFileSync(join(dir, 'Live6ix.exe'), files.app);
+  writeFileSync(join(dir, 'live6ix-open.exe'), files.app);
   writeFileSync(join(dir, 'ci artifact', 'ffmpeg.exe'), files.ffmpeg);
   writeFileSync(join(dir, 'ci artifact', 'LICENSE.txt'), files.license);
   writeFileSync(join(dir, 'mediamtx.exe'), files.mediamtx);
@@ -62,7 +62,7 @@ function artifacts() {
 }
 
 const artifactArgs = (dir) => [
-  '--app', join(dir, 'Live6ix.exe'),
+  '--app', join(dir, 'live6ix-open.exe'),
   '--ffmpeg', join(dir, 'ci artifact', 'ffmpeg.exe'),
   '--ffmpeg-license', join(dir, 'ci artifact', 'LICENSE.txt'),
   '--ffmpeg-source', join(dir, 'ci artifact', 'ffmpeg-source.tar'),
@@ -80,8 +80,8 @@ test('the zip holds exactly the App, both siblings, the licenses, the notices an
     const path = join(dir, 'out', 'Live6ix-1.2.3.zip');
     const entries = unzip(readFileSync(path));
     assert.deepEqual([...entries.keys()], ZIP_FILES);
-    assert.deepEqual(ZIP_FILES, ['Live6ix.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
-    assert.deepEqual(entries.get('Live6ix.exe'), files.app);
+    assert.deepEqual(ZIP_FILES, ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
+    assert.deepEqual(entries.get('live6ix-open.exe'), files.app);
     assert.deepEqual(entries.get('ffmpeg.exe'), files.ffmpeg);
     assert.deepEqual(entries.get('mediamtx.exe'), files.mediamtx);
     assert.deepEqual(entries.get('FFMPEG-LICENSE.txt'), files.license);
@@ -125,7 +125,7 @@ test('a missing artifact fails, names it, and leaves no zip', () => {
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /mediamtx\.exe/);
     assert.equal(existsSync(join(dir, 'out', 'Live6ix-1.2.3.zip')), false);
-    const flags = script('--app', join(dir, 'Live6ix.exe'));
+    const flags = script('--app', join(dir, 'live6ix-open.exe'));
     assert.notEqual(flags.status, 0);
     assert.match(flags.stderr, /--ffmpeg/);
   } finally {

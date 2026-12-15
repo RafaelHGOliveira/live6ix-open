@@ -2,10 +2,10 @@
 // listener. Windows only (real capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
 //
 //   npm install --no-save playwright && npx playwright install chromium
-//   node app/tests/viewer-e2e.mjs [path\to\Live6ix.exe]
+//   node app/tests/viewer-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
-// app/target/debug/Live6ix.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
 // SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
 // - the App's checked Reach holds the viewer link on this PC's LAN address, and nothing answers without the
 //   Link secret or with a wrong one;
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/Live6ix.exe', import.meta.url));
+const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-open.exe', import.meta.url));
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 

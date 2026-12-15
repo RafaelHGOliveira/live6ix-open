@@ -181,16 +181,16 @@ mod tests {
         dir
     }
 
-    /// tests/fixtures/release.zip is `zip()` of scripts/release-zip.mjs over four entries: Live6ix.exe
-    /// ("Live6ix.exe of the fixture\n" 100 times, so deflated), ffmpeg.exe and mediamtx.exe (one
+    /// tests/fixtures/release.zip is `zip()` of scripts/release-zip.mjs over four entries: live6ix-open.exe
+    /// ("live6ix-open.exe of the fixture\n" 100 times, so deflated), ffmpeg.exe and mediamtx.exe (one
     /// line each) and `sourcePointer("0.2.0")` as FFMPEG-SOURCE.txt.
     #[test]
     fn a_zip_from_release_zip_mjs_gives_its_files_back() {
         let dir = scratch("fixture");
         let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release.zip");
-        let wanted = [("Live6ix.exe", dir.join("a")), ("ffmpeg.exe", dir.join("b")), ("mediamtx.exe", dir.join("c")), ("FFMPEG-SOURCE.txt", dir.join("d"))];
+        let wanted = [("live6ix-open.exe", dir.join("a")), ("ffmpeg.exe", dir.join("b")), ("mediamtx.exe", dir.join("c")), ("FFMPEG-SOURCE.txt", dir.join("d"))];
         extract(&zip, &wanted).unwrap();
-        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"Live6ix.exe of the fixture\n".repeat(100));
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"live6ix-open.exe of the fixture\n".repeat(100));
         assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"ffmpeg.exe of the fixture\n");
         assert_eq!(std::fs::read(dir.join("c")).unwrap(), b"mediamtx.exe of the fixture\n");
         assert!(std::fs::read_to_string(dir.join("d")).unwrap().contains("/releases/download/v0.2.0/ffmpeg-source.tar"));
