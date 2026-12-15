@@ -7,9 +7,9 @@ edition = "2024"
 [lib]
 name = "screen_share"
 
-# The exe is Live6ix.exe; copies still called screen-share.exe rename themselves (restart::rename_legacy).
+# The exe is live6ix-open.exe; copies still called screen-share.exe rename themselves (restart::rename_legacy).
 [[bin]]
-name = "Live6ix"
+name = "live6ix-open"
 path = "src/main.rs"
 
 [dependencies]
@@ -64,7 +64,7 @@ debug = "line-tables-only"
 debug = false
 
 # Proof H3 (spec 2026-10-10-app-host-window 8.4): optimized code that still takes the local stack's
-# SCREEN_SHARE_* (debug assertions on). `cargo build --profile h3` -> target\h3\Live6ix.exe.
+# SCREEN_SHARE_* (debug assertions on). `cargo build --profile h3` -> target\h3\live6ix-open.exe.
 [profile.h3]
 inherits = "release"
 debug-assertions = true

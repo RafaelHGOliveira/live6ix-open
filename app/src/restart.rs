@@ -11,11 +11,11 @@ pub const OS: &str = "windows";
 /// build as screen-share.exe and `rename_legacy` gives it the current name.
 const LEGACY_NAME: &str = "screen-share.exe";
 /// `[[bin]]` in Cargo.toml.
-const NAME: &str = "Live6ix.exe";
+const NAME: &str = "live6ix-open.exe";
 
-/// The running exe from screen-share.exe to Live6ix.exe in the same folder (Windows renames a
+/// The running exe from screen-share.exe to live6ix-open.exe in the same folder (Windows renames a
 /// running exe), and the old name's `.old` from the update that got here. Some(new path) when it
-/// renamed; a Live6ix.exe already there, or a failed rename, leaves the exe as it is.
+/// renamed; a live6ix-open.exe already there, or a failed rename, leaves the exe as it is.
 pub fn rename_legacy(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     let _ = std::fs::remove_file(old_path(&dir.join(LEGACY_NAME)));
@@ -151,8 +151,8 @@ mod tests {
         let legacy = dir.join("Screen-Share.exe");
         std::fs::write(&legacy, "app").unwrap();
         std::fs::write(dir.join("screen-share.exe.old"), "previous").unwrap();
-        assert_eq!(rename_legacy(&legacy), Some(dir.join("Live6ix.exe")));
-        assert_eq!(read(&dir.join("Live6ix.exe")), "app");
+        assert_eq!(rename_legacy(&legacy), Some(dir.join("live6ix-open.exe")));
+        assert_eq!(read(&dir.join("live6ix-open.exe")), "app");
         assert!(!legacy.exists() && !dir.join("screen-share.exe.old").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -162,16 +162,16 @@ mod tests {
         let (dir, _, _) = setup("legacy-both");
         let legacy = dir.join("screen-share.exe");
         std::fs::write(&legacy, "app").unwrap();
-        std::fs::write(dir.join("Live6ix.exe"), "other").unwrap();
+        std::fs::write(dir.join("live6ix-open.exe"), "other").unwrap();
         assert_eq!(rename_legacy(&legacy), None);
-        assert_eq!((read(&legacy).as_str(), read(&dir.join("Live6ix.exe")).as_str()), ("app", "other"));
+        assert_eq!((read(&legacy).as_str(), read(&dir.join("live6ix-open.exe")).as_str()), ("app", "other"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn live6ix_is_left_alone_but_clears_a_legacy_old() {
         let (dir, _, _) = setup("current");
-        let exe = dir.join("Live6ix.exe");
+        let exe = dir.join("live6ix-open.exe");
         std::fs::write(&exe, "app").unwrap();
         std::fs::write(dir.join("screen-share.exe.old"), "previous").unwrap();
         assert_eq!(rename_legacy(&exe), None);

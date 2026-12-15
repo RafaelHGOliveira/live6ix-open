@@ -17,7 +17,7 @@ A person watching a Live through its link in a browser, with no app and no accou
 _Avoid_: watcher, client
 
 **App**:
-The Broadcaster's program, `Live6ix.exe`, with its sibling `ffmpeg.exe` and `mediamtx.exe` in the same folder: it captures, encodes, serves the Viewers and runs the Host page's server.
+The Broadcaster's program, `live6ix-open.exe`, with its sibling `ffmpeg.exe` and `mediamtx.exe` in the same folder: it captures, encodes, serves the Viewers and runs the Host page's server.
 _Avoid_: client, server (for the whole)
 
 **Card**:

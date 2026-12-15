@@ -33,9 +33,9 @@ function setup({ encrypted } = {}) {
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
   const mediamtxZip = zip([{ name: 'mediamtx.exe', bytes: Buffer.from('MZ mediamtx') }, { name: 'LICENSE', bytes: Buffer.from('MIT License') }, { name: 'mediamtx.yml', bytes: Buffer.from('logLevel: info') }]);
   writeFileSync(join(dir, 'mediamtx.zip'), mediamtxZip);
-  writeFileSync(join(dir, 'Live6ix.exe'), `MZ the App ${publicHex(privateKey)} more of it`);
+  writeFileSync(join(dir, 'live6ix-open.exe'), `MZ the App ${publicHex(privateKey)} more of it`);
   const opts = {
-    app: join(dir, 'Live6ix.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
+    app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
     mediamtxZip: join(dir, 'mediamtx.zip'), version: '1.2.3', work: join(dir, 'work'), upload: false,
   };
   const calls = [];
@@ -352,7 +352,7 @@ test('a zip that carries another file than the one checked is not signed', async
     // The zip gets an App other than the one hashed in step 3, as if the file changed in between.
     writeFileSync(join(dir, 'other.exe'), 'MZ another App');
     const build = (args) => assemble({ ...args, app: join(dir, 'other.exe') });
-    await assert.rejects(release({ ...opts, upload: true }, { ...env, build }), /Live6ix\.exe in the zip is .*not signing/);
+    await assert.rejects(release({ ...opts, upload: true }, { ...env, build }), /live6ix-open\.exe in the zip is .*not signing/);
     assert.equal(existsSync(join(opts.work, MANIFEST)), false);
     assert.deepEqual(calls, []);
   } finally {
