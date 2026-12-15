@@ -249,17 +249,11 @@ pub struct Swap {
     pub new: PathBuf,
 }
 
-/// The App's entry in the Release zip up to 0.6.1, and the name it takes after (#68). `stage` takes
-/// whichever the zip carries into the running exe, which keeps its own file name, so a zip that
-/// switches names strands no App.
-const EXE: &str = "Live6ix.exe";
-const NEXT_EXE: &str = "live6ix-open.exe";
-
 /// What the update replaces: the running exe and its two siblings (ADR 0002), each with the zip
 /// entry it comes from and where it is staged (`new_path`).
 pub fn swaps(exe: &Path, pid: u32) -> Vec<(&'static str, Swap)> {
     let dir = exe.parent().unwrap_or(Path::new(""));
-    [(EXE, exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
+    [("Live6ix.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
         .into_iter()
         .map(|(entry, target)| (entry, Swap { new: new_path(&target, pid), target }))
         .collect()
@@ -402,10 +396,7 @@ pub async fn stage(client: &reqwest::Client, base: &str, offer: &Offer, exe: &Pa
     let zip = zip_path(exe, pid);
     download(client, &zip_url(base, offer), &zip, &offer.sha256, offer.size, progress).await?;
     let files = swaps(exe, pid);
-    let mut wanted: Vec<(&str, PathBuf)> = files.iter().map(|(entry, file)| (*entry, file.new.clone())).collect();
-    if crate::unzip::has(&zip, NEXT_EXE) {
-        wanted[0].0 = NEXT_EXE;
-    }
+    let wanted: Vec<(&str, PathBuf)> = files.iter().map(|(entry, file)| (*entry, file.new.clone())).collect();
     let extracted = crate::unzip::extract(&zip, &wanted);
     let _ = std::fs::remove_file(&zip);
     extracted.map(|()| files.into_iter().map(|(_, file)| file).collect())
@@ -849,19 +840,6 @@ mod tests {
         assert_eq!(text(&files[1].new), "ffmpeg.exe of the fixture\n");
         assert_eq!(text(&files[2].new), "mediamtx.exe of the fixture\n");
         assert_eq!(text(&files[0].new), "Live6ix.exe of the fixture\n".repeat(100));
-        only(&dir, &["Live6ix.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn stage_takes_a_renamed_exe_into_the_running_one() {
-        let zip = crate::unzip::tests::zip_of(&[("live6ix-open.exe", b"renamed"), ("ffmpeg.exe", b"f"), ("mediamtx.exe", b"m")]);
-        let base = serve("200 OK", zip.clone(), true, false, None).await;
-        let dir = scratch("stage-renamed");
-        let exe = dir.join("Live6ix.exe");
-        let files = stage(&client(), &base, &offer_for(&zip), &exe, 42, |_| {}).await.unwrap();
-        assert_eq!(files[0].target, exe, "the running exe keeps its name");
-        assert_eq!(text(&files[0].new), "renamed");
         only(&dir, &["Live6ix.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
