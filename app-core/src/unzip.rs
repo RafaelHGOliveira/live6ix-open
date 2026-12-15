@@ -123,13 +123,18 @@ fn extract_all(zip: &Path, wanted: &[(&str, PathBuf)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the zip at `zip` has an entry called `name`; false when it can't be read.
+pub fn has(zip: &Path, name: &str) -> bool {
+    File::open(zip).ok().and_then(|mut file| entries(&mut file).ok()).is_some_and(|entries| entries.iter().any(|e| e.name == name))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A zip laid out as `scripts/release-zip.mjs` lays it out: each entry deflated, or stored
     /// when that is no smaller.
-    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let (mut locals, mut central) = (Vec::new(), Vec::new());
         for (name, bytes) in entries {
             let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
@@ -206,6 +211,16 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("b")).unwrap(), big);
         assert_eq!(std::fs::read(dir.join("t")).unwrap(), b"x");
         assert_eq!(std::fs::read(dir.join("e")).unwrap(), b"");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn has_finds_an_entry_by_its_whole_name() {
+        let dir = scratch("has");
+        std::fs::write(dir.join("z.zip"), zip_of(&[("live6ix-open.exe", b"app")])).unwrap();
+        assert!(has(&dir.join("z.zip"), "live6ix-open.exe"));
+        assert!(!has(&dir.join("z.zip"), "live6ix-open"));
+        assert!(!has(&dir.join("missing.zip"), "live6ix-open.exe"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
