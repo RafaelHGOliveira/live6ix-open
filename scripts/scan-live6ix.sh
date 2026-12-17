@@ -17,8 +17,8 @@ check() {
   hits=$((hits + $(wc -l <<<"$out")))
 }
 
-# live6ix's VPS and its hosting provider, by host name and ssh alias.
-check "live6ix host" '(?i)rafaelh9six|hstgr|hostinger|\bsrv1\b'
+# live6ix's VPS and its hosting provider, by host name and ssh alias (not the public donation links).
+check "live6ix host" '(?i)(?<!buymeacoffee\.com/)(?<!ko-fi\.com/)rafaelh9six|hstgr|hostinger|\bsrv1\b'
 # Paths of live6ix's VPS (units, Caddy, MediaMTX's certificate and key, the download folder).
 check "live6ix VPS path" '/(opt|etc|var/lib)/live-(control|discord|mediamtx)\b|/srv/www/live\b|/etc/caddy\b|/etc/virustotal\b|/root/(rollback|upload)-macos\b'
 # Paths that point to Rafael's machines (the tests' fake users are ana and Ana).
