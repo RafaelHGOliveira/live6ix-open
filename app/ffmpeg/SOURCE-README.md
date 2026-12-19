@@ -1,6 +1,6 @@
 # Corresponding Source of Live6ix's ffmpeg.exe
 
-This archive is the Corresponding Source (the complete source of GNU LGPL version 2.1, section 6) of the `ffmpeg.exe` in the Live6ix release zips whose `FFMPEG-SOURCE.txt` names the release this archive is on: FFmpeg built for Windows x64 with only the components Live6ix uses, with no GPL component, licensed as a whole under the LGPL version 2.1 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
+This archive is the Corresponding Source (the complete corresponding machine-readable source code that GNU LGPL version 2.1, section 4, requires for distributing the executable) of the `ffmpeg.exe` in the Live6ix release zips whose `FFMPEG-SOURCE.txt` names the release this archive is on: FFmpeg built for Windows x64 with only the components Live6ix uses, with no GPL component, licensed as a whole under the LGPL version 2.1 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
 
 ## Contents
 
