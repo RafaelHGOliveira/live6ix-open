@@ -1,12 +1,12 @@
 # Corresponding Source of Live6ix's ffmpeg.exe
 
-This archive is the Corresponding Source (GNU GPL version 3, section 6) of the `ffmpeg.exe` in the Live6ix release zips whose `FFMPEG-SOURCE.txt` names the release this archive is on: FFmpeg built for Windows x64 with only the components Live6ix uses, licensed as a whole under the GPL version 3 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
+This archive is the Corresponding Source (the complete source of GNU LGPL version 2.1, section 6) of the `ffmpeg.exe` in the Live6ix release zips whose `FFMPEG-SOURCE.txt` names the release this archive is on: FFmpeg built for Windows x64 with only the components Live6ix uses, with no GPL component, licensed as a whole under the LGPL version 2.1 or later. Its `LICENSE.txt` holds that license and the notices of the libraries linked in.
 
 ## Contents
 
 - `sources/`: every source tarball the build uses, as fetched from upstream. `sources.txt` gives each one's URL and SHA-256.
   - FFmpeg at commit `46d8f462ee`, from github.com/FFmpeg/FFmpeg.
-  - x264, opus (with the model data its `autogen.sh` downloads), nv-codec-headers, the AMF headers and libvpl, at the commits BtbN/FFmpeg-Builds `9acad4a` pinned.
+  - opus (with the model data its `autogen.sh` downloads), nv-codec-headers, the AMF headers and libvpl, at the commits BtbN/FFmpeg-Builds `9acad4a` pinned.
 - `gfxcapture-dup-frames.patch`: adds `dup_frames` to the `gfxcapture` filter, so a still Source keeps sending frames.
 - `control-bitrate.patch`: adds the `-control` channel, which changes a running encoder's bitrate (a Reconfigure).
 - `build.sh`: unpacks, patches, configures and builds everything into `out/ffmpeg.exe`.

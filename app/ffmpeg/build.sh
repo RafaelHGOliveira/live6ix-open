@@ -5,8 +5,9 @@
 # IGraphicsCaptureSession3, and gfxcapture needs both), as the CI does:
 #   docker run --rm -v "$PWD:/repo" -w /repo "$(cat app/ffmpeg/container.txt)" bash app/ffmpeg/build.sh
 # Sources are upstream's, at the URLs and sha256 of sources.txt (fetch-sources.sh). Output:
-# app/ffmpeg/out/{ffmpeg.exe,LICENSE.txt,ffmpeg.exe.sha256,buildconf.txt} (LICENSE.txt: FFmpeg's GPL
-# v3, then the linked libraries' notices).
+# app/ffmpeg/out/{ffmpeg.exe,LICENSE.txt,ffmpeg.exe.sha256,buildconf.txt} (LICENSE.txt: FFmpeg's LGPL
+# v2.1, then the linked libraries' notices). No GPL component is linked (ADR 0005): configure runs
+# without --enable-gpl and the build fails unless it reports "License: LGPL version 2.1 or later".
 # FFBUILD_SOURCES: where downloads are kept between runs (the CI fills and caches it); FFBUILD_WORK:
 # scratch. Its path ends up in the exe (-buildconf), so a byte-identical rebuild keeps the default.
 set -euo pipefail
@@ -72,16 +73,6 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
 
-# x264, as BtbN's 50-x264.sh.
-unpack x264 x264
-(
-  cd "$work/build/x264"
-  ./configure --host=$host --cross-prefix=$host- --prefix="$prefix" \
-    --disable-cli --enable-static --enable-pic --disable-lavf --disable-swscale
-  make -j"$jobs"
-  make install
-)
-
 # opus, as BtbN's 50-libopus.sh: first what its autogen.sh does, unpack the model data (which
 # dnn/download_model.sh would download, here from sources.txt) and autoreconf.
 unpack opus opus
@@ -137,17 +128,22 @@ unpack ffmpeg FFmpeg
     --pkg-config=pkg-config --pkg-config-flags=--static \
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -static -Wl,--no-insert-timestamp" \
     --disable-everything --disable-autodetect \
-    --enable-gpl --enable-version3 --enable-static --disable-shared \
+    --enable-static --disable-shared \
     --disable-ffplay --disable-ffprobe --disable-doc --disable-debug \
-    --enable-w32threads --enable-d3d11va \
-    --enable-libx264 --enable-libopus --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl \
+    --enable-w32threads --enable-d3d11va --enable-mediafoundation \
+    --enable-libopus --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl \
     --enable-filter=gfxcapture,fps,select,setpts,asetpts,hwdownload,format,scale,aformat,aresample,anull,null,trim,atrim \
-    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,h264_qsv,hevc_qsv,av1_qsv,libx264,libopus,mjpeg \
+    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,h264_qsv,hevc_qsv,av1_qsv,h264_mf,libopus,mjpeg \
     --enable-decoder=pcm_f32le --enable-demuxer=wav,matroska \
     --enable-muxer=rtsp,rtp,null,image2pipe,tee,fifo,matroska,mp4 --enable-protocol=pipe,file,tcp,udp,rtp \
     --enable-parser=h264,hevc,av1,opus --enable-bsf=extract_extradata \
     --extra-version=screen-share | tee "$work/configure.txt"
-  grep -q '^License: GPL version 3 or later' "$work/configure.txt" || { echo "FAIL: license is not GPL v3 or later"; exit 1; }
+  grep -q '^License: LGPL version 2.1 or later' "$work/configure.txt" || { echo "FAIL: license is not LGPL v2.1 or later"; exit 1; }
+  # The encoders the app asks for are in, and x264 is not (ffmpeg.exe -encoders would say the same).
+  for e in h264_nvenc hevc_nvenc av1_nvenc h264_amf hevc_amf av1_amf h264_qsv hevc_qsv av1_qsv h264_mf libopus mjpeg; do
+    grep -q "^#define CONFIG_$(echo "$e" | tr a-z A-Z)_ENCODER 1" config_components.h || { echo "FAIL: encoder $e is not enabled"; exit 1; }
+  done
+  grep -q '^#define CONFIG_LIBX264_ENCODER 0' config_components.h || { echo "FAIL: libx264 is not off"; exit 1; }
   grep -q '^#define CONFIG_GFXCAPTURE_FILTER 1' config_components.h || {
     # configure only lists the dependencies, not the one that failed: show its own checks.
     echo "== why gfxcapture is off (ffbuild/config.log)"
@@ -161,10 +157,10 @@ unpack ffmpeg FFmpeg
   grep -q control_take_bitrate fftools/ffmpeg_enc.c || { echo "FAIL: the control-bitrate patch is not in"; exit 1; }
   make -j"$jobs"
   make install
-  cp COPYING.GPLv3 "$out/LICENSE.txt"
+  cp COPYING.LGPLv2.1 "$out/LICENSE.txt"
   grep FFMPEG_CONFIGURATION config.h > "$out/buildconf.txt"
 )
-# LICENSE.txt: FFmpeg's GPL v3, which covers the whole exe (x264 is GPL v2 or later), then the notices
+# LICENSE.txt: FFmpeg's LGPL v2.1, which covers the whole exe (nothing linked is GPL), then the notices
 # of what is linked in with it, which BSD and MIT ask for next to the binary. GCC's libstdc++ and libgcc
 # carry the GCC Runtime Library Exception, which asks for nothing.
 notice() { printf '\n\n==== %s ====\n\n' "$1"; shift; cat "$@"; }
@@ -173,9 +169,10 @@ notice() { printf '\n\n==== %s ====\n\n' "$1"; shift; cat "$@"; }
 dpkg -S libwinpthread.a | grep -q '^mingw-w64-x86-64-dev:' || { echo "FAIL: libwinpthread.a is not from mingw-w64-x86-64-dev"; exit 1; }
 {
   printf '\n\n==== Libraries linked into ffmpeg.exe with FFmpeg ====\n\n'
-  printf 'x264 (GPL v2 or later, used under the GPL v3 above), opus (BSD 3-clause), libvpl (MIT),\n'
-  printf 'AMF headers (MIT), nv-codec-headers (MIT), the mingw-w64 runtime and winpthreads (ZPL 2.1, MIT\n'
-  printf "and others), GCC's libstdc++ and libgcc (GPL v3 with the GCC Runtime Library Exception).\n"
+  printf 'opus (BSD 3-clause), libvpl (MIT), AMF headers (MIT), nv-codec-headers (MIT), the mingw-w64\n'
+  printf "runtime and winpthreads (ZPL 2.1, MIT and others), GCC's libstdc++ and libgcc (GPL v3 with the\n"
+  printf 'GCC Runtime Library Exception). The Windows Media Foundation encoder (h264_mf) calls the\n'
+  printf 'operating system and links no library of its own.\n'
   printf 'Their notices follow.\n'
   notice 'opus' "$work/build/opus/COPYING"
   notice 'libvpl (Intel VPL dispatcher)' "$work/build/libvpl/LICENSE"
