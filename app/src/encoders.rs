@@ -16,9 +16,11 @@ pub const CANDIDATES: [Candidate; 10] = [
     c(Codec::H264, "h264_nvenc"), c(Codec::H265, "hevc_nvenc"), c(Codec::Av1, "av1_nvenc"),
     c(Codec::H264, "h264_amf"), c(Codec::H265, "hevc_amf"), c(Codec::Av1, "av1_amf"),
     c(Codec::H264, "h264_qsv"), c(Codec::H265, "hevc_qsv"), c(Codec::Av1, "av1_qsv"),
-    c(Codec::H264, "libx264"),
+    c(Codec::H264, "libopenh264"),
 ];
 
+/// `libopenh264` (Cisco's OpenH264, BSD) is the CPU encoder: no underscore, no vendor. Windows Media
+/// Foundation's `h264_mf` was tried first and holds 16 frames before its first output (issue #75).
 pub fn vendor(encoder: &str) -> &str {
     encoder.rsplit_once('_').map(|(_, v)| v).unwrap_or("cpu")
 }
@@ -40,11 +42,12 @@ pub fn latency_flags(encoder: &str) -> bool {
 }
 
 /// The "reconfigures" set (live-bitrate spec 5.1): encoders whose bitrate changes inside the running
-/// FFmpeg, per vendor. NVENC and libx264 after proof B1; AMF and QSV by Rafael's ruling of 2026-11-20
+/// FFmpeg, per vendor. NVENC after proof B1; AMF and QSV by Rafael's ruling of 2026-11-20
 /// (issue #65), without the friends' runs of `docs/proofs/b1-friends.md`. A vendor leaves again when
-/// a live Restarts on `BitrateFailed` with it.
+/// a live Restarts on `BitrateFailed` with it. libopenh264 is not in it (the `-control` patch knows
+/// no OpenH264 encoder): a new bitrate Restarts the stream.
 pub fn reconfigures(encoder: &str) -> bool {
-    matches!(vendor(encoder), "nvenc" | "cpu" | "amf" | "qsv")
+    matches!(vendor(encoder), "nvenc" | "amf" | "qsv")
 }
 
 /// gfxcapture scales into the 16:9 box on the GPU (R2, R4); `fps` keeps the stream constant,
@@ -58,7 +61,7 @@ pub fn reconfigures(encoder: &str) -> bool {
 /// timer allows (~64/s from 2*fps = 120 up, F2), and `fps` fills its slots from the latest one.
 /// `latch_us`: t0 on the wall clock in µs; the first frame's arrival anchors the video on it once
 /// and gfxcapture's own (QPC) spacing follows (spec 2026-10-07 5.1, R8). The probe has none.
-/// libx264 needs the frame in system memory as yuv420p, and AMF and QSV need it in memory too (E1):
+/// libopenh264 needs the frame in system memory as yuv420p, and AMF and QSV need it in memory too (E1):
 /// AMF fails on gfxcapture's own textures but takes BGRA from memory and converts it itself; QSV's
 /// H.264 and AV1 encoders take no BGRA, so QSV gets NV12.
 pub fn video_filter(selector: &str, width: u32, height: u32, fps: u32, encoder: &str, latch_us: Option<i64>) -> String {
@@ -98,7 +101,9 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
         "nvenc" => &nvenc,
         "amf" => &["-usage", "lowlatency", "-rc", "cbr"],
         "qsv" => &["-preset", "veryfast"],
-        _ => &["-preset", "veryfast", "-tune", "zerolatency"],
+        // libopenh264 has no lookahead (no `-delay`, no preset): its default rate control is `quality`,
+        // which ignores the bitrate, so ask for `bitrate`.
+        _ => &["-rc_mode", "bitrate"],
     };
     let held: &[&str] = match (vendor(encoder), latency) {
         // `-latency` is a boolean on h264/hevc_amf and an enum on av1_amf (1 there is power_saving_real_time).
@@ -114,7 +119,8 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
     }
     match codec {
         Codec::H264 => {
-            let profile = if vendor(encoder) == "amf" { "constrained_baseline" } else { "baseline" };
+            // libopenh264 takes no `baseline`, only constrained_baseline, main and high.
+            let profile = if matches!(vendor(encoder), "amf" | "cpu") { "constrained_baseline" } else { "baseline" };
             a.extend(["-profile:v".to_string(), profile.to_string()]);
         }
         Codec::H265 => a.extend(["-profile:v".to_string(), "main".to_string()]),
@@ -146,7 +152,7 @@ mod tests {
         assert_eq!(vendor("h264_nvenc"), "nvenc");
         assert_eq!(vendor("av1_amf"), "amf");
         assert_eq!(vendor("hevc_qsv"), "qsv");
-        assert_eq!(vendor("libx264"), "cpu");
+        assert_eq!(vendor("libopenh264"), "cpu");
     }
 
     #[test]
@@ -164,14 +170,14 @@ mod tests {
             let first = CANDIDATES.iter().find(|c| vendor(c.encoder) == v).unwrap();
             assert_eq!(first.codec, Codec::H264, "{v}");
         }
-        assert_eq!(CANDIDATES.last().unwrap().encoder, "libx264");
+        assert_eq!(CANDIDATES.last().unwrap().encoder, "libopenh264");
     }
 
     #[test]
     fn filter_is_gfxcapture_box_then_the_latch_then_fps() {
         let f = video_filter("monitor_idx=1", 1920, 1080, 60, "h264_nvenc", None);
         assert_eq!(f, "gfxcapture=monitor_idx=1:max_framerate=120:resize_mode=scale_aspect:width=1920:height=1080:capture_cursor=1:dup_frames=1,fps=60[v]");
-        let cpu = video_filter("hwnd=42", 1280, 720, 30, "libx264", None);
+        let cpu = video_filter("hwnd=42", 1280, 720, 30, "libopenh264", None);
         assert!(cpu.ends_with(",fps=30,hwdownload,format=bgra,format=yuv420p[v]"), "{cpu}");
         let latched = video_filter("monitor_idx=0", 1920, 1080, 60, "h264_nvenc", Some(1_759_960_000_123_456));
         assert!(
@@ -182,7 +188,7 @@ mod tests {
 
     #[test]
     fn the_chains_repeat_frames_on_a_still_source() {
-        for e in ["h264_nvenc", "av1_amf", "hevc_qsv", "libx264"] {
+        for e in ["h264_nvenc", "av1_amf", "hevc_qsv", "libopenh264"] {
             let f = video_filter("hwnd=42", 1280, 720, 30, e, Some(1));
             assert!(
                 f.starts_with("gfxcapture=hwnd=42:max_framerate=60:resize_mode=scale_aspect:width=1280:height=720:capture_cursor=1:dup_frames=1,"),
@@ -209,7 +215,7 @@ mod tests {
     }
 
     /// `cargo test -- --ignored every_probe_chain_builds`: each candidate's probe chain gets past
-    /// format negotiation with the app's FFmpeg (`tools\ffmpeg-app`, app/ffmpeg/fetch.ps1), and libx264,
+    /// format negotiation with the app's FFmpeg (`tools\ffmpeg-app`, app/ffmpeg/fetch.ps1), and libopenh264,
     /// which every machine has, encodes. A vendor this machine lacks fails later, at the encoder.
     #[test]
     #[ignore]
@@ -219,8 +225,8 @@ mod tests {
             let out = std::process::Command::new(&ffmpeg).args(probe_args(c.encoder, c.codec, true)).output().expect("ffmpeg from tools");
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(!err.contains("Impossible to convert between the formats") && !err.contains("Error configuring filter graph"), "{}: {err}", c.encoder);
-            if c.encoder == "libx264" {
-                assert!(out.status.success(), "libx264 proves the capture itself ran: {err}");
+            if c.encoder == "libopenh264" {
+                assert!(out.status.success(), "libopenh264 proves the capture itself ran: {err}");
             }
         }
     }
@@ -245,7 +251,7 @@ mod tests {
                 assert!(joined.contains("-delay 0 -zerolatency 1"), "{joined}");
             }
         }
-        for (encoder, codec) in [("h264_amf", Codec::H264), ("h264_qsv", Codec::H264), ("libx264", Codec::H264)] {
+        for (encoder, codec) in [("h264_amf", Codec::H264), ("h264_qsv", Codec::H264), ("libopenh264", Codec::H264)] {
             assert!(!video_flags(encoder, codec, 60, 10000, true, &Advanced::default()).contains(&"-delay".to_string()), "{encoder}");
         }
     }
@@ -288,15 +294,22 @@ mod tests {
     }
 
     #[test]
-    fn nvenc_amf_qsv_and_libx264_change_their_bitrate_on_the_air_for_every_codec() {
+    fn nvenc_amf_and_qsv_change_their_bitrate_on_the_air_for_every_codec_and_libopenh264_restarts() {
         let on_air: Vec<&str> = CANDIDATES.iter().map(|c| c.encoder).filter(|e| reconfigures(e)).collect();
         assert_eq!(on_air, [
             "h264_nvenc", "hevc_nvenc", "av1_nvenc",
             "h264_amf", "hevc_amf", "av1_amf",
             "h264_qsv", "hevc_qsv", "av1_qsv",
-            "libx264",
         ]);
+        assert!(!reconfigures("libopenh264"), "a vendor outside the set Restarts");
         assert!(!reconfigures("h264_mf"), "a vendor outside the set Restarts");
+    }
+
+    #[test]
+    fn libopenh264_asks_for_the_bitrate_in_constrained_baseline_without_x264_flags() {
+        let f = video_flags("libopenh264", Codec::H264, 60, 8000, true, &Advanced::default()).join(" ");
+        assert_eq!(f, "-c:v libopenh264 -rc_mode bitrate -b:v 8000k -maxrate 8000k -bufsize 8000k -bf 0 -g 120 -profile:v constrained_baseline");
+        assert!(!f.contains("-preset") && !f.contains("-tune"), "{f}");
     }
 
     #[test]
@@ -319,13 +332,13 @@ mod tests {
     #[test]
     fn other_encoders_take_only_the_keyframe_interval() {
         let a = Advanced { preset: "p7".into(), tune: "ull".into(), spatial_aq: true, multipass: "fullres".into(), keyframe_sec: 10 };
-        for (e, c) in [("h264_amf", Codec::H264), ("av1_qsv", Codec::Av1), ("libx264", Codec::H264)] {
+        for (e, c) in [("h264_amf", Codec::H264), ("av1_qsv", Codec::Av1), ("libopenh264", Codec::H264)] {
             let mine = video_flags(e, c, 120, 10000, true, &a).join(" ");
             let today = video_flags(e, c, 120, 10000, true, &Advanced::default()).join(" ");
             assert_eq!(mine, today.replace("-g 240", "-g 1200"), "{e}");
             assert!(!mine.contains("-spatial-aq") && !mine.contains("-multipass") && !mine.contains("p7"), "{e}");
         }
         let one = Advanced { keyframe_sec: 1, ..Advanced::default() };
-        assert!(video_flags("libx264", Codec::H264, 30, 2500, true, &one).join(" ").contains("-g 30"));
+        assert!(video_flags("libopenh264", Codec::H264, 30, 2500, true, &one).join(" ").contains("-g 30"));
     }
 }

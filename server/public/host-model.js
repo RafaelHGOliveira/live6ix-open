@@ -61,7 +61,7 @@ export function errorView(message) {
   // An app from before the fix sends a window that closed since its list as a failure.
   if (/Failed to setup graphics capture for window/.test(log)) return { text: 'The captured window is gone. Pick another source.', log };
   if (/Could not open encoder|Error while opening encoder|OpenEncodeSessionEx failed|No capable devices found/.test(log)) {
-    const encoder = log.match(/\[(?:enc:)?(\w+_(?:nvenc|amf|qsv)|libx264)\b/)?.[1];
+    const encoder = log.match(/\[(?:enc:)?(\w+_(?:nvenc|amf|qsv)|libopenh264)\b/)?.[1];
     return { text: `The video encoder${encoder ? ` (${encoder})` : ''} could not start. Pick another codec, or close what else uses the GPU encoder.`, log };
   }
   return { text: 'FFmpeg stopped with an error. See the FFmpeg log below.', log };

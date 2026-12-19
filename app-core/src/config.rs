@@ -241,7 +241,7 @@ mod tests {
 
     fn only_h264() -> Inventory {
         let mut inv = inventory();
-        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false }];
+        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false }];
         inv
     }
 

@@ -472,8 +472,8 @@ mod tests {
     async fn a_probe_that_hangs_is_not_tried_again_without_the_flags() {
         // A hung probe already cost 10 s and says nothing about the flags.
         let (approved, quiet, calls) =
-            probes_with(|e, _| match e { "libx264" => Probe::Passed, "h264_amf" => Probe::TimedOut, _ => Probe::Failed }).await;
-        assert_eq!(approved, vec!["libx264"]);
+            probes_with(|e, _| match e { "libopenh264" => Probe::Passed, "h264_amf" => Probe::TimedOut, _ => Probe::Failed }).await;
+        assert_eq!(approved, vec!["libopenh264"]);
         assert!(quiet.is_empty());
         assert!(calls.contains(&("h264_amf".into(), true)) && !calls.contains(&("h264_amf".into(), false)), "{calls:?}");
         assert!(calls.contains(&("h264_qsv".into(), false)), "a refusal is still tried without them");
@@ -481,16 +481,16 @@ mod tests {
 
     #[tokio::test]
     async fn an_amf_encoder_that_passes_only_without_latency_flags_is_kept_without_them() {
-        let (approved, quiet, calls) = probes(|e, latency| e == "libx264" || (e == "h264_amf" && !latency)).await;
-        assert_eq!(approved, vec!["h264_amf", "libx264"]);
+        let (approved, quiet, calls) = probes(|e, latency| e == "libopenh264" || (e == "h264_amf" && !latency)).await;
+        assert_eq!(approved, vec!["h264_amf", "libopenh264"]);
         assert_eq!(quiet, vec!["h264_amf"]);
         assert!(calls.contains(&("h264_amf".into(), true)) && calls.contains(&("h264_amf".into(), false)));
     }
 
     #[tokio::test]
     async fn a_vendor_whose_h264_fails_both_ways_is_skipped() {
-        let (approved, quiet, calls) = probes(|e, _| e == "libx264").await;
-        assert_eq!(approved, vec!["libx264"]);
+        let (approved, quiet, calls) = probes(|e, _| e == "libopenh264").await;
+        assert_eq!(approved, vec!["libopenh264"]);
         assert!(quiet.is_empty());
         assert!(calls.contains(&("h264_qsv".into(), false)));
         assert!(!calls.iter().any(|(e, _)| e == "hevc_qsv" || e == "av1_qsv" || e == "hevc_amf"));
@@ -498,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn nvenc_is_never_retried_without_its_flags() {
-        let (_, _, calls) = probes(|e, _| e == "libx264").await;
+        let (_, _, calls) = probes(|e, _| e == "libopenh264").await;
         assert!(calls.contains(&("h264_nvenc".into(), true)));
         assert!(!calls.contains(&("h264_nvenc".into(), false)));
     }
@@ -520,8 +520,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_absent_vendor_is_never_probed() {
-        let (approved, _, calls) = probes_absent(absent_vendors(&[0x10DE]), |e, _| if e == "libx264" || e.ends_with("_nvenc") { Probe::Passed } else { Probe::Failed }).await;
-        assert_eq!(approved, vec!["h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264"]);
+        let (approved, _, calls) = probes_absent(absent_vendors(&[0x10DE]), |e, _| if e == "libopenh264" || e.ends_with("_nvenc") { Probe::Passed } else { Probe::Failed }).await;
+        assert_eq!(approved, vec!["h264_nvenc", "hevc_nvenc", "av1_nvenc", "libopenh264"]);
         assert!(!calls.iter().any(|(e, _)| e.ends_with("_amf") || e.ends_with("_qsv")), "{calls:?}");
     }
 

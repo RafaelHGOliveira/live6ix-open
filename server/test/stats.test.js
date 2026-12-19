@@ -6,8 +6,8 @@ test('encoder labels come from the suffix', () => {
   assert.equal(encoderLabel('av1_nvenc'), 'NVENC');
   assert.equal(encoderLabel('h264_amf'), 'AMF');
   assert.equal(encoderLabel('hevc_qsv'), 'Quick Sync');
-  assert.equal(encoderLabel('libx264'), 'x264 (CPU)');
-  assert.equal(encoderLabel('h264_mf'), 'h264_mf', 'anything else as sent');
+  assert.equal(encoderLabel('libopenh264'), 'OpenH264 (CPU)');
+  assert.equal(encoderLabel('h264_vaapi'), 'h264_vaapi', 'anything else as sent');
 });
 
 test('the line shows fresh samples while live only', () => {
