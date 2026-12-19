@@ -94,7 +94,7 @@ fn two_clips_cover_the_stream(name: &str, encoder: &[&str], video_codec: &str) {
 #[test]
 #[ignore = "needs tools\\ffmpeg and tools\\ffmpeg-app"]
 fn clips_from_the_cut_bytes_remux_and_decode() {
-    two_clips_cover_the_stream("h264", &["-c:v", "libx264", "-preset", "veryfast", "-b:v", "2000k"], "h264");
+    two_clips_cover_the_stream("h264", &["-c:v", "libopenh264", "-rc_mode", "bitrate", "-b:v", "2000k"], "h264");
     two_clips_cover_the_stream("h265", &["-c:v", "libx265", "-preset", "veryfast", "-b:v", "2000k"], "hevc");
     two_clips_cover_the_stream("av1", &["-c:v", "libsvtav1", "-preset", "10", "-pix_fmt", "yuv420p", "-b:v", "2000k"], "av1");
 }

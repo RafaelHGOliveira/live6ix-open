@@ -25,8 +25,8 @@ pub struct Sample {
 const SUFFIXES: [(&str, &str); 3] = [("nvenc", "NVENC"), ("amf", "AMF"), ("qsv", "Quick Sync")];
 
 pub fn encoder_label(encoder: &str) -> String {
-    if encoder == "libx264" {
-        return "x264 (CPU)".into();
+    if encoder == "libopenh264" {
+        return "OpenH264 (CPU)".into();
     }
     SUFFIXES
         .iter()
@@ -192,8 +192,8 @@ mod tests {
         assert_eq!(encoder_label("av1_nvenc"), "NVENC");
         assert_eq!(encoder_label("h264_amf"), "AMF");
         assert_eq!(encoder_label("hevc_qsv"), "Quick Sync");
-        assert_eq!(encoder_label("libx264"), "x264 (CPU)");
-        assert_eq!(encoder_label("h264_mf"), "h264_mf", "anything else as sent");
+        assert_eq!(encoder_label("libopenh264"), "OpenH264 (CPU)");
+        assert_eq!(encoder_label("h264_vaapi"), "h264_vaapi", "anything else as sent");
     }
 
     #[test]

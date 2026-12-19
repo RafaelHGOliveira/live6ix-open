@@ -29,7 +29,7 @@ async fn pipes_audio_reports_progress_and_ends_when_stdin_closes() {
     ]
     .map(String::from)
     .to_vec();
-    let Running { mut child, mut stdin, mut progress, tail: _ } = spawn(&ffmpeg, &args, &job, "libx264").unwrap();
+    let Running { mut child, mut stdin, mut progress, tail: _ } = spawn(&ffmpeg, &args, &job, "libopenh264").unwrap();
     let writer = tokio::spawn(async move {
         let block = vec![0u8; 480 * 2 * 4]; // 10 ms of silence
         for _ in 0..200 {

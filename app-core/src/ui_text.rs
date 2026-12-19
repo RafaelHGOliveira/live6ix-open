@@ -153,10 +153,10 @@ mod tests {
         inv.monitors.push(inv.monitors[0].clone());
         inv.windows.clear();
         inv.encoders = vec![
-            Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false },
-            Encoder { codec: Codec::H264, encoder: "h264_mf".into(), reconfigures: false },
+            Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false },
+            Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false },
         ];
-        assert_eq!(summary(&inv, "x264 (CPU)"), "2 monitors · 0 windows · H.264 via x264 (CPU)", "a codec once");
+        assert_eq!(summary(&inv, "OpenH264 (CPU)"), "2 monitors · 0 windows · H.264 via OpenH264 (CPU)", "a codec once");
     }
 
     #[test]

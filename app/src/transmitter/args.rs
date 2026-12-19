@@ -145,7 +145,7 @@ mod tests {
             ("av1_nvenc", Codec::Av1), ("hevc_nvenc", Codec::H265), ("h264_nvenc", Codec::H264),
             ("av1_amf", Codec::Av1), ("hevc_amf", Codec::H265), ("h264_amf", Codec::H264),
             ("av1_qsv", Codec::Av1), ("hevc_qsv", Codec::H265), ("h264_qsv", Codec::H264),
-            ("libx264", Codec::H264),
+            ("libopenh264", Codec::H264),
         ];
         let sources = [Source::Monitor { index: 0 }, Source::Window { id: "0x00000010".into() }];
         let target = Target { stream: Some(50123), id: "abcdefghij".into(), token: "TOKEN_x-1".into(), control: 50124, replay: None };
@@ -402,7 +402,7 @@ mod tests {
     /// Proof F3 (spec 2026-10-14-own-ffmpeg-build 10): `cargo test --lib every_live_chain_runs -- --ignored
     /// --nocapture`. Every candidate's live chain against tools\ffmpeg-app:
     /// 3 s of monitor 0 to `-f null`, then the three NVENC codecs to a real MediaMTX over RTSP (opus and
-    /// each codec's RTP packetizer). NVENC and libx264 must run; AMF and QSV may only fail for want of
+    /// each codec's RTP packetizer). NVENC and libopenh264 must run; AMF and QSV may only fail for want of
     /// their hardware.
     #[test]
     #[ignore]

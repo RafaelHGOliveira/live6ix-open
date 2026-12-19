@@ -53,7 +53,7 @@ fn handle(child: &tokio::process::Child) -> Result<HANDLE, String> {
     child.raw_handle().map(|h| HANDLE(h as _)).ok_or_else(|| "no process handle".to_string())
 }
 
-/// Right after `job.assign`: ABOVE_NORMAL for a hardware encoder. libx264 stays NORMAL, or it
+/// Right after `job.assign`: ABOVE_NORMAL for a hardware encoder. libopenh264 stays NORMAL, or it
 /// would outrun the game on the CPU.
 pub fn cpu(child: &tokio::process::Child, encoder: &str) -> Result<(), String> {
     if crate::encoders::vendor(encoder) == "cpu" {
@@ -109,14 +109,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_hardware_encoder_gets_above_normal_and_libx264_stays_normal() {
+    async fn a_hardware_encoder_gets_above_normal_and_libopenh264_stays_normal() {
         let mut nvenc = hidden("ping", &["-n", "3", "127.0.0.1"]);
         assert_eq!(cpu(&nvenc, "h264_nvenc"), Ok(()));
         assert_eq!(class(&nvenc), 0x8000, "ABOVE_NORMAL_PRIORITY_CLASS");
         let mut cpu_only = hidden("ping", &["-n", "3", "127.0.0.1"]);
-        assert_eq!(cpu(&cpu_only, "libx264"), Ok(()));
+        assert_eq!(cpu(&cpu_only, "libopenh264"), Ok(()));
         // A child starts in its parent's class (NORMAL unless the runner was lowered): left alone.
-        assert_eq!(class(&cpu_only), unsafe { GetPriorityClass(GetCurrentProcess()) }, "libx264 is left alone");
+        assert_eq!(class(&cpu_only), unsafe { GetPriorityClass(GetCurrentProcess()) }, "libopenh264 is left alone");
         let _ = nvenc.kill().await;
         let _ = cpu_only.kill().await;
     }

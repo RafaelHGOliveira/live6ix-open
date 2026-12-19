@@ -109,6 +109,16 @@ unpack libvpl libvpl
   echo "Libs.private: -lstdc++" >> "$prefix/lib/pkgconfig/vpl.pc"
 )
 
+# OpenH264 (BSD 2-clause), the CPU H.264 encoder: its own Makefile, the mingw_nt platform, only the static
+# library and its pkg-config file (FFmpeg's configure asks for "openh264 >= 1.3.0"). The Makefile's
+# generate_version.sh asks git for a revision, and in this archive (no repository) falls back to "x".
+unpack openh264 openh264
+(
+  cd "$work/build/openh264"
+  make -j"$jobs" OS=mingw_nt ARCH=x86_64 CC=$host-gcc CXX=$host-g++ AR=$host-ar \
+    PREFIX="$prefix" BUILDTYPE=Release USE_ASM=Yes USE_STACK_PROTECTOR=No install-static
+)
+
 # FFmpeg. --disable-everything --disable-autodetect, then by name what the app's command lines use
 # (encoders.rs, transmitter/args.rs, thumbnail.rs), what fftools inserts on its own (scale, aformat,
 # aresample, and trim/atrim for an output -t, which the proofs and tests use; the buffer sources and
@@ -130,17 +140,17 @@ unpack ffmpeg FFmpeg
     --disable-everything --disable-autodetect \
     --enable-static --disable-shared \
     --disable-ffplay --disable-ffprobe --disable-doc --disable-debug \
-    --enable-w32threads --enable-d3d11va --enable-mediafoundation \
-    --enable-libopus --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl \
+    --enable-w32threads --enable-d3d11va \
+    --enable-libopus --enable-libopenh264 --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl \
     --enable-filter=gfxcapture,fps,select,setpts,asetpts,hwdownload,format,scale,aformat,aresample,anull,null,trim,atrim \
-    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,h264_qsv,hevc_qsv,av1_qsv,h264_mf,libopus,mjpeg \
+    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,h264_qsv,hevc_qsv,av1_qsv,libopenh264,libopus,mjpeg \
     --enable-decoder=pcm_f32le --enable-demuxer=wav,matroska \
     --enable-muxer=rtsp,rtp,null,image2pipe,tee,fifo,matroska,mp4 --enable-protocol=pipe,file,tcp,udp,rtp \
     --enable-parser=h264,hevc,av1,opus --enable-bsf=extract_extradata \
     --extra-version=screen-share | tee "$work/configure.txt"
   grep -q '^License: LGPL version 2.1 or later' "$work/configure.txt" || { echo "FAIL: license is not LGPL v2.1 or later"; exit 1; }
   # The encoders the app asks for are in, and x264 is not (ffmpeg.exe -encoders would say the same).
-  for e in h264_nvenc hevc_nvenc av1_nvenc h264_amf hevc_amf av1_amf h264_qsv hevc_qsv av1_qsv h264_mf libopus mjpeg; do
+  for e in h264_nvenc hevc_nvenc av1_nvenc h264_amf hevc_amf av1_amf h264_qsv hevc_qsv av1_qsv libopenh264 libopus mjpeg; do
     grep -q "^#define CONFIG_$(echo "$e" | tr a-z A-Z)_ENCODER 1" config_components.h || { echo "FAIL: encoder $e is not enabled"; exit 1; }
   done
   grep -q '^#define CONFIG_LIBX264_ENCODER 0' config_components.h || { echo "FAIL: libx264 is not off"; exit 1; }
@@ -169,12 +179,12 @@ notice() { printf '\n\n==== %s ====\n\n' "$1"; shift; cat "$@"; }
 dpkg -S libwinpthread.a | grep -q '^mingw-w64-x86-64-dev:' || { echo "FAIL: libwinpthread.a is not from mingw-w64-x86-64-dev"; exit 1; }
 {
   printf '\n\n==== Libraries linked into ffmpeg.exe with FFmpeg ====\n\n'
-  printf 'opus (BSD 3-clause), libvpl (MIT), AMF headers (MIT), nv-codec-headers (MIT), the mingw-w64\n'
-  printf "runtime and winpthreads (ZPL 2.1, MIT and others), GCC's libstdc++ and libgcc (GPL v3 with the\n"
-  printf 'GCC Runtime Library Exception). The Windows Media Foundation encoder (h264_mf) calls the\n'
-  printf 'operating system and links no library of its own.\n'
+  printf 'opus (BSD 3-clause), OpenH264 (BSD 2-clause), libvpl (MIT), AMF headers (MIT), nv-codec-headers\n'
+  printf '(MIT), the mingw-w64 runtime and winpthreads (ZPL 2.1, MIT and others), GCC'"'"'s libstdc++ and libgcc\n'
+  printf '(GPL v3 with the GCC Runtime Library Exception).\n'
   printf 'Their notices follow.\n'
   notice 'opus' "$work/build/opus/COPYING"
+  notice 'OpenH264' "$work/build/openh264/LICENSE"
   notice 'libvpl (Intel VPL dispatcher)' "$work/build/libvpl/LICENSE"
   notice 'AMF headers' "$work/build/amf/LICENSE.txt"
   # nv-codec-headers has no license file: each header opens with its notice (two different holders).

@@ -159,8 +159,8 @@ async fn once(
     let _ = status.send(Status::Bitrate(kbps));
 
     // The GPU encoder's load and what else uses it (live-diagnostics spec 3.4).
-    // libx264 never touches the GPU encoder: its number would only describe other programs.
-    let gpu = if encoder.encoder == "libx264" { None } else { child.id().map(crate::gpu_use::GpuUse::start) };
+    // libopenh264 never touches the GPU encoder: its number would only describe other programs.
+    let gpu = if encoder.encoder == "libopenh264" { None } else { child.id().map(crate::gpu_use::GpuUse::start) };
 
     // FFmpeg opens its inputs (and only then starts gfxcapture) once audio arrives on stdin; the
     // mixer's blocks run from t0, so the ones due before it started go out at once. The WAV header
@@ -182,7 +182,7 @@ async fn once(
         }
         // stdin drops here: FFmpeg sees the end of the audio and finishes cleanly.
     });
-    let cpu = encoder.encoder == "libx264";
+    let cpu = encoder.encoder == "libopenh264";
     let warnings = |audio: &[String], struggling: Option<Bottleneck>| policy::warnings(audio, cpu, struggling);
     let _ = status.send(Status::Warnings(warnings(&audio_warnings.borrow_and_update(), None)));
 

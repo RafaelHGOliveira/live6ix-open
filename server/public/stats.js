@@ -17,7 +17,7 @@ const whole = (p) => `${p.lead}${p.text}${p.tail}`;
 const SUFFIXES = [['nvenc', 'NVENC'], ['amf', 'AMF'], ['qsv', 'Quick Sync']];
 
 export function encoderLabel(encoder) {
-  if (encoder === 'libx264') return 'x264 (CPU)';
+  if (encoder === 'libopenh264') return 'OpenH264 (CPU)';
   return SUFFIXES.find(([suffix]) => encoder.endsWith(`_${suffix}`))?.[1] ?? encoder;
 }
 

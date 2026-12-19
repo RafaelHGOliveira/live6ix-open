@@ -269,7 +269,7 @@ impl OnAir {
         self.follow_table(codec);
         self.started = Some(codec);
         self.upgrade_at = None;
-        let encoder = encoders::pick(&inventory.encoders, codec).unwrap_or(Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false });
+        let encoder = encoders::pick(&inventory.encoders, codec).unwrap_or(Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false });
         self.encoder = Some(encoder.clone());
         self.bitrate_on_air = Some(self.config.bitrate_kbps);
         self.auto_lower = None;

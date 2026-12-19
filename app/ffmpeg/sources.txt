@@ -10,3 +10,5 @@ https://github.com/FFmpeg/nv-codec-headers/archive/eddcea9e27f6b772057c9b3f87de2
 # 398 MB, almost all of it Thirdparty/ffmpeg; the build takes only amf/public/include and LICENSE.txt.
 https://github.com/GPUOpen-LibrariesAndSDKs/AMF/archive/6277e353fd625121a8f627b1d0540323ef372a49.tar.gz b4c489025e1e0da9890ac7134252604a9b9c9f314a6048393d46826294e77d09 AMF-6277e353fd625121a8f627b1d0540323ef372a49.tar.gz
 https://github.com/intel/libvpl/archive/674d015bcb294bc39fa276e99a652ea045423e82.tar.gz 9d5d3c221b9d41468e04add6855cf5eec6df06dae7be649f84e1f846c98e38fb libvpl-674d015bcb294bc39fa276e99a652ea045423e82.tar.gz
+# OpenH264 v2.7.0 (Cisco, BSD 2-clause): the CPU H.264 encoder, libopenh264 (issue #75, ADR 0005). 60 MB, mostly test data.
+https://github.com/cisco/openh264/archive/1bca62311e447fd9c39fc93de2c4b96cd5ce971c.tar.gz 2238d3e5956ef0d288dd43842a0220015cf72c4327d98684e8bc47ffa7cf5308 openh264-1bca62311e447fd9c39fc93de2c4b96cd5ce971c.tar.gz

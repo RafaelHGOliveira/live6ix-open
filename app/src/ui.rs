@@ -188,7 +188,7 @@ pub fn summary(inv: &Inventory) -> String {
         Some("qsv") => Some("Quick Sync"),
         _ => None,
     });
-    crate::ui_text::summary(inv, engine.unwrap_or("x264 (CPU)"))
+    crate::ui_text::summary(inv, engine.unwrap_or("OpenH264 (CPU)"))
 }
 
 #[cfg(test)]
@@ -207,7 +207,7 @@ mod tests {
         let mut inv = inventory();
         inv.monitors.push(inv.monitors[0].clone());
         inv.windows.clear();
-        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libx264".into(), reconfigures: false }];
-        assert_eq!(summary(&inv), "2 monitors · 0 windows · H.264 via x264 (CPU)");
+        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false }];
+        assert_eq!(summary(&inv), "2 monitors · 0 windows · H.264 via OpenH264 (CPU)");
     }
 }
