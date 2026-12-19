@@ -7,6 +7,7 @@ This archive is the Corresponding Source (the complete corresponding machine-rea
 - `sources/`: every source tarball the build uses, as fetched from upstream. `sources.txt` gives each one's URL and SHA-256.
   - FFmpeg at commit `46d8f462ee`, from github.com/FFmpeg/FFmpeg.
   - opus (with the model data its `autogen.sh` downloads), nv-codec-headers, the AMF headers and libvpl, at the commits BtbN/FFmpeg-Builds `9acad4a` pinned.
+  - OpenH264 v2.7.0 (commit `1bca62311e`, from github.com/cisco/openh264): the CPU H.264 encoder, `libopenh264`.
 - `gfxcapture-dup-frames.patch`: adds `dup_frames` to the `gfxcapture` filter, so a still Source keeps sending frames.
 - `control-bitrate.patch`: adds the `-control` channel, which changes a running encoder's bitrate (a Reconfigure).
 - `build.sh`: unpacks, patches, configures and builds everything into `out/ffmpeg.exe`.
