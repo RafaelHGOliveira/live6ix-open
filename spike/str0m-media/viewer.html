@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>i74 spike viewer</title>
+<style>body{margin:0;background:#111;color:#ccc;font:12px monospace}video{width:640px;background:#000}</style>
+<video id="v" autoplay playsinline></video>
+<pre id="o"></pre>
+<script>
+// Spike viewer: one RTCPeerConnection, recvonly video + audio, WHEP-style POST of the offer.
+// ?codec=h264|h265|av1 restricts the video codecs the offer lists; ?id=<n> names this viewer in /report.
+const q = new URLSearchParams(location.search);
+const want = q.get('codec');
+const id = q.get('id') || String(Math.random()).slice(2, 8);
+const MIME = { h264: 'video/H264', h265: 'video/H265', av1: 'video/AV1' };
+const t = { start: performance.now() };
+window.__t = t;
+window.__log = [];
+const pc = new RTCPeerConnection({ iceServers: [] });
+window.__pc = pc;
+const vt = pc.addTransceiver('video', { direction: 'recvonly' });
+pc.addTransceiver('audio', { direction: 'recvonly' });
+const caps = (RTCRtpReceiver.getCapabilities('video') || { codecs: [] }).codecs;
+window.__caps = caps.map((c) => c.mimeType + (c.sdpFmtpLine ? ' ' + c.sdpFmtpLine : ''));
+if (want) {
+  const keep = caps.filter((c) => c.mimeType.toLowerCase() === MIME[want].toLowerCase());
+  window.__kept = keep.length;
+  if (keep.length) vt.setCodecPreferences(keep);
+}
+const stream = new MediaStream();
+pc.ontrack = (e) => { stream.addTrack(e.track); document.getElementById('v').srcObject = stream; };
+pc.onconnectionstatechange = () => { if (pc.connectionState === 'connected') t.connected = performance.now() - t.start; window.__log.push(pc.connectionState + '@' + Math.round(performance.now() - t.start)); };
+document.getElementById('v').requestVideoFrameCallback?.(function f() {
+  if (t.firstFrame === undefined) t.firstFrame = performance.now() - t.start;
+  document.getElementById('v').requestVideoFrameCallback(f);
+});
+
+async function go() {
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((res) => {
+    if (pc.iceGatheringState === 'complete') return res();
+    pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && res();
+    setTimeout(res, 2500);
+  });
+  t.offered = performance.now() - t.start;
+  const r = await fetch(q.get('whep') || '/whep', { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: pc.localDescription.sdp });
+  if (r.status !== 201) { window.__error = 'whep ' + r.status + ' ' + await r.text(); throw new Error(window.__error); }
+  const answer = await r.text();
+  window.__answer = answer;
+  t.answered = performance.now() - t.start;
+  await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+}
+window.__ready = go().catch((e) => { window.__error = String(e); });
+
+// What the browser decoded and played: inbound-rtp stats, the codec they name, and a pixel check of the picture.
+window.__snap = async () => {
+  const out = { id, t: { ...t }, state: pc.connectionState, error: window.__error || null };
+  const rep = await pc.getStats();
+  const codecs = {};
+  rep.forEach((s) => { if (s.type === 'codec') codecs[s.id] = s; });
+  rep.forEach((s) => {
+    if (s.type !== 'inbound-rtp') return;
+    const c = codecs[s.codecId] || {};
+    const base = { codec: c.mimeType, fmtp: c.sdpFmtpLine, pt: c.payloadType, packetsReceived: s.packetsReceived, packetsLost: s.packetsLost, bytesReceived: s.bytesReceived, jitter: s.jitter };
+    if (s.kind === 'video') {
+      out.video = { ...base, framesReceived: s.framesReceived, framesDecoded: s.framesDecoded, framesDropped: s.framesDropped, keyFramesDecoded: s.keyFramesDecoded,
+        fps: s.framesPerSecond, width: s.frameWidth, height: s.frameHeight, pli: s.pliCount, fir: s.firCount, nack: s.nackCount, freezeCount: s.freezeCount, totalFreezesDuration: s.totalFreezesDuration,
+        jitterBufferDelay: s.jitterBufferDelay, jitterBufferEmittedCount: s.jitterBufferEmittedCount, decoder: s.decoderImplementation, powerEfficientDecoder: s.powerEfficientDecoder,
+        totalDecodeTime: s.totalDecodeTime, qpSum: s.qpSum, framesAssembledFromMultiplePackets: s.framesAssembledFromMultiplePackets };
+    } else {
+      out.audio = { ...base, totalAudioEnergy: s.totalAudioEnergy, totalSamplesDuration: s.totalSamplesDuration, audioLevel: s.audioLevel, concealedSamples: s.concealedSamples, totalSamplesReceived: s.totalSamplesReceived, insertedSamplesForDeceleration: s.insertedSamplesForDeceleration };
+    }
+  });
+  const v = document.getElementById('v');
+  out.element = { videoWidth: v.videoWidth, videoHeight: v.videoHeight, readyState: v.readyState, currentTime: v.currentTime, paused: v.paused };
+  if (v.videoWidth) {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 36;
+    const g = c.getContext('2d'); g.drawImage(v, 0, 0, 64, 36);
+    const d = g.getImageData(0, 0, 64, 36).data; let s = 0, s2 = 0; const n = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) { const y = (d[i] + d[i + 1] + d[i + 2]) / 3; s += y; s2 += y * y; }
+    out.pixels = { mean: s / n, stddev: Math.sqrt(Math.max(0, s2 / n - (s / n) ** 2)) };
+  }
+  return out;
+};
+if (q.get('report')) setInterval(async () => { try { await fetch('/report', { method: 'POST', body: JSON.stringify(await window.__snap()) }); } catch {} }, 1000);
+setInterval(async () => { document.getElementById('o').textContent = JSON.stringify(await window.__snap(), null, 1); }, 1000);
+</script>

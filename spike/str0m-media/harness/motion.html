@@ -1,0 +1,24 @@
+<!doctype html><title>I74-MOTION</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// Busy, moving picture at the display's rate: bouncing blocks, a scrolling noise band, a frame counter.
+const c = document.getElementById('c'), g = c.getContext('2d');
+const boxes = Array.from({ length: 220 }, (_, i) => ({ x: Math.random() * 1900, y: Math.random() * 1060, vx: (Math.random() - .5) * 18, vy: (Math.random() - .5) * 18, w: 20 + Math.random() * 90, h: 20 + Math.random() * 90, c: `hsl(${i * 37 % 360} 80% 55%)` }));
+const noise = document.createElement('canvas'); noise.width = 1920; noise.height = 160;
+const ng = noise.getContext('2d'); const img = ng.createImageData(1920, 160);
+let n = 0;
+(function tick() {
+  g.fillStyle = '#10202a'; g.fillRect(0, 0, 1920, 1080);
+  for (const b of boxes) {
+    b.x += b.vx; b.y += b.vy;
+    if (b.x < 0 || b.x > 1920 - b.w) b.vx *= -1;
+    if (b.y < 0 || b.y > 1080 - b.h) b.vy *= -1;
+    g.fillStyle = b.c; g.fillRect(b.x, b.y, b.w, b.h);
+  }
+  if (n % 2 === 0) { for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; } ng.putImageData(img, 0, 0); }
+  g.drawImage(noise, 0, 900);
+  g.fillStyle = '#fff'; g.font = 'bold 120px monospace'; g.fillText('F' + String(n++).padStart(7, '0'), 40, 140);
+  requestAnimationFrame(tick);
+})();
+</script>
