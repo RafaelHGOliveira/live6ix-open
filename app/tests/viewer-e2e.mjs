@@ -116,7 +116,25 @@ try {
   console.log(`Viewer 1 watches, jitter buffer ${(delay * 1000).toFixed(0)} ms`);
 
   // A second Viewer passes the gate without a gesture: muted autoplay, then a tap for sound.
+  // Playwright's evaluate/waitForFunction pass CDP userGesture:true, which sets Chromium's
+  // userActivation before WHEP connects; gate unmuted play() on a real trusted DOM event instead.
   const muted = await browser.newPage();
+  await muted.addInitScript(() => {
+    let gesture = false;
+    const mark = (e) => { if (e.isTrusted) gesture = true; };
+    for (const ev of ['pointerdown', 'keydown', 'click']) addEventListener(ev, mark, true);
+    document.addEventListener('DOMContentLoaded', () => {
+      const v = document.querySelector('#stage video');
+      if (v) v.autoplay = false;
+    });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      if (!this.muted && !gesture) {
+        return Promise.reject(new DOMException('play() failed because the user didn\'t interact with the document first.', 'NotAllowedError'));
+      }
+      return play.apply(this, args);
+    };
+  });
   await muted.goto(link.href);
   // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
   await muted.evaluate(() => {
