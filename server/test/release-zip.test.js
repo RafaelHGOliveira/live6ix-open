@@ -48,7 +48,7 @@ function artifacts() {
   const files = {
     app: Buffer.from('MZ the App'),
     ffmpeg: Buffer.alloc(300000, 'ffmpeg '),
-    license: Buffer.from('GNU GENERAL PUBLIC LICENSE\nVersion 3\n'),
+    license: Buffer.from('GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n'),
     mediamtx: Buffer.from('MZ mediamtx'),
   };
   mkdirSync(join(dir, 'ci artifact'));
@@ -100,6 +100,33 @@ test('the zip holds exactly the App, both siblings, the licenses, the notices an
     const lines = r.stdout.trim().split('\n');
     for (const [name, bytes] of entries) assert.ok(lines.includes(`${sha(bytes)}  ${name}`), `${name} in\n${r.stdout}`);
     assert.ok(lines.includes(`${sha(readFileSync(path))}  Live6ix-1.2.3.zip`), r.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ffmpeg.exe went from GPL v3 (libx264) to LGPL v2.1 or later (ADR 0005, #75): every file of the zip that
+// names its license must say the same, or the zip contradicts itself (a GPL FFMPEG-LICENSE.txt next to
+// an LGPL FFMPEG-SOURCE.txt, as when the pins were still the GPL build's).
+test('the zip tells one story about ffmpeg.exe\'s license: LGPL v2.1 or later, no x264', () => {
+  const { dir } = artifacts();
+  try {
+    assert.equal(run(dir).status, 0);
+    const entries = unzip(readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip')));
+    const text = (name) => entries.get(name).toString();
+    assert.match(text('FFMPEG-LICENSE.txt'), /^\s*GNU LESSER GENERAL PUBLIC LICENSE\s+Version 2\.1\b/);
+    assert.match(text('FFMPEG-SOURCE.txt'), /licensed under the GNU LGPL version 2\.1 or later \(FFMPEG-LICENSE\.txt\)/);
+    const notices = text('THIRD-PARTY-NOTICES.md');
+    const section = notices.slice(notices.indexOf('## FFmpeg (`ffmpeg.exe`)'), notices.indexOf('\n## ', notices.indexOf('## FFmpeg (`ffmpeg.exe`)') + 1));
+    assert.match(section, /licensed as a whole under the GNU LGPL version 2\.1 or later, with no GPL component linked/);
+    assert.doesNotMatch(section, /x264|GPL version 3|GPLv3/);
+    // The permission and the README name the same license for it (the source's pointer is the zip's).
+    assert.match(text('ADDITIONAL-PERMISSION.md'), /^- `ffmpeg\.exe`, .*\(LGPL v2\.1 or later\);$/m);
+    assert.match(readFileSync(join(ROOT, 'README.md'), 'utf8'), /`ffmpeg\.exe` with its patches and build scripts \(LGPL v2\.1 or later\)/);
+    // The Corresponding Source says the section of LGPL v2.1 that asks for it when the exe is distributed: 4, not 6.
+    const sourceReadme = readFileSync(join(ROOT, 'app', 'ffmpeg', 'SOURCE-README.md'), 'utf8');
+    assert.match(sourceReadme, /LGPL version 2\.1, section 4,/);
+    assert.doesNotMatch(sourceReadme, /section 6/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
