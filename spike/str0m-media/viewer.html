@@ -21,7 +21,8 @@ pc.addTransceiver('audio', { direction: 'recvonly' });
 const caps = (RTCRtpReceiver.getCapabilities('video') || { codecs: [] }).codecs;
 window.__caps = caps.map((c) => c.mimeType + (c.sdpFmtpLine ? ' ' + c.sdpFmtpLine : ''));
 if (want) {
-  const keep = caps.filter((c) => c.mimeType.toLowerCase() === MIME[want].toLowerCase());
+  // Keep video/rtx: without it the offer has no retransmission and NACKs go unanswered.
+  const keep = caps.filter((c) => c.mimeType.toLowerCase() === MIME[want].toLowerCase() || /\/rtx$/i.test(c.mimeType));
   window.__kept = keep.length;
   if (keep.length) vt.setCodecPreferences(keep);
 }
@@ -52,7 +53,7 @@ window.__ready = go().catch((e) => { window.__error = String(e); });
 
 // What the browser decoded and played: inbound-rtp stats, the codec they name, and a pixel check of the picture.
 window.__snap = async () => {
-  const out = { id, t: { ...t }, state: pc.connectionState, error: window.__error || null };
+  const out = { id, t: { ...t }, state: pc.connectionState, ice: pc.iceConnectionState, error: window.__error || null, kept: window.__kept, caps: window.__caps, offerAv1: (() => { const L = (pc.localDescription?.sdp || "").split("\n").map((l) => l.trim()); const m = L.find((l) => /^a=rtpmap:\d+ AV1\//.test(l)); if (!m) return null; const pt = m.match(/^a=rtpmap:(\d+)/)[1]; return [m, ...L.filter((l) => l.startsWith("a=fmtp:" + pt + " "))]; })(), answerVideoLine: (window.__answer || '').split('\n').find((l) => l.startsWith('m=video')) };
   const rep = await pc.getStats();
   const codecs = {};
   rep.forEach((s) => { if (s.type === 'codec') codecs[s.id] = s; });

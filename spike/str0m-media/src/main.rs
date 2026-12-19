@@ -19,7 +19,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use str0m::bwe::Bitrate;
 use str0m::change::SdpOffer;
-use str0m::format::Codec;
+use str0m::format::{Codec, FormatParams};
+use str0m::media::Frequency;
 use str0m::media::{MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::{RtpWrite, SeqNo, Ssrc};
@@ -58,6 +59,16 @@ fn parse_rtp(b: &[u8]) -> Option<(bool, u32, &[u8])> {
         return None;
     }
     Some((b[1] & 0x80 != 0, u32::from_be_bytes([b[4], b[5], b[6], b[7]]), &b[off..end]))
+}
+
+/// Whether this packet starts a keyframe a new viewer can join at.
+/// `profile`, `level-idx` and `tier` of the first AV1 payload type of an offer (the RFC's defaults 0, 5, 0).
+fn av1_params(sdp: &str) -> (u8, u8, u8) {
+    let lines: Vec<&str> = sdp.lines().map(str::trim).collect();
+    let Some(pt) = lines.iter().find_map(|l| l.strip_prefix("a=rtpmap:").filter(|r| r.contains(" AV1/")).and_then(|r| r.split(' ').next())) else { return (0, 5, 0) };
+    let fmtp = lines.iter().find_map(|l| l.strip_prefix("a=fmtp:").and_then(|r| r.strip_prefix(pt)).map(|r| r.trim().to_string())).unwrap_or_default();
+    let get = |k: &str, d: u8| fmtp.split(';').find_map(|kv| kv.trim().strip_prefix(k).and_then(|v| v.strip_prefix('=')).and_then(|v| v.parse().ok())).unwrap_or(d);
+    (get("profile", 0), get("level-idx", 5), get("tier", 0))
 }
 
 /// Whether this packet starts a keyframe a new viewer can join at.
@@ -209,7 +220,13 @@ impl Peer {
         b = match cfg.codec {
             Codec::H264 => b.enable_h264(true),
             Codec::H265 => b.enable_h265(true),
-            Codec::Av1 => b.enable_av1(true),
+            Codec::Av1 => {
+                // str0m 0.26.0 matches AV1 `level-idx` exactly (its own TODO: "less or equal"), and its default is 5:
+                // Firefox offers 9 and its m-line would be rejected. Take profile/level/tier from the offer instead.
+                let (profile, level_idx, tier) = av1_params(&sdp);
+                b.codec_config().add_config(45.into(), Some(46.into()), Codec::Av1, Frequency::NINETY_KHZ, None, FormatParams { profile: Some(profile), level_idx: Some(level_idx), tier: Some(tier), ..Default::default() });
+                b
+            }
             _ => b,
         };
         if let Some(k) = cfg.bwe_kbps {
@@ -260,6 +277,9 @@ impl Peer {
                 self.stat.connected = true;
                 self.connected_at = Some(Instant::now());
                 self.gated = true;
+                if let Some(k) = cfg.bwe_kbps {
+                    self.rtc.bwe().set_bitrate(Bitrate::kbps(1000), Bitrate::kbps(k));
+                }
                 ask_keyframe(shared, format!("peer {} joined", self.stat.id), cfg);
             }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) => self.rtc.disconnect(),

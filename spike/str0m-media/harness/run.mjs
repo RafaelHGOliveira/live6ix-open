@@ -106,11 +106,13 @@ async function main() {
   // 4. Viewers.
   const cpu0 = { ffmpeg: cpuMs(ffp.pid), server: cpuMs(srvPid) };
   const wall0 = Date.now();
+  result.serverWorkingSetStartMB = Number(ps(`[math]::Round((Get-Process -Id ${srvPid}).WorkingSet64/1MB,1)`).replace(',', '.'));
   const browsers = {};
   const open = async (kind) => {
     if (browsers[kind]) return browsers[kind];
     const args = ['--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns', ...(cfg.browserArgs || [])];
-    const b = kind === 'msedge' ? await chromium.launch({ channel: 'msedge', args }) : kind === 'chromium' ? await chromium.launch({ channel: 'chromium', args }) : await chromium.launch({ args });
+    const hd = cfg.headed ? { headless: false } : {};
+    const b = kind === 'msedge' ? await chromium.launch({ channel: 'msedge', args, ...hd }) : kind === 'chromium' ? await chromium.launch({ channel: 'chromium', args, ...hd }) : await chromium.launch({ args });
     return (browsers[kind] = b);
   };
   const base = cfg.mode === 'spike' ? `http://127.0.0.1:${HTTP}/` : `http://127.0.0.1:${HTTP}/`;
@@ -161,6 +163,7 @@ async function main() {
   })();
   await Promise.all([...tasks, ...losses, poll]);
   result.wallMs = Date.now() - wall0;
+  result.serverWorkingSetMB = Number(ps(`[math]::Round((Get-Process -Id ${srvPid}).WorkingSet64/1MB,1)`).replace(',', '.'));
 
   // 5. Close: shots, CPU.
   result.cpu = { ffmpeg_ms: cpuMs(ffp.pid) - cpu0.ffmpeg, server_ms: cpuMs(srvPid) - cpu0.server, server_name: cfg.mode === 'spike' ? 'str0m-media-spike' : 'mediamtx' };
