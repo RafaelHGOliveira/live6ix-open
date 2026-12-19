@@ -1,5 +1,5 @@
 #!/bin/bash
-# The Corresponding Source of the ffmpeg.exe build.sh makes (GPLv3 section 6) as one tar at $2, with
+# The Corresponding Source of the ffmpeg.exe build.sh makes (LGPLv2.1 section 6) as one tar at $2, with
 # its sha256 next to it: SOURCE-README.md as README.md, the scripts, sources.txt, container.txt, the
 # patches, and under sources/ every tarball of sources.txt (from $1, fetched and checked first). The
 # tar is the same bytes for the same inputs: a fixed order, build.sh's SOURCE_DATE_EPOCH as every
