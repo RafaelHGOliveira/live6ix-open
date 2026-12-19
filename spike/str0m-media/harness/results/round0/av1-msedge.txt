@@ -1,0 +1,10 @@
+== av1-msedge  mode=spike codec=av1 gop=2s 60fps 10000k  wall 22.3s
+cpu over run: ffmpeg 14.0% of one core, str0m-media-spike 4.4% of one core
+ffmpeg tail: bitrate=9974.6kbits/s total_size=33207238 out_time_ms=26633500 dup_frames=0 drop_frames=0 speed=1.01x
+viewer0 msedge joinAt=2s opened@3137ms setup=824ms err=null state=connected
+  video: {"codec":"video/AV1","fmtp":"level-idx=5;profile=0;tier=0","size":"1920x1080","decoded":998,"key":9,"dropped":0,"lastNsFps":"60.1","reportedFps":60,"lost":0,"pli":0,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"18.6"}
+  audio: {"codec":"audio/opus","pkts":910,"lost":0,"energy":"3.015","level":"0.378","concealed":654,"total":864480}
+  pixels: {"mean":72.39583333333324,"stddev":54.114440188917435} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":16.601162,"paused":false}
+  timings(ms): {"offered":"741","answered":"792","connected":"867","firstFrame":"2320"}  firstDecodedAt(run ms): 5076
+server: ingest 10.13 Mbps video, 1180 pkt/s, key starts 13, max keyframe gap 2005 ms, key requests 1
+  peer {"audio_pkts":910,"bwe_kbps":null,"connect_to_first_video_ms":1411,"connected":true,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":45,"skipped_before_key":1676,"spec":"CodecSpec { codec: Av1, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: None, packetization_mode: None, profile_level_id: None, profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":19654}

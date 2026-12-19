@@ -1,0 +1,1 @@
+{ "name": "smoke-h264", "codec": "h264", "duration": 12, "rustLog": "str0m=debug,warn", "viewers": [{ "browser": "chromium", "joinAt": 2 }] }

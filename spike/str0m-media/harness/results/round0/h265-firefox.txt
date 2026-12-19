@@ -1,0 +1,6 @@
+== h265-firefox  mode=spike codec=h265 gop=2s 60fps 10000k  wall 20.3s
+cpu over run: ffmpeg 10.7% of one core, str0m-media-spike 3.5% of one core
+ffmpeg tail: bitrate=10231.5kbits/s total_size=29918879 out_time_ms=23393500 dup_frames=0 drop_frames=0 speed=1.01x
+viewer0 firefox no snapshots
+server: ingest 10.21 Mbps video, 1248 pkt/s, key starts 24, max keyframe gap 2008 ms, key requests 0
+  peer {"audio_pkts":0,"bwe_kbps":null,"connect_to_first_video_ms":null,"connected":false,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":0,"skipped_before_key":0,"spec":"","video_pkts":0}

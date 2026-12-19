@@ -1,0 +1,1 @@
+{"name":"r1-h264-openh264-1v","codec":"h264","duration":30,"viewers":[{"browser":"chromium","joinAt":2}],"venc":["-c:v","libopenh264","-rc_mode","bitrate","-b:v","10000k","-maxrate","10000k","-bufsize","10000k","-bf","0","-g","120","-profile:v","constrained_baseline"],"vfilterTail":",hwdownload,format=bgra,format=yuv420p"}

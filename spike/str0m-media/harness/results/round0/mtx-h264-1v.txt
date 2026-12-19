@@ -1,0 +1,8 @@
+== mtx-h264-1v  mode=mediamtx codec=h264 gop=2s 60fps 10000k  wall 40.9s
+cpu over run: ffmpeg 12.2% of one core, mediamtx 7.3% of one core
+ffmpeg tail: bitrate=N/A total_size=N/A out_time_ms=47913500 dup_frames=0 drop_frames=0 speed=1.01x
+viewer0 chromium joinAt=2s opened@3324ms setup=1024ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2100,"key":18,"dropped":0,"lastNsFps":"59.7","reportedFps":60,"lost":0,"pli":7,"fir":0,"nack":0,"freezes":1,"freezeS":"0.19","jbDelayMs":"123.2"}
+  audio: {"codec":"audio/opus","pkts":1825,"lost":0,"energy":"6.378","level":"0.290","concealed":8938,"total":1749600}
+  pixels: {"mean":77.78718171296275,"stddev":55.015417589045974} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.170143,"paused":false}
+  timings(ms): {"offered":"879","answered":"950","connected":"990","firstFrame":"2285"}  firstDecodedAt(run ms): 5141

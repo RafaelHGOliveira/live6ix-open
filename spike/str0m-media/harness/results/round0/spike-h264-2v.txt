@@ -1,0 +1,16 @@
+== spike-h264-2v  mode=spike codec=h264 gop=2s 60fps 10000k  wall 40.9s
+cpu over run: ffmpeg 8.6% of one core, str0m-media-spike 8.6% of one core
+ffmpeg tail: bitrate=10176.6kbits/s total_size=57820431 out_time_ms=45453500 dup_frames=0 drop_frames=0 speed=   1x
+viewer0 chromium joinAt=2s opened@3399ms setup=1104ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f","size":"1920x1080","decoded":2132,"key":18,"dropped":0,"lastNsFps":"60.1","reportedFps":61,"lost":0,"pli":0,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"24.7"}
+  audio: {"codec":"audio/opus","pkts":1812,"lost":0,"energy":"6.411","level":"0.362","concealed":1744,"total":1739040}
+  pixels: {"mean":72.45529513888896,"stddev":54.34565981449618} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.49213,"paused":false}
+  timings(ms): {"offered":"969","answered":"1009","connected":"1084","firstFrame":"1966"}  firstDecodedAt(run ms): 5229
+viewer1 chromium joinAt=3s opened@3399ms setup=302ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f","size":"1920x1080","decoded":2132,"key":18,"dropped":0,"lastNsFps":"60.1","reportedFps":61,"lost":0,"pli":0,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"24.0"}
+  audio: {"codec":"audio/opus","pkts":1812,"lost":0,"energy":"6.413","level":"0.362","concealed":1744,"total":1739040}
+  pixels: {"mean":72.45529513888896,"stddev":54.34565981449618} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.502878,"paused":false}
+  timings(ms): {"offered":"227","answered":"283","connected":"358","firstFrame":"1232"}  firstDecodedAt(run ms): 5277
+server: ingest 10.15 Mbps video, 1241 pkt/s, key starts 44, max keyframe gap 2006 ms, key requests 2
+  peer {"audio_pkts":1812,"bwe_kbps":null,"connect_to_first_video_ms":839,"connected":true,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":102,"skipped_before_key":1009,"spec":"CodecSpec { codec: H264, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: Some(true), packetization_mode: Some(1), profile_level_id: Some(4325407), profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":44034}
+  peer {"audio_pkts":1812,"bwe_kbps":null,"connect_to_first_video_ms":840,"connected":true,"fir":0,"id":2,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":102,"skipped_before_key":1009,"spec":"CodecSpec { codec: H264, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: Some(true), packetization_mode: Some(1), profile_level_id: Some(4325407), profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":44034}

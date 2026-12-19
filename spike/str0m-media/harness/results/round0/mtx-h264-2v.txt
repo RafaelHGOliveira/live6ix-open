@@ -1,0 +1,13 @@
+== mtx-h264-2v  mode=mediamtx codec=h264 gop=2s 60fps 10000k  wall 40.2s
+cpu over run: ffmpeg 11.0% of one core, mediamtx 14.7% of one core
+ffmpeg tail: bitrate=N/A total_size=N/A out_time_ms=44333500 dup_frames=0 drop_frames=0 speed=   1x
+viewer0 chromium joinAt=2s opened@3742ms setup=1327ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2078,"key":18,"dropped":0,"lastNsFps":"60.1","reportedFps":60,"lost":0,"pli":4,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"62.4"}
+  audio: {"codec":"audio/opus","pkts":1768,"lost":0,"energy":"6.307","level":"0.366","concealed":0,"total":1696800}
+  pixels: {"mean":77.9576099537036,"stddev":55.831182474442464} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":34.641757,"paused":false}
+  timings(ms): {"offered":"1064","answered":"1163","connected":"1220","firstFrame":"1944"}  firstDecodedAt(run ms): 5632
+viewer1 chromium joinAt=3s opened@3742ms setup=604ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2079,"key":18,"dropped":0,"lastNsFps":"60.2","reportedFps":61,"lost":0,"pli":4,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"55.1"}
+  audio: {"codec":"audio/opus","pkts":1768,"lost":0,"energy":"6.307","level":"0.366","concealed":0,"total":1696800}
+  pixels: {"mean":76.24030671296299,"stddev":55.36155517730473} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":34.655088,"paused":false}
+  timings(ms): {"offered":"479","answered":"579","connected":"635","firstFrame":"1349"}  firstDecodedAt(run ms): 4604

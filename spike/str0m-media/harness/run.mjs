@@ -88,7 +88,8 @@ async function main() {
   if (cfg.codec === 'h264') venc.push('-profile:v', 'baseline');
   if (cfg.codec === 'h265') venc.push('-profile:v', 'main');
   if (cfg.extraVideo) venc.push(...cfg.extraVideo);
-  const filter = `gfxcapture=hwnd=${hwnd}:max_framerate=${2 * cfg.fps}:resize_mode=scale_aspect:width=1920:height=1080:capture_cursor=0:dup_frames=1,fps=${cfg.fps}[v]`;
+  if (cfg.venc) venc.splice(0, venc.length, ...cfg.venc); // full override, e.g. libopenh264 (the CPU encoder)
+  const filter = `gfxcapture=hwnd=${hwnd}:max_framerate=${2 * cfg.fps}:resize_mode=scale_aspect:width=1920:height=1080:capture_cursor=0:dup_frames=1,fps=${cfg.fps}${cfg.vfilterTail || ''}[v]`;
   const aenc = ['-c:a', 'libopus', '-b:a', '128k', '-ar', '48000', '-ac', '2'];
   const ff = ['-hide_banner', '-loglevel', 'info', '-nostats', '-progress', 'pipe:1', '-stats_period', '1', '-init_hw_device', 'd3d11va', '-re', '-stream_loop', '-1', '-f', 'wav', '-i', wav, '-filter_complex', filter];
   if (cfg.mode === 'spike') {

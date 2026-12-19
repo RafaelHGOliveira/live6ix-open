@@ -1,0 +1,15 @@
+== h265-msedge  mode=spike codec=h265 gop=2s 60fps 10000k  wall 22.3s
+cpu over run: ffmpeg 8.0% of one core, str0m-media-spike 1.7% of one core
+ffmpeg tail: bitrate=10254.1kbits/s total_size=33830189 out_time_ms=26393500 dup_frames=0 drop_frames=0 speed=1.01x
+viewer0 msedge joinAt=2s opened@3199ms setup=847ms err=null state=new
+file:///C:/Users/Rafael/Documents/live6ix/live6ix-open/.worktrees/i74/spike/str0m-media/harness/summarize.mjs:18
+  console.log('  video:', JSON.stringify({ codec: last.video?.codec, fmtp: last.video?.fmtp, size: `${last.video?.width}x${last.video?.height}`, decoded: last.video?.framesDecoded, key: last.video?.keyFramesDecoded, dropped: last.video?.framesDropped, lastNsFps: f(dec / dt), reportedFps: last.video?.fps, lost: last.video?.packetsLost, pli: last.video?.pli, fir: last.video?.fir, nack: last.video?.nack, freezes: last.video?.freezeCount, freezeS: f(last.video?.totalFreezesDuration, 2), jbDelayMs: f(last.video.jitterBufferDelay / last.video.jitterBufferEmittedCount * 1000), decoder: last.video?.decoder, hw: last.video?.powerEfficientDecoder }));
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ^
+
+TypeError: Cannot read properties of undefined (reading 'jitterBufferDelay')
+    at file:///C:/Users/Rafael/Documents/live6ix/live6ix-open/.worktrees/i74/spike/str0m-media/harness/summarize.mjs:18:513
+    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)
+    at async node:internal/modules/esm/loader:650:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)
+
+Node.js v26.12.1

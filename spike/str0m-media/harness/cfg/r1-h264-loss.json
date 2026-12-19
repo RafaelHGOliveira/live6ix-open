@@ -1,0 +1,1 @@
+{"name":"r1-h264-loss","codec":"h264","duration":40,"viewers":[{"browser":"chromium","joinAt":2}],"loss":[{"at":12,"permille":20,"for":6},{"at":24,"permille":100,"for":5}]}

@@ -1,0 +1,28 @@
+== mtx-h264-5v  mode=mediamtx codec=h264 gop=2s 60fps 10000k  wall 40.7s
+cpu over run: ffmpeg 11.4% of one core, mediamtx 33.8% of one core
+ffmpeg tail: bitrate=N/A total_size=N/A out_time_ms=45273500 dup_frames=0 drop_frames=0 speed=   1x
+viewer0 chromium joinAt=2s opened@3710ms setup=1232ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2109,"key":18,"dropped":0,"lastNsFps":"59.8","reportedFps":59,"lost":0,"pli":4,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"54.4"}
+  audio: {"codec":"audio/opus","pkts":1797,"lost":0,"energy":"6.399","level":"0.478","concealed":0,"total":1721280}
+  pixels: {"mean":71.13122106481472,"stddev":53.58750737384096} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.178994,"paused":false}
+  timings(ms): {"offered":"1068","answered":"1178","connected":"1228","firstFrame":"1943"}  firstDecodedAt(run ms): 5592
+viewer1 chromium joinAt=3s opened@3709ms setup=594ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2109,"key":18,"dropped":0,"lastNsFps":"60.1","reportedFps":60,"lost":0,"pli":4,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"61.9"}
+  audio: {"codec":"audio/opus","pkts":1797,"lost":0,"energy":"6.406","level":"0.478","concealed":0,"total":1722240}
+  pixels: {"mean":71.13122106481472,"stddev":53.58750737384096} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.171409,"paused":false}
+  timings(ms): {"offered":"425","answered":"535","connected":"581","firstFrame":"1310"}  firstDecodedAt(run ms): 4560
+viewer2 chromium joinAt=4s opened@4323ms setup=223ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":2109,"key":18,"dropped":0,"lastNsFps":"60.1","reportedFps":60,"lost":0,"pli":1,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"60.5"}
+  audio: {"codec":"audio/opus","pkts":1767,"lost":0,"energy":"6.406","level":"0.478","concealed":652,"total":1695840}
+  pixels: {"mean":71.13122106481472,"stddev":53.58750737384096} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":35.193014,"paused":false}
+  timings(ms): {"offered":"147","answered":"204","connected":"211","firstFrame":"346"}  firstDecodedAt(run ms): 4581
+viewer3 chromium joinAt=5s opened@5326ms setup=214ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1990,"key":17,"dropped":0,"lastNsFps":"59.9","reportedFps":60,"lost":0,"pli":6,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"49.3"}
+  audio: {"codec":"audio/opus","pkts":1717,"lost":0,"energy":"6.036","level":"0.478","concealed":0,"total":1647360}
+  pixels: {"mean":71.1969039351852,"stddev":53.51164809217674} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":33.185946,"paused":false}
+  timings(ms): {"offered":"138","answered":"195","connected":"203","firstFrame":"1344"}  firstDecodedAt(run ms): 6628
+viewer4 chromium joinAt=6s opened@6351ms setup=245ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1990,"key":17,"dropped":0,"lastNsFps":"59.9","reportedFps":59,"lost":0,"pli":1,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"46.5"}
+  audio: {"codec":"audio/opus","pkts":1665,"lost":0,"energy":"6.040","level":"0.478","concealed":0,"total":1597440}
+  pixels: {"mean":71.1969039351852,"stddev":53.51164809217674} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":33.201245,"paused":false}
+  timings(ms): {"offered":"167","answered":"227","connected":"235","firstFrame":"338"}  firstDecodedAt(run ms): 6633
