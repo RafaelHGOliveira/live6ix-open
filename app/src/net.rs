@@ -9,6 +9,8 @@ use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6};
 
 struct Adapter {
+    /// Only the tests read it: which adapters `pick` kept.
+    #[cfg_attr(not(test), allow(dead_code))]
     name: String,
     if_type: u32,
     up: bool,

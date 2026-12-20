@@ -139,6 +139,8 @@ mod tests {
         let (status, statuses) = mpsc::unbounded_channel();
         let task = tokio::spawn(serve(listener, rx, asked, status, TEST_WAIT));
         let ffmpeg = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        // The channel has accepted it: a keyframe asked before is dropped, by design.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         (bitrate, keyframes, statuses, ffmpeg, task)
     }
 
@@ -287,6 +289,7 @@ mod tests {
         ask(&keyframes);
         tokio::time::sleep(TEST_WAIT / 3).await;
         let mut ffmpeg = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
         // The one asked before it connected is not sent when it does: the first line is the next command's.
         ask(&keyframes);
         assert_eq!(command(&mut ffmpeg).await, "keyframe\n");
