@@ -16,6 +16,6 @@ tar --format=gnu --mtime=@"$epoch" --owner=0 --group=0 --numeric-owner --mode=u=
   --transform='s|^SOURCE-README\.md$|README.md|' --transform='s|^[^/]*\.tar\.gz$|sources/&|' \
   --transform='s|^|ffmpeg-source/|' -cf "$dest" \
   -C "$here" SOURCE-README.md build.sh fetch-sources.sh pack-source.sh sources.txt container.txt \
-  gfxcapture-dup-frames.patch control-bitrate.patch \
+  gfxcapture-dup-frames.patch control-bitrate.patch control-keyframe.patch \
   -C "$(cd "$sources" && pwd)" "${names[@]}"
 (cd "$(dirname "$dest")" && sha256sum "$(basename "$dest")" > "$(basename "$dest").sha256")

@@ -10,6 +10,7 @@ This archive is the Corresponding Source (the complete corresponding machine-rea
   - OpenH264 v2.7.0 (commit `1bca62311e`, from github.com/cisco/openh264): the CPU H.264 encoder, `libopenh264`.
 - `gfxcapture-dup-frames.patch`: adds `dup_frames` to the `gfxcapture` filter, so a still Source keeps sending frames.
 - `control-bitrate.patch`: adds the `-control` channel, which changes a running encoder's bitrate (a Reconfigure).
+- `control-keyframe.patch`: adds the channel's `keyframe` command, which makes the next video frame a keyframe a new decoder can start at. It applies after `control-bitrate.patch`.
 - `build.sh`: unpacks, patches, configures and builds everything into `out/ffmpeg.exe`.
 - `fetch-sources.sh`: checks the tarballs in `sources/` against `sources.txt`, and downloads any that is missing.
 - `pack-source.sh`: makes this archive.

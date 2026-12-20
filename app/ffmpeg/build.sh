@@ -133,6 +133,9 @@ unpack ffmpeg FFmpeg
   patch -p1 < "$here/gfxcapture-dup-frames.patch"
   # -control (spec of issue #1, section 4): change a running encoder's bitrate, and amfenc follows it.
   patch -p1 < "$here/control-bitrate.patch"
+  # -control keyframe (issue #76): the next video frame is a keyframe a new decoder can start at. It
+  # builds on the patch above (the same channel, the same hand-over to the encoder thread).
+  patch -p1 < "$here/control-keyframe.patch"
   PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig ./configure --prefix="$work/ffout" \
     --target-os=mingw32 --arch=x86_64 --cross-prefix=$host- --enable-cross-compile \
     --pkg-config=pkg-config --pkg-config-flags=--static \
@@ -165,6 +168,7 @@ unpack ffmpeg FFmpeg
   }
   grep -q dup_frames libavfilter/vsrc_gfxcapture.c || { echo "FAIL: the dup_frames patch is not in"; exit 1; }
   grep -q control_take_bitrate fftools/ffmpeg_enc.c || { echo "FAIL: the control-bitrate patch is not in"; exit 1; }
+  grep -q control_take_keyframe fftools/ffmpeg_enc.c || { echo "FAIL: the control-keyframe patch is not in"; exit 1; }
   make -j"$jobs"
   make install
   cp COPYING.LGPLv2.1 "$out/LICENSE.txt"
