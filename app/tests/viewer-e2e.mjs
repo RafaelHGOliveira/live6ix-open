@@ -52,6 +52,7 @@ async function hostSocket(url) {
   const waiting = [];
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
+    if (process.env.E2E_DEBUG && ['count', 'viewers'].includes(m.type)) console.log(JSON.stringify(m).slice(0, 300));
     for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
   });
   await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
@@ -65,7 +66,8 @@ const playing = (page) => page.waitForFunction(() => {
   return v && v.readyState >= 2 && v.currentTime > 0 && !v.paused;
 }, null, { timeout: ON_AIR_MS });
 
-const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
+// H.265 only decodes in the full Chromium (its hardware decoder), not in Playwright's headless shell.
+const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined, args: ['--autoplay-policy=document-user-activation-required'] });
 try {
   const host = new URL(await within(STEP_MS * 6, line('host_page'), 'host_page line'));
   // The LAN link, among the checked Reach's links: the `link` line is the internet one when a Path

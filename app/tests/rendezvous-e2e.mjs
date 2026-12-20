@@ -139,7 +139,8 @@ async function hostSocket(url) {
   return { next, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
 }
 
-const browser = await chromium.launch();
+// H.265 only decodes in the full Chromium (its hardware decoder), not in Playwright's headless shell.
+const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined });
 try {
   const host = new URL((await printed((e) => e.type === 'host_page', STEP_MS * 6, 'host_page line')).url);
   const reach = await printed((e) => e.type === 'reach' && e.reach === 'try', STEP_MS * 6, 'the Punched reach');
