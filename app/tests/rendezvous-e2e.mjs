@@ -165,6 +165,13 @@ try {
   console.log(`on air${air.codec ? ` as ${air.codec}` : ''}`);
 
   const viewer = await browser.newPage();
+  // The page's peer connections, to drop the data channel's in the middle of the Stream.
+  await viewer.addInitScript(() => {
+    const Native = window.RTCPeerConnection;
+    window.__pcs = [];
+    window.RTCPeerConnection = function (...args) { const pc = new Native(...args); window.__pcs.push(pc); return pc; };
+    window.RTCPeerConnection.prototype = Native.prototype;
+  });
   await viewer.goto(link);
   await viewer.waitForFunction(() => location.hash === '', null, { timeout: STEP_MS });
   assert.equal(new URL(viewer.url()).hash, '', 'the secret and the key left the address bar');
@@ -176,6 +183,27 @@ try {
     return v && v.readyState >= 2 && v.currentTime > 0 && !v.paused;
   }, null, { timeout: ON_AIR_MS });
   console.log('the Viewer joined through the data channel and watches');
+
+  // The media rides the data channel's connection: when that drops in the middle of the Stream, the page
+  // connects again and the video must come back on the new connection (issue #76).
+  await viewer.evaluate(() => window.__pcs.at(-1).close());
+  // (waitForFunction doesn't wait for an async predicate: this polls from here.) The new connection's
+  // tracks are the stream's, and its video decodes.
+  const comeBack = () => viewer.evaluate(async () => {
+    const pc = window.__pcs.at(-1);
+    if (window.__pcs.length < 2 || pc.connectionState !== 'connected') return false;
+    const tracks = document.querySelector('#stage video').srcObject.getTracks();
+    if (!pc.getReceivers().some((r) => tracks.includes(r.track))) return false;
+    for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video' && s.framesDecoded > 30) return true;
+    return false;
+  });
+  let back = false;
+  for (const end = Date.now() + ON_AIR_MS; !back && Date.now() < end; ) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    back = await comeBack();
+  }
+  assert.ok(back, 'the video came back on the new connection after the data channel dropped');
+  console.log('the data channel dropped and the video came back on the new connection');
 
   const heard = control.next((m) => m.type === 'chat' && m.text === 'oi from the punched path', STEP_MS, 'the Viewer\'s chat');
   await viewer.fill('#chat-body input', 'oi from the punched path');

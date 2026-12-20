@@ -465,7 +465,9 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     attempt = new AbortController();
     try {
       // On the Rendezvous page the media already rides the data channel's connection: nothing to negotiate.
-      current = punched ? punched.attachMedia(ctl, stream, play) : await connectWhep(httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`), stream, play, ICE_SERVERS, attempt);
+      // The data channel dropping takes the connection, and so the media, with it: `whep` is let go, or the
+      // next `streaming` would find it set and never attach the new connection's tracks.
+      current = punched ? punched.attachMedia(ctl, stream, play, () => { if (whep === current) stopWhep(); }) : await connectWhep(httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`), stream, play, ICE_SERVERS, attempt);
     } catch (e) { error = e; }
     attempt = null;
     connecting = false;

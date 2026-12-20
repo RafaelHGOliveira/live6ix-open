@@ -223,11 +223,13 @@ const gathered = (pc) => new Promise((ready) => {
 // close code; a channel that fails or drops is code 1006. onClose(code) returns false when the
 // close is final; otherwise it connects again after `retryDelay(failures)`. The same connection
 // carries the media: its audio and video m-lines are in the one offer, and `pc()` gives the
-// connection (see `attachMedia`).
+// connection (see `attachMedia`); `onDown(fn)` calls `fn` once when this connection ends, before
+// `onClose`, and gives back what takes `fn` out again.
 export function channelControl(connected, hello, onMessage, onClose, { ice, retryDelay }) {
   let channel = null;
   let peer = null;
   let failures = 0;
+  const down = new Set();
   async function start() {
     const pc = new RTCPeerConnection({ iceServers: ice });
     const mine = pc.createDataChannel('room');
@@ -245,6 +247,9 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
       pc.close();
       if (channel === mine) channel = null;
       if (peer === pc) peer = null;
+      // The media went with the connection: the page lets go of it before it hears of the close.
+      for (const fn of [...down]) fn();
+      down.clear();
       if (onClose(code)) setTimeout(start, retryDelay(failures++));
     };
     mine.addEventListener('open', () => mine.send(JSON.stringify({ type: 'hello', ...hello })));
@@ -275,6 +280,10 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
     send: (m) => { if (channel?.readyState === 'open') channel.send(JSON.stringify(m)); },
     isOpen: () => channel?.readyState === 'open',
     pc: () => peer,
+    onDown: (fn) => {
+      down.add(fn);
+      return () => down.delete(fn);
+    },
   };
 }
 
@@ -282,12 +291,16 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
 // connection, which the App sends it on once this Viewer is in its room past the Name gate (no
 // second connection, no WHEP token). The connection's tracks go into `stream`; close() takes them
 // out and leaves the connection to the data channel. Refused as WHEP's 403 while the connection
-// isn't up (the control's reconnecting), which the page tries again.
-export function attachMedia(control, stream, onTrack) {
+// isn't up (the control's reconnecting), which the page tries again. `onEnd` is called once if the
+// connection ends while attached (a pc's own `close()` fires no event, and the data channel's drop
+// ends it before the page's `failed` listener could see it): the media ends with it, so the page
+// drops it and attaches the next connection's once it is up.
+export function attachMedia(control, stream, onTrack, onEnd = () => {}) {
   const pc = control.pc();
   if (!pc || pc.connectionState !== 'connected') throw Object.assign(new Error('the connection is not up'), { status: 403 });
   const tracks = pc.getReceivers().map((receiver) => receiver.track);
   for (const track of tracks) stream.addTrack(track);
   onTrack();
-  return { pc, close: () => { for (const track of tracks) stream.removeTrack(track); } };
+  const off = control.onDown(onEnd);
+  return { pc, close: () => { off(); for (const track of tracks) stream.removeTrack(track); } };
 }

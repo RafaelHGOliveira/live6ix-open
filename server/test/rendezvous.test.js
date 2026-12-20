@@ -214,6 +214,50 @@ test('one connection carries the data channel and the media: one offer, no secon
   rv.close();
 });
 
+test('the media is let go when its connection ends, and the next connection\'s is attached (issue #76)', async (t) => {
+  const { Peer, made } = fakePeers();
+  globalThis.RTCPeerConnection = Peer;
+  t.after(() => { delete globalThis.RTCPeerConnection; });
+  const key = unb64url(KEY);
+  const relays = fakeRelays(app(key, (offer) => ({ data: `v=0 answer to ${offer.data}` }), []));
+  const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
+  await sleep(10);
+  const order = [];
+  const control = channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { order.push(`closed ${code}`); return code !== 4404; }, { ice: [], retryDelay: () => 1 });
+  const stream = { tracks: [], addTrack(track) { this.tracks.push(track); }, removeTrack(track) { this.tracks = this.tracks.filter((x) => x !== track); } };
+
+  // 1. The data channel drops (a failed connection, or the App closing the channel): the page hears of
+  // it before the close, so what it holds of the media is gone when the next `streaming` comes.
+  await until(() => made[0]?.remote);
+  made[0].connectionState = 'connected';
+  attachMedia(control, stream, () => {}, () => order.push('media 1 ended'));
+  made[0].channel.dispatchEvent(new Event('close'));
+  assert.deepEqual(order, ['media 1 ended', 'closed 1006'], 'told once, before the close');
+  made[0].channel.dispatchEvent(new Event('close'));
+  assert.equal(order.length, 2, 'not told again');
+
+  // 2. The page connects again and attaches the new connection's tracks.
+  await until(() => made[1]?.remote);
+  assert.notEqual(made[1], made[0]);
+  made[1].connectionState = 'connected';
+  const second = attachMedia(control, stream, () => {}, () => order.push('media 2 ended'));
+  assert.equal(second.pc, made[1], 'the next connection, not the one that dropped');
+  assert.equal(stream.tracks.length, 4, 'the first connection\'s tracks stay until the page takes them out, the second\'s are in');
+
+  // 3. A close message from the App ends it the same way.
+  made[1].channel.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'close', code: 1000 }) }));
+  assert.deepEqual(order.slice(2), ['media 2 ended', 'closed 1000']);
+
+  // 4. Media the page let go of on purpose isn't told of the end.
+  await until(() => made[2]?.remote);
+  made[2].connectionState = 'connected';
+  const third = attachMedia(control, stream, () => {}, () => order.push('media 3 ended'));
+  third.close();
+  made[2].channel.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'close', code: 4404 }) }));
+  assert.deepEqual(order.slice(4), ['closed 4404'], 'no `media 3 ended`');
+  rv.close();
+});
+
 test('an App of another version: the page says so in plain words', async (t) => {
   const { Peer, made } = fakePeers();
   globalThis.RTCPeerConnection = Peer;
