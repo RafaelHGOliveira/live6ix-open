@@ -92,8 +92,12 @@ pub fn args(config: &StreamConfig, encoder: &Encoder, target: &Target, t0_wall_u
     // takes them out of the keyframes (NVENC's H.264 and H.265; AV1's sequence header stays). This build
     // has no `dump_extra`, so the media hub puts them back before each Viewer's first keyframe, from the
     // Replay's Matroska header (`Status::ParameterSets`).
-    slaves.push(format!("[f=rtp:select=v]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.video));
-    slaves.push(format!("[f=rtp:select=a]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.audio));
+    // No RTCP (`skip_rtcp`): FFmpeg would send its sender reports to the RTP port plus one, which can be
+    // the other stream's port. `localaddr`: without it FFmpeg's own sockets are bound to every address,
+    // which asks the Windows Firewall about `ffmpeg.exe` and leaves them open to the network.
+    let rtp = |select: &str, port: u16| format!("[f=rtp:select={select}:rtpflags=skip_rtcp]rtp://127.0.0.1:{port}?pkt_size={RTP_PACKET}&localaddr=127.0.0.1");
+    slaves.push(rtp("v", stream.video));
+    slaves.push(rtp("a", stream.audio));
     // RB1's chain: tee hides the outputs from FFmpeg's global-header detection; `onfail` contains a
     // closed pipe and only the `fifo` a stalled one. Two levels of escaping or `queue_size` lands
     // on Matroska and the slave is dropped in silence.
@@ -119,6 +123,9 @@ mod tests {
         &a[i + 1]
     }
 
+    /// The Stream's two outputs for ports 50123 and 50127: no RTCP, and FFmpeg's sockets on loopback.
+    const RTP_TEE: &str = "[f=rtp:select=v:rtpflags=skip_rtcp]rtp://127.0.0.1:50123?pkt_size=1100&localaddr=127.0.0.1|[f=rtp:select=a:rtpflags=skip_rtcp]rtp://127.0.0.1:50127?pkt_size=1100&localaddr=127.0.0.1";
+
     fn config(source: Source, resolution: u32, fps: u32, kbps: u32) -> StreamConfig {
         StreamConfig { source, codec: CodecChoice::Auto, resolution, fps, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
     }
@@ -129,14 +136,14 @@ mod tests {
         let mut target = Target { stream: Some(Rtp { video: 50123, audio: 50127 }), control: 50124, replay: None };
         let off = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &e, &target, 1, true, None);
         assert_eq!(off[off.len() - 3..off.len() - 1], ["-f", "tee"]);
-        assert_eq!(off.last().unwrap(), "[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100", "the video to one port, the Opus to the other");
+        assert_eq!(off.last().unwrap(), RTP_TEE, "the video to one port, the Opus to the other, no RTCP, on loopback only");
         assert!(!off.iter().any(|x| x == "-flags" || x.contains("matroska") || x.contains("rtsp")), "no Replay, no headers moved: {off:?}");
         target.replay = Some(50125);
         let on = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &e, &target, 1, true, None);
         assert_eq!(on[on.len() - 5..on.len() - 1], ["-flags", "+global_header", "-f", "tee"]);
         assert_eq!(
             on.last().unwrap(),
-            r"[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125",
+            &format!(r"{RTP_TEE}|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125"),
             "the Replay slave rides the same encode; the headers it takes out of the keyframes come from its header"
         );
         let av1 = Encoder { codec: Codec::Av1, encoder: "av1_nvenc".into(), reconfigures: false };
@@ -203,7 +210,7 @@ mod tests {
                         assert_eq!(after(&a, "-probesize"), "32");
                         assert_eq!(after(&a, "-analyzeduration"), "0");
                         assert_eq!(after(&a, "-c:a"), "libopus");
-                        assert_eq!(a.last().unwrap(), "[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100");
+                        assert_eq!(a.last().unwrap(), RTP_TEE);
                         assert_eq!(after(&a, "-control"), "tcp://127.0.0.1:50124");
                         assert!(a.iter().position(|x| x == "-control") < a.iter().position(|x| x == "-i"), "a global option");
                         assert!(!a.contains(&"-itsoffset".to_string()));
@@ -474,10 +481,12 @@ mod tests {
                 let count = |socket: std::net::UdpSocket, codec: Option<Codec>| {
                     let done = done.clone();
                     std::thread::spawn(move || {
-                        let (mut packets, mut keys, mut params, mut buf) = (0, 0, 0, vec![0u8; 2048]);
+                        let (mut packets, mut keys, mut params, mut rtcp, mut buf) = (0, 0, 0, 0, vec![0u8; 2048]);
                         // The sockets stay open until the chain is over, as the hub's do: a closed port would answer FFmpeg with ICMP errors.
                         loop {
                             match socket.recv(&mut buf) {
+                                // FFmpeg's RTCP goes to the RTP port plus one, which may be the other socket's.
+                                Ok(n) if screen_share_core::media::is_rtcp(&buf[..n]) => rtcp += 1,
                                 Ok(n) => {
                                     packets += 1;
                                     if let Some(codec) = codec
@@ -491,7 +500,7 @@ mod tests {
                                 Err(_) => {}
                             }
                         }
-                        (packets, keys, params)
+                        (packets, keys, params, rtcp)
                     })
                 };
                 let (video, audio) = (count(video, Some(codec)), count(audio, None));
@@ -525,8 +534,10 @@ mod tests {
                 results.push((encoder, replay, ran, video, audio, header_sets));
             }
         }
-        for (encoder, replay, (ran, err), (video, keys, params), (audio, ..), header_sets) in results {
-            eprintln!("{encoder} replay={replay} over RTP: ran={ran} video {video} packets, {keys} keyframe starts, {params} with parameter sets in band, audio {audio} packets, Replay header sets {header_sets:?}");
+        for (encoder, replay, (ran, err), (video, keys, params, rtcp_v), (audio, _, _, rtcp_a), header_sets) in results {
+            eprintln!("{encoder} replay={replay} over RTP: ran={ran} video {video} packets, {keys} keyframe starts, {params} with parameter sets in band, audio {audio} packets, RTCP {rtcp_v}+{rtcp_a}, Replay header sets {header_sets:?}");
+            // The hub reads RTP only: FFmpeg's RTCP (which lands on the next port) must not come at all.
+            assert_eq!(rtcp_v + rtcp_a, 0, "{encoder} replay={replay}: FFmpeg sent RTCP");
             // A Viewer joining at a keyframe needs the parameter sets: in band (no Replay; AV1 always) or, with
             // the Replay's global header, in its Matroska header, which the hub injects (issue #76).
             if replay && !encoder.starts_with("av1") {

@@ -32,7 +32,7 @@ use keyframe::Keyframes;
 use peer::{Ctx, Peer};
 use rtp::{Clock, Packet};
 /// What the hub reads of an RTP packet, for the App's own chain test (`transmitter::args`).
-pub use rtp::{carries_parameter_sets, key_start, parse as rtp_payload};
+pub use rtp::{carries_parameter_sets, is_rtcp, key_start, parse as rtp_payload};
 /// The parameter sets a Matroska header (the Replay's) holds, for the hub (`Handle::parameter_sets`).
 pub use sets::from_header as parameter_sets_in;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -149,17 +149,25 @@ async fn ingest(socket: std::net::UdpSocket, video: bool, tx: mpsc::Sender<Packe
     let Ok(socket) = UdpSocket::from_std(socket) else { return };
     let hz = if video { 90_000 } else { 48_000 };
     let (mut clock, mut epoch) = (Clock::new(hz), air.epoch.load(Ordering::Relaxed));
+    // Where the stream comes from (FFmpeg's socket and SSRC), taken from the first packet of each run:
+    // nothing else on this PC can put media in the Viewers' stream through the loopback port.
+    let mut source: Option<(SocketAddr, u32)> = None;
     let mut buf = vec![0u8; DATAGRAM];
     loop {
-        // Windows reports an ICMP unreachable (FFmpeg's RTCP, sent beside its RTP) as an error on
-        // the next receive: read on.
-        let Ok((n, _)) = socket.recv_from(&mut buf).await else { continue };
+        // Windows reports an ICMP unreachable as an error on the next receive: read on.
+        let Ok((n, from)) = socket.recv_from(&mut buf).await else { continue };
         let now = air.epoch.load(Ordering::Relaxed);
         if now != epoch {
-            (clock, epoch) = (Clock::new(hz), now);
+            (clock, epoch, source) = (Clock::new(hz), now, None);
         }
         let Some(codec) = decode(air.codec.load(Ordering::Relaxed)) else { continue };
+        // RTCP is no media (`parse` refuses it too; FFmpeg is told to send none, but the port
+        // beside this one may be another stream's), and only the dynamic payload types are FFmpeg's.
         let Some((marker, ts, payload)) = rtp::parse(&buf[..n]) else { continue };
+        let Some((pt, ssrc)) = rtp::pt_and_ssrc(&buf[..n]) else { continue };
+        if !(96..=127).contains(&pt) || *source.get_or_insert((from, ssrc)) != (from, ssrc) {
+            continue;
+        }
         let at = clock.at(ts, Instant::now());
         let key = video && rtp::key_start(codec, payload);
         if tx.try_send(Packet { video, ts, marker, payload: payload.into(), key, at }).is_err() {

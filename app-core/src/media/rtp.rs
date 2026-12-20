@@ -17,10 +17,21 @@ pub struct Packet {
     pub at: Instant,
 }
 
+/// Whether this is an RTCP packet (version 2, packet type 200 to 204: SR, RR, SDES, BYE, APP), which
+/// has the shape of an RTP header with the marker bit set and a payload type of 72 to 76.
+pub fn is_rtcp(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0] >> 6 == 2 && matches!(b[1] & 0x7f, 72..=76)
+}
+
+/// The payload type and the SSRC of an RTP packet's header.
+pub fn pt_and_ssrc(b: &[u8]) -> Option<(u8, u32)> {
+    (b.len() >= 12).then(|| (b[1] & 0x7f, u32::from_be_bytes([b[8], b[9], b[10], b[11]])))
+}
+
 /// The marker bit, the timestamp and the payload of an RTP packet; none when it isn't one (version 2,
-/// at least a byte of payload once the CSRCs, the extension and the padding are out).
+/// not RTCP, at least a byte of payload once the CSRCs, the extension and the padding are out).
 pub fn parse(b: &[u8]) -> Option<(bool, u32, &[u8])> {
-    if b.len() < 12 || b[0] >> 6 != 2 {
+    if b.len() < 12 || b[0] >> 6 != 2 || is_rtcp(b) {
         return None;
     }
     let mut off = 12 + 4 * (b[0] & 0x0f) as usize;

@@ -634,3 +634,70 @@ async fn a_keyframe_with_no_parameter_sets_gets_them_from_the_hub_and_one_with_t
     let got: Vec<Vec<u8>> = last.packets_for(Duration::from_millis(400)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
     assert_eq!(got, vec![vec![0x65, 8, 8], delta_frame(Codec::H264)[0].clone()]);
 }
+
+/// A sender report as FFmpeg's `rtp` muxer sends it (RTCP type 200): it has the shape of an RTP header
+/// with the marker bit set, so its SSRC reads as a timestamp.
+fn sender_report(ssrc: u32) -> Vec<u8> {
+    let mut p = vec![0x80, 200, 0, 6];
+    p.extend(ssrc.to_be_bytes());
+    p.extend([0xe7, 0x11, 0x22, 0x33, 0, 0, 0, 0]);
+    p.extend(1000u32.to_be_bytes());
+    p.extend(5u32.to_be_bytes());
+    p.extend(900u32.to_be_bytes());
+    p
+}
+
+#[tokio::test]
+async fn rtcp_on_an_ingest_port_is_no_media_and_a_second_sender_is_not_the_stream() {
+    let hub = hub();
+    hub.media.handle().on_air(Some(Codec::H264));
+    let (mut client, session) = hub.viewer(Wants::media()).await;
+    let (h264, opus) = (pts(&session.sdp, "H264/90000"), pts(&session.sdp, "opus/48000/2"));
+    let (mut video, mut audio) = (Ffmpeg::video(hub.ports, 0xdead_0000), Ffmpeg::audio(hub.ports, 0x1234_5678));
+    // The video's report lands on the audio port (FFmpeg sends RTCP to the RTP port plus one, and the two
+    // ports can be neighbours), before any audio and again in the middle of it.
+    let rtcp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for port in [hub.ports.audio, hub.ports.video] {
+        rtcp.send_to(&sender_report(0xFF00_0001), (Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+    play(&mut video, &mut audio, Codec::H264, 0, 4, true).await;
+    for port in [hub.ports.audio, hub.ports.video] {
+        rtcp.send_to(&sender_report(0xFF00_0001), (Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+    // Another process on this PC with a valid packet of its own: not the stream FFmpeg opened.
+    let mut intruder = Ffmpeg::audio(hub.ports, 0x0bad_0000);
+    intruder.send(0, false, &[0xde, 0xad]);
+    let mut intruder_video = Ffmpeg::video(hub.ports, 0x0bad_0000);
+    intruder_video.send(0, true, &[0x65, 0xde, 0xad]);
+    play(&mut video, &mut audio, Codec::H264, 132, 4, false).await;
+    let got = client.packets_for(Duration::from_millis(600)).await;
+    let audio_packets: Vec<&Rx> = got.iter().filter(|p| p.pt == opus[0]).collect();
+    assert_eq!(audio_packets.len(), 8, "the eight Opus packets FFmpeg sent, no report, no intruder: {audio_packets:?}");
+    assert!(audio_packets.iter().all(|p| p.payload == [0xfc, 0xff, 0xfe]));
+    let video_packets: Vec<&Rx> = got.iter().filter(|p| h264.contains(&p.pt)).collect();
+    assert_eq!(video_packets.len(), 3 + 3 + 4, "the keyframe's three packets and the seven frames after it: {video_packets:?}");
+    assert!(video_packets.iter().all(|p| p.payload[..] != [0x65, 0xde, 0xad]));
+    // The audio's timestamps went 20 ms to 20 ms from FFmpeg's own: a report's SSRC taken for a timestamp would show.
+    let step = |w: &[&Rx]| w[1].ts.wrapping_sub(w[0].ts);
+    assert!(audio_packets.windows(2).all(|w| step(w) < 48_000 / 2), "no jump in the audio clock: {audio_packets:?}");
+}
+
+#[test]
+fn rtcp_is_told_from_rtp_by_its_packet_type() {
+    use rtp::{is_rtcp, parse, pt_and_ssrc};
+    for kind in 200..=204u8 {
+        let mut p = sender_report(1);
+        p[1] = kind;
+        assert!(is_rtcp(&p) && parse(&p).is_none(), "type {kind}");
+    }
+    let rtp_packet = |pt: u8, marker: bool| {
+        let mut p = vec![0x80, pt | if marker { 0x80 } else { 0 }, 0, 1, 0, 0, 0, 2, 0xff, 0, 0, 1];
+        p.push(0x41);
+        p
+    };
+    for (pt, marker) in [(96, false), (96, true), (97, true), (111, false), (127, true)] {
+        let p = rtp_packet(pt, marker);
+        assert!(!is_rtcp(&p) && parse(&p).is_some(), "pt {pt} marker {marker}");
+    }
+    assert_eq!(pt_and_ssrc(&rtp_packet(97, true)), Some((97, 0xff00_0001)));
+}
