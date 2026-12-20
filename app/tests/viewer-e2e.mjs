@@ -50,14 +50,18 @@ const within = (ms, promise, what) => Promise.race([promise, new Promise((_, rej
 async function hostSocket(url) {
   const ws = new WebSocket(`ws://${url.host}/api/ws/${url.pathname.slice(1)}`);
   const waiting = [];
+  const latest = {};
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
+    latest[m.type] = m;
     if (process.env.E2E_DEBUG && ['count', 'viewers', 'state'].includes(m.type)) console.log(JSON.stringify(m).slice(0, 300));
     for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
   });
   await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
   const next = (test, ms, what) => within(ms, new Promise((resolve) => waiting.push({ test, resolve })), what);
-  return { next, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
+  // The message may have come before the wait began (a Viewer's count goes up while another is still starting to play): the latest of its type counts too.
+  const now = (type, test, ms, what) => (latest[type] && test(latest[type]) ? Promise.resolve(latest[type]) : next(test, ms, what));
+  return { next, now, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
 }
 
 // Plays: frames decoded and time moving.
@@ -161,7 +165,7 @@ try {
   assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), false, 'the tap turned the sound on');
   console.log('Viewer 2: muted autoplay, tap for sound');
 
-  await control.next((m) => m.type === 'count' && m.watching === 2, STEP_MS, 'count 2');
+  await control.now('count', (m) => m.watching === 2, STEP_MS, 'count 2');
   await viewer.waitForFunction(() => document.getElementById('count').textContent === '2', null, { timeout: STEP_MS });
   console.log('2 watching');
 
