@@ -376,11 +376,14 @@ pub(crate) fn file(name: &str, extra: &[(header::HeaderName, &'static str)]) -> 
 /// A page's file under `/static/` (issue #82, live6ix's #143): kept by the browser and asked about
 /// on every use (`no-cache`), answered 304 with no body to the tag it gave, so a page opened again
 /// downloads none of its unchanged modules. The tag is the file's SHA-256: a new App's files get new
-/// ones. Weak, as live6ix's, since the bytes are the same whatever encoding carries them.
+/// ones. Weak, as live6ix's, since the bytes are the same whatever encoding carries them. On the
+/// Viewers' listener the files' URLs carry the Link secret, which the browser's cache then keeps:
+/// accepted, as the secret is new on every launch and the page's URL is in the history anyway.
 pub(crate) fn static_file_response(name: &str, request: &HeaderMap, extra: &[(header::HeaderName, &'static str)]) -> Response {
+    use base64::Engine;
     let Some((_, bytes)) = FILES.iter().find(|(n, _)| *n == name) else { return not_found() };
     let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-    let tag = format!("\"{}\"", base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &digest.as_ref()[..20]));
+    let tag = format!("\"{}\"", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest.as_ref()[..20]));
     let asked = request.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
     let known = asked == "*" || asked.split(',').any(|t| t.trim().trim_start_matches("W/") == tag);
     let mut response = if known { StatusCode::NOT_MODIFIED.into_response() } else { (*bytes).into_response() };
