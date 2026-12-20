@@ -1,4 +1,4 @@
-//! The App's media server (issue #76, spec #72), in-process with str0m in place of MediaMTX: FFmpeg
+//! The App's media server (issue #76, spec #72), in-process with str0m: FFmpeg
 //! sends the Stream as RTP over loopback UDP (the `rtp` muxer, one port for the video and one for
 //! the Opus), and the hub fans those packets out, as they are, to every Viewer's `Rtc`.
 //!

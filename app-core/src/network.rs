@@ -151,7 +151,7 @@ pub(crate) enum Refused {
 impl Network {
     /// Binds every IPv4 interface on `port` (taken: any free port; 0: any), and every IPv6 one on
     /// the same port when it can, and serves until dropped or `end`ed. The session's `events` give
-    /// the Viewers their `state`, WHEP its MediaMTX and the room the Host page's requests; the
+    /// the Viewers their `state`, WHEP its media hub and the room the Host page's requests; the
     /// Viewers' declarations go to the session as `Command::Room`, and what the Host pages hear of
     /// the room as `Command::Chat`, `Bans` and `Kicked`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {

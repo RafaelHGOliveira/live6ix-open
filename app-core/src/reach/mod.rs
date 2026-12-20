@@ -715,7 +715,7 @@ mod tests {
         assert_eq!(state.checks.as_ref().map(|c| c.verdict), Some(Verdict::PublicIpv4));
         mapped(&state);
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "UDP proved then removed (nothing runs MediaMTX), TCP removed on stop");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "UDP mapped with the TCP, both removed on stop");
     }
 
     #[tokio::test]
@@ -1023,7 +1023,7 @@ mod tests {
         let state = checked(&reach).await;
         ipv6(&state, &[Path::Mapped, Path::Ipv6]);
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP], "UDP proved then closed (nothing runs MediaMTX), TCP closed on stop");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP], "both pinholes opened, both closed on stop");
     }
 
     #[tokio::test]
