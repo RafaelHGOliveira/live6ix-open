@@ -1,0 +1,204 @@
+diff --git a/doc/ffmpeg.texi b/doc/ffmpeg.texi
+index 394c8f8..ce6200e 100644
+--- a/doc/ffmpeg.texi
++++ b/doc/ffmpeg.texi
+@@ -1441,6 +1441,13 @@ video encoder to take it to @var{kbps} kbit/s (1000 to 16000) from its next
+ frame. The reply @code{ok bitrate @var{kbps}} is written once the encoder took
+ the frame with it, and @code{error out of range} or @code{error encoder}
+ otherwise. Encoders that cannot change their bitrate while running ignore it.
++
++@item keyframe
++Make the first video encoder to take it encode its next frame as a keyframe a
++decoder that starts there can decode: an IDR frame for H.264, an IRAP picture
++for HEVC, a key frame with its sequence header for AV1. The reply
++@code{ok keyframe} is written once the encoder took the frame, and
++@code{error encoder} if it refused it.
+ @end table
+ 
+ Any other line is answered with @code{error unknown command}.
+diff --git a/fftools/ffmpeg_control.c b/fftools/ffmpeg_control.c
+index 1218aa3..2f386a0 100644
+--- a/fftools/ffmpeg_control.c
++++ b/fftools/ffmpeg_control.c
+@@ -23,6 +23,9 @@
+  *
+  *   bitrate <kbps>  ->  ok bitrate <kbps>   (once the encoder took it)
+  *                   ->  error out of range | error encoder
++ *   keyframe        ->  ok keyframe         (once the encoder took the frame
++ *                                            that starts the new GOP)
++ *                   ->  error encoder
+  *   anything else   ->  error unknown command
+  *
+  * Only the reader thread touches the AVIOContext: it reads with
+@@ -53,7 +56,8 @@ static pthread_t       control_thread;
+ static pthread_mutex_t control_lock;
+ static pthread_cond_t  control_cond;
+ static atomic_int      control_pending;
+-static int             control_done;
++static atomic_int      control_keyframe;
++static int             control_answered;
+ static int             control_ret;
+ 
+ int control_take_bitrate(void)
+@@ -63,11 +67,18 @@ int control_take_bitrate(void)
+     return atomic_exchange(&control_pending, 0);
+ }
+ 
+-void control_bitrate_done(int ret)
++int control_take_keyframe(void)
++{
++    if (!atomic_load_explicit(&control_keyframe, memory_order_relaxed))
++        return 0;
++    return atomic_exchange(&control_keyframe, 0);
++}
++
++void control_done(int ret)
+ {
+     pthread_mutex_lock(&control_lock);
+-    control_ret  = ret;
+-    control_done = 1;
++    control_ret      = ret;
++    control_answered = 1;
+     pthread_cond_signal(&control_cond);
+     pthread_mutex_unlock(&control_lock);
+ }
+@@ -78,6 +89,21 @@ static void control_reply(const char *line)
+     avio_flush(control_avio);
+ }
+ 
++/* Hand a command to the encoder thread and wait for control_done(). */
++static int control_wait(atomic_int *pending, int value)
++{
++    int ret;
++
++    pthread_mutex_lock(&control_lock);
++    control_answered = 0;
++    atomic_store(pending, value);
++    while (!control_answered)
++        pthread_cond_wait(&control_cond, &control_lock);
++    ret = control_ret;
++    pthread_mutex_unlock(&control_lock);
++    return ret;
++}
++
+ static void control_command(const char *line)
+ {
+     char reply[64];
+@@ -85,6 +111,11 @@ static void control_command(const char *line)
+     long kbps;
+     int ret;
+ 
++    if (!strcmp(line, "keyframe")) {
++        control_reply(control_wait(&control_keyframe, 1) < 0 ?
++                      "error encoder\n" : "ok keyframe\n");
++        return;
++    }
+     if (strncmp(line, "bitrate ", 8) || line[8] < '0' || line[8] > '9') {
+         control_reply("error unknown command\n");
+         return;
+@@ -99,14 +130,7 @@ static void control_command(const char *line)
+         return;
+     }
+ 
+-    pthread_mutex_lock(&control_lock);
+-    control_done = 0;
+-    atomic_store(&control_pending, (int)kbps);
+-    while (!control_done)
+-        pthread_cond_wait(&control_cond, &control_lock);
+-    ret = control_ret;
+-    pthread_mutex_unlock(&control_lock);
+-
++    ret = control_wait(&control_pending, (int)kbps);
+     if (ret < 0) {
+         control_reply("error encoder\n");
+         return;
+diff --git a/fftools/ffmpeg_control.h b/fftools/ffmpeg_control.h
+index b9fd4ba..bff9257 100644
+--- a/fftools/ffmpeg_control.h
++++ b/fftools/ffmpeg_control.h
+@@ -28,14 +28,21 @@ int control_open(const char *url);
+ /**
+  * Called by a video encoder's thread before it sends a frame: the bitrate
+  * (kbit/s) a "bitrate" command asked for, or 0 when nothing is pending.
+- * A non-zero value must be followed by control_bitrate_done().
++ * A non-zero value must be followed by control_done().
+  */
+ int control_take_bitrate(void);
+ 
+ /**
+- * Called by the same thread once the frame went to the encoder with the new
+- * bitrate; ret is avcodec_send_frame()'s. Lets the channel reply.
++ * Called by a video encoder's thread before it sends a frame: non-zero when a
++ * "keyframe" command is pending, which the frame about to be sent must answer.
++ * A non-zero value must be followed by control_done().
+  */
+-void control_bitrate_done(int ret);
++int control_take_keyframe(void);
++
++/**
++ * Called by the same thread once the frame went to the encoder with what a
++ * command asked for; ret is avcodec_send_frame()'s. Lets the channel reply.
++ */
++void control_done(int ret);
+ 
+ #endif /* FFTOOLS_FFMPEG_CONTROL_H */
+diff --git a/fftools/ffmpeg_enc.c b/fftools/ffmpeg_enc.c
+index a337e24..22a7306 100644
+--- a/fftools/ffmpeg_enc.c
++++ b/fftools/ffmpeg_enc.c
+@@ -32,6 +32,7 @@
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/log.h"
+ #include "libavutil/mem.h"
++#include "libavutil/opt.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/rational.h"
+ #include "libavutil/time.h"
+@@ -611,7 +612,7 @@ static int encode_frame(OutputFile *of, OutputStream *ost, AVFrame *frame,
+     AVCodecContext   *enc = e->enc_ctx;
+     const char *type_desc = av_get_media_type_string(enc->codec_type);
+     const char    *action = frame ? "encode" : "flush";
+-    int control_kbps = 0;
++    int control_kbps = 0, control_key = 0;
+     int ret;
+ 
+     if (frame) {
+@@ -642,20 +643,35 @@ static int encode_frame(OutputFile *of, OutputStream *ost, AVFrame *frame,
+ 
+         // -control: the encoders that reconfigure on their own (nvenc, qsv,
+         // libx264, amf) compare these with what they run at on every frame.
+-        if (enc->codec_type == AVMEDIA_TYPE_VIDEO)
++        if (enc->codec_type == AVMEDIA_TYPE_VIDEO) {
+             control_kbps = control_take_bitrate();
++            control_key  = control_take_keyframe();
++        }
+         if (control_kbps) {
+             av_log(e, AV_LOG_VERBOSE, "control: bitrate %d kbit/s\n", control_kbps);
+             enc->bit_rate       = enc->rc_max_rate = control_kbps * 1000LL;
+             enc->rc_buffer_size = control_kbps * 1000;
+         }
++        // -control keyframe: the same request -force_key_frames makes of the
++        // encoder (frame_encode() has just set pict_type from it), for this frame.
++        if (control_key) {
++            av_log(e, AV_LOG_VERBOSE, "control: keyframe\n");
++            // Left alone, nvenc, amf and qsv answer an I frame with an I frame
++            // that is not an IDR one, which a new decoder cannot start at.
++            // Their option for it (a name each): the ones without it ignore this.
++            if (enc->priv_data) {
++                av_opt_set_int(enc->priv_data, "forced-idr", 1, 0);
++                av_opt_set_int(enc->priv_data, "forced_idr", 1, 0);
++            }
++            frame->pict_type = AV_PICTURE_TYPE_I;
++        }
+     }
+ 
+     update_benchmark(NULL);
+ 
+     ret = avcodec_send_frame(enc, frame);
+-    if (control_kbps)
+-        control_bitrate_done(ret);
++    if (control_kbps || control_key)
++        control_done(ret);
+     if (ret < 0 && !(ret == AVERROR_EOF && !frame)) {
+         av_log(e, AV_LOG_ERROR, "Error submitting %s frame to the encoder\n",
+                type_desc);
