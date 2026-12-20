@@ -92,7 +92,7 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true };
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, ...(process.env.E2E_REPLAY ? { replay: true } : {}) };
   control.send({ type: 'configure', config });
   control.send({ type: 'start' });
   const air = await control.state('streaming', ON_AIR_MS);
