@@ -19,6 +19,9 @@
 //
 // E2E_CODEC=h264|h265|av1 asks for that codec instead of Auto's, and checks it is what plays.
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -28,8 +31,10 @@ const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-op
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 
+// The App's config and its Clips in a folder of this run's: the Broadcaster's own are never touched.
+const dir = mkdtempSync(join(tmpdir(), 'viewer-e2e-'));
 const app = spawn(exe, [], {
-  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1' },
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: join(dir, 'config.json'), SCREEN_SHARE_CLIPS: join(dir, 'clips') },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));
@@ -188,4 +193,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
+  rmSync(dir, { recursive: true, force: true });
 }
