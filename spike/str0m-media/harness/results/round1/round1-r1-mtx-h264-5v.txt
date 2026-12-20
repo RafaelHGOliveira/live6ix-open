@@ -1,0 +1,29 @@
+== r1-mtx-h264-5v  mode=mediamtx codec=h264 gop=2s 60fps 10000k  wall 40.4s
+cpu over run: ffmpeg 9.6% of one core, mediamtx 28.8% of one core
+ffmpeg tail: bitrate=N/A total_size=N/A out_time_ms=49533500 dup_frames=0 drop_frames=0 speed=   1x
+viewer0 ERROR Error: page.evaluate: Execution context was destroyed, most likely because of a navigation
+viewer0 chromium joinAt=2s opened@14708ms setup=6491ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1381,"key":13,"dropped":14,"lastNsFps":"60.0","reportedFps":62,"lost":0,"pli":8,"fir":0,"nack":0,"freezes":2,"freezeS":"1.60","jbDelayMs":"39.9"}
+  audio: {"codec":"audio/opus","pkts":1233,"lost":0,"energy":"4.397","level":"0.471","concealed":11990,"total":1180320}
+  pixels: {"mean":73.43055555555556,"stddev":55.05961187966677} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.298135,"paused":false}
+  timings(ms): {"offered":"2558","answered":"5378","connected":"5429","firstFrame":"5750"}  firstDecodedAt(run ms): 15692
+viewer1 chromium joinAt=3s opened@14707ms setup=4921ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1382,"key":13,"dropped":14,"lastNsFps":"59.8","reportedFps":63,"lost":0,"pli":8,"fir":0,"nack":0,"freezes":2,"freezeS":"1.59","jbDelayMs":"37.0"}
+  audio: {"codec":"audio/opus","pkts":1233,"lost":0,"energy":"4.398","level":"0.444","concealed":12426,"total":1181280}
+  pixels: {"mean":73.43055555555556,"stddev":55.05961187966677} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.3403,"paused":false}
+  timings(ms): {"offered":"2012","answered":"4700","connected":"4745","firstFrame":"5037"}  firstDecodedAt(run ms): 16040
+viewer2 chromium joinAt=4s opened@14705ms setup=5447ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1381,"key":13,"dropped":14,"lastNsFps":"59.8","reportedFps":62,"lost":0,"pli":8,"fir":0,"nack":0,"freezes":2,"freezeS":"1.59","jbDelayMs":"42.2"}
+  audio: {"codec":"audio/opus","pkts":1233,"lost":0,"energy":"4.399","level":"0.463","concealed":11990,"total":1181280}
+  pixels: {"mean":73.43055555555556,"stddev":55.05961187966677} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.340054,"paused":false}
+  timings(ms): {"offered":"2560","answered":"5375","connected":"5422","firstFrame":"5718"}  firstDecodedAt(run ms): 16216
+viewer3 chromium joinAt=5s opened@14705ms setup=5446ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1378,"key":13,"dropped":14,"lastNsFps":"60.3","reportedFps":59,"lost":0,"pli":8,"fir":0,"nack":0,"freezes":3,"freezeS":"1.87","jbDelayMs":"126.6"}
+  audio: {"codec":"audio/opus","pkts":1233,"lost":0,"energy":"4.363","level":"0.471","concealed":25724,"total":1180800}
+  pixels: {"mean":70.4502314814815,"stddev":54.22846663248616} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.331598,"paused":false}
+  timings(ms): {"offered":"2698","answered":"5385","connected":"5436","firstFrame":"5743"}  firstDecodedAt(run ms): 16306
+viewer4 chromium joinAt=6s opened@14717ms setup=4843ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f","size":"1920x1080","decoded":1383,"key":13,"dropped":14,"lastNsFps":"59.8","reportedFps":64,"lost":0,"pli":8,"fir":0,"nack":0,"freezes":2,"freezeS":"1.59","jbDelayMs":"36.3"}
+  audio: {"codec":"audio/opus","pkts":1233,"lost":0,"energy":"4.403","level":"0.463","concealed":12208,"total":1181760}
+  pixels: {"mean":73.41478587962953,"stddev":54.84290636184614} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.336899,"paused":false}
+  timings(ms): {"offered":"1842","answered":"4672","connected":"4712","firstFrame":"5017"}  firstDecodedAt(run ms): 16310

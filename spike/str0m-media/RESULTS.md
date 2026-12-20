@@ -106,3 +106,22 @@ The batch was stopped by its 2 h background limit after the 8th of 11 configs; `
 | `r1-h264-firefox` | Firefox headless | H.264 1246 frames, 60 fps, 0 lost, 2 freezes, Opus 1346 pkts (from the page's own reports: `r1-h264-firefox.reports.jsonl`) | 7.3 % | 12.8 % | the harness has no snapshots for Firefox, only these reports |
 
 So with the distributed LGPL FFmpeg the H.264, H.265 and Opus results reproduce round 0's; AV1 reproduces only if the encoder keeps up (re-run below); the CPU encoder is not able to feed 1080p60 at all on this machine (a finding about #75, relevant to the budget of #76: a software-encoded stream will need a much lower resolution/fps).
+
+### Round 1b — the three configs the batch did not reach, plus the AV1 re-run (2026-12-20)
+
+| Run (`<name>.json`) | Result |
+|---|---|
+| `r1b-av1-1v` (AV1 re-run, LGPL FFmpeg) | AV1 (Chromium) **60 fps**, 1469 frames, 0 lost, 0 freezes, jb 19.6 ms; FFmpeg `speed=1x`, ingest 10.13 Mbps; spike 4.1 % of a core, FFmpeg 7.7 %. The earlier `r1-av1-1v` slowdown was FFmpeg/NVENC not keeping 60 fps in that run, not str0m. |
+| `r1-av1-firefox` | **Invalid run, not evidence either way.** FFmpeg's AV1 output was 17.5 kbit/s (ingest 0.02 Mbps, 60 pkt/s): the encoder was fed an almost still picture, so the 3 fps Firefox reported is the source's. Firefox did negotiate AV1 (`profile=0;level-idx=9;tier=0`), connected, decoded 1213 frames, 0 lost. The valid Firefox AV1 result is round 0's (`av1-firefox`, 60 fps, older FFmpeg). Not repeated. |
+| `r1-mtx-h264-5v` (MediaMTX baseline, LGPL FFmpeg publishing RTSP/TCP) | all 5 viewers 59.8-60.3 fps, 0 lost, 8 PLI each, 2-3 freezes (1.6-1.9 s total), 14 frames dropped; **MediaMTX 28.8 % of a core** (FFmpeg 9.6 %), working set 38.5 -> 71.9 MB. The harness opened the 5 pages slowly this time (`opened@14.7 s`, one `Execution context was destroyed`), so its join timings are not comparable. Spike in `r1-h264-5v`: 16.4 % of a core, working set 6.7 -> 15.8 MB. |
+
+Not run in any round: `r1-h264-5v-bwe10` (round 0 has the 10 Mbps cap run: 8 fps), the 240 s soak (`soak-h264-3v`), `h264-loss-rtx`,
+a MediaMTX loss baseline, any real network (everything is loopback / one machine), audio/video lip-sync, TCP or Matroska ingest,
+a data channel in the same `Rtc` as the media, ICE with a public or STUN-derived candidate, more than 5 viewers.
+
+## What is measured vs inferred (the base of the report)
+
+Measured: codec playback table (round 0 + round 1, `getStats()` and server `/stats`); late-join delay (GOP 1 s and 2 s); NACK repair and PLI
+reaching the server as `Event::KeyframeRequest`; CPU/memory at 1, 2, 5 viewers against MediaMTX; the BWE/pacer throttle (8 fps at 10 and 20 Mbps caps).
+Inferred (read from code, not run): the shape and size of a `keyframe` command in the `-control` patch; that every FFmpeg encoder in the build
+honours a forced I picture; the cost of the production rewrite; ICE/NAT behaviour beyond host candidates; linear scaling to 15 viewers.
