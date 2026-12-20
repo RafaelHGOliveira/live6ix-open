@@ -62,11 +62,6 @@ pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, con
 /// The audio engine's warning when the chosen microphone is gone (app's `audio::engine`).
 pub const MIC_MISSING: &str = "The chosen microphone isn't connected: nothing from it goes on air.";
 
-/// The warning when the local MediaMTX exits by itself, with its last output line.
-pub fn mediamtx_stopped(last: &str) -> String {
-    format!("The local MediaMTX stopped: {last}")
-}
-
 /// The warning when a Reconfigure fails and the Stream restarts instead.
 pub fn bitrate_failed(error: &str) -> String {
     format!("The bitrate didn't change on the air ({error}): restarting the stream")
@@ -76,6 +71,8 @@ pub fn bitrate_failed(error: &str) -> String {
 pub const HOST_PAGE_FAILED: &str = "The Host page could not start on 127.0.0.1";
 /// The App's fatal error when the Viewers' listener can't start, before ": <the reason>".
 pub const LINK_FAILED: &str = "The viewer link could not start";
+/// The App's fatal error when its media server (the video's UDP ports) can't start, before ": <the reason>".
+pub const MEDIA_FAILED: &str = "The video server could not start";
 
 /// Every Reach text with its next step, the update notice and every failure and warning message the
 /// App itself shows the Broadcaster on the Card or the Host page (issue #38), as the README quotes
@@ -84,7 +81,7 @@ pub const LINK_FAILED: &str = "The viewer link could not start";
 pub fn documented() -> Vec<String> {
     use crate::reach::Scope;
     use crate::replay::Saved;
-    use crate::siblings::{FFMPEG, MEDIAMTX, Missing};
+    use crate::siblings::{FFMPEG, Missing};
     let missing = |files: Vec<&'static str>| Missing { dir: "…".into(), files }.to_string();
     let mut all: Vec<String> = [Scope::Checking, Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text(), s.step()]).filter(|t| !t.is_empty()).map(String::from).collect();
     all.extend([
@@ -92,24 +89,16 @@ pub fn documented() -> Vec<String> {
         crate::update::failed_text("…"),
         crate::update::no_restart_text("…", "…"),
         missing(vec![FFMPEG]),
-        missing(vec![MEDIAMTX]),
-        missing(vec![FFMPEG, MEDIAMTX]),
         format!("{HOST_PAGE_FAILED}: …"),
         format!("{LINK_FAILED}: …"),
+        format!("{MEDIA_FAILED}: …"),
     ]);
     all.extend([
         MIC_MISSING.to_string(),
         crate::on_air::cant_isolate(&["…".to_string()]),
-        mediamtx_stopped("…"),
         bitrate_failed("…"),
         crate::view::panic_message("…"),
         format!("{}: …", crate::transmitter::FFMPEG_FAILED),
-        format!("{}: …", crate::direct::FAILED),
-        format!("{}: …", crate::direct::SILENT),
-        format!("{}.", crate::direct::SILENT),
-        crate::direct::NO_OUTPUT.to_string(),
-        format!("{}: …", crate::direct::NO_PORT),
-        format!("{}: …", crate::direct::NOT_STARTED),
         crate::app::PATH_TOO_LONG.to_string(),
         crate::app::KEEP_FAILED.to_string(),
     ]);

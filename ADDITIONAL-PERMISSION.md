@@ -11,6 +11,5 @@ This additional permission does not cover distributing the software, or changes 
 These keep their own licenses:
 
 - `ffmpeg.exe`, with its patches and build scripts in `app/ffmpeg/` (LGPL v2.1 or later);
-- `mediamtx.exe` (MIT);
 - the Slint badge (CC-BY-ND-4.0);
 - `server/public/noble-secp256k1.js`, noble-secp256k1 by Paul Miller (MIT, as its header says).

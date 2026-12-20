@@ -2,13 +2,18 @@
 use crate::encoders::{video_filter, video_flags};
 use crate::protocol::{Codec, Encoder, Source, StreamConfig};
 
-/// Where FFmpeg publishes: the Stream's RTSP port or none, the MediaMTX path and its token, the Replay buffer's port; and the loopback
-/// port FFmpeg's control channel connects to at start (live-bitrate spec 2).
+/// The media hub's two loopback UDP ports (issue #76): FFmpeg's `rtp` muxer carries one stream each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rtp {
+    pub video: u16,
+    pub audio: u16,
+}
+
+/// Where FFmpeg sends the Stream (the media hub's RTP ports, or none) and the Replay buffer's port; and
+/// the loopback port FFmpeg's control channel connects to at start (live-bitrate spec 2).
 pub struct Target {
-    /// The RTSP port of the local MediaMTX the Stream goes to; None: Replay only.
-    pub stream: Option<u16>,
-    pub id: String,
-    pub token: String,
+    /// The ports of the media hub the Stream goes to; None: Replay only.
+    pub stream: Option<Rtp>,
     pub control: u16,
     /// Replay on at Start: the loopback port the buffer's reader listens on (Windows's channel, RB1).
     pub replay: Option<u16>,
@@ -79,22 +84,31 @@ pub fn args(config: &StreamConfig, encoder: &Encoder, target: &Target, t0_wall_u
         a.push(format!("tcp://127.0.0.1:{}", target.replay.unwrap_or_default()));
         return a;
     };
-    let rtsp = format!("rtsp://app:{}@127.0.0.1:{}/{}", target.token, stream, target.id);
-    match target.replay {
-        None => {
-            a.extend(["-f", "rtsp", "-rtsp_transport", "tcp"].map(String::from));
-            a.push(rtsp);
-        }
-        // RB1's chain: tee hides the outputs from FFmpeg's global-header detection; `onfail` contains a
-        // closed pipe and only the `fifo` a stalled one. Two levels of escaping or `queue_size` lands
-        // on Matroska and the slave is dropped in silence.
-        Some(port) => {
-            a.extend(["-flags", "+global_header", "-f", "tee"].map(String::from));
-            a.push(format!("[f=rtsp:rtsp_transport=tcp]{rtsp}|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\\\:queue_size=2048]tcp://127.0.0.1:{port}"));
-        }
+    // The `rtp` muxer carries one stream, so `tee` splits the one encode into two RTP outputs: the video
+    // to the hub's first port and the Opus to its second (`pkt_size` keeps a packet under str0m's MTU
+    // once it is SRTP). The hub forwards the payloads as they are.
+    let mut slaves = Vec::new();
+    // A Replay buffer needs the codec's headers once, in the stream's extradata (`+global_header`), which
+    // takes them out of the keyframes; the Viewers joining at a keyframe need them there (H.264 and
+    // H.265: `dump_extra` puts them back at each keyframe; AV1's sequence header stays as the encoder
+    // sends it).
+    let dump = if target.replay.is_some() && encoder.codec != Codec::Av1 { ":bsfs/v=dump_extra=freq=keyframe" } else { "" };
+    slaves.push(format!("[f=rtp:select=v{dump}]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.video));
+    slaves.push(format!("[f=rtp:select=a]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.audio));
+    // RB1's chain: tee hides the outputs from FFmpeg's global-header detection; `onfail` contains a
+    // closed pipe and only the `fifo` a stalled one. Two levels of escaping or `queue_size` lands
+    // on Matroska and the slave is dropped in silence.
+    if let Some(port) = target.replay {
+        a.extend(["-flags", "+global_header"].map(String::from));
+        slaves.push(format!("[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\\\:queue_size=2048]tcp://127.0.0.1:{port}"));
     }
+    a.extend(["-f", "tee"].map(String::from));
+    a.push(slaves.join("|"));
     a
 }
+
+/// The size of an RTP packet FFmpeg's muxer makes, headers included.
+const RTP_PACKET: u32 = 1100;
 
 #[cfg(test)]
 mod tests {
@@ -111,26 +125,35 @@ mod tests {
     }
 
     #[test]
-    fn replay_off_is_todays_chain_and_on_is_rb1s_tee() {
+    fn the_stream_goes_as_two_rtp_outputs_of_one_encode_and_replay_adds_rb1s_slave() {
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
-        let mut target = Target { stream: Some(50123), id: "abcdefghij".into(), token: "T".into(), control: 50124, replay: None };
+        let mut target = Target { stream: Some(Rtp { video: 50123, audio: 50127 }), control: 50124, replay: None };
         let off = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &e, &target, 1, true, None);
-        assert_eq!(off[off.len() - 5..], ["-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://app:T@127.0.0.1:50123/abcdefghij"]);
-        assert!(!off.iter().any(|x| x == "tee" || x == "-flags"), "{off:?}");
+        assert_eq!(off[off.len() - 3..off.len() - 1], ["-f", "tee"]);
+        assert_eq!(off.last().unwrap(), "[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100", "the video to one port, the Opus to the other");
+        assert!(!off.iter().any(|x| x == "-flags" || x.contains("matroska") || x.contains("rtsp")), "no Replay, no headers moved: {off:?}");
         target.replay = Some(50125);
         let on = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &e, &target, 1, true, None);
         assert_eq!(on[on.len() - 5..on.len() - 1], ["-flags", "+global_header", "-f", "tee"]);
-        assert_eq!(on.last().unwrap(), r"[f=rtsp:rtsp_transport=tcp]rtsp://app:T@127.0.0.1:50123/abcdefghij|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125");
+        assert_eq!(
+            on.last().unwrap(),
+            r"[f=rtp:select=v:bsfs/v=dump_extra=freq=keyframe]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125",
+            "the headers the Replay's flag takes out of the keyframes are put back for the Viewers"
+        );
+        let av1 = Encoder { codec: Codec::Av1, encoder: "av1_nvenc".into(), reconfigures: false };
+        let on = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &av1, &target, 1, true, None);
+        assert!(on.last().unwrap().starts_with("[f=rtp:select=v]rtp://"), "AV1's sequence header isn't re-dumped: {}", on.last().unwrap());
+        assert!(on.contains(&"experimental".to_string()), "FFmpeg only packetizes AV1 with it");
     }
 
     #[test]
-    fn replay_only_has_the_pipe_and_no_rtsp() {
+    fn replay_only_has_the_pipe_and_no_rtp() {
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
-        let target = Target { stream: None, id: "abcdefghij".into(), token: "T".into(), control: 50124, replay: Some(50125) };
+        let target = Target { stream: None, control: 50124, replay: Some(50125) };
         let only = StreamConfig { replay: true, transmit: false, ..config(Source::Monitor { index: 0 }, 1080, 60, 8000) };
         let a = args(&only, &e, &target, 1, true, None);
         assert_eq!(a[a.len() - 5..], ["-f", "matroska", "-live", "1", "tcp://127.0.0.1:50125"]);
-        assert!(!a.iter().any(|x| x.contains("rtsp") || x == "tee"), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("rtp") || x == "tee"), "{a:?}");
     }
 
     #[test]
@@ -148,7 +171,7 @@ mod tests {
             ("libopenh264", Codec::H264),
         ];
         let sources = [Source::Monitor { index: 0 }, Source::Window { id: "0x00000010".into() }];
-        let target = Target { stream: Some(50123), id: "abcdefghij".into(), token: "TOKEN_x-1".into(), control: 50124, replay: None };
+        let target = Target { stream: Some(Rtp { video: 50123, audio: 50127 }), control: 50124, replay: None };
         for (name, codec) in encoders {
             for (resolution, (w, h)) in [(1440, (2560, 1440)), (1080, (1920, 1080)), (720, (1280, 720))] {
                 for fps in [120, 60, 30] {
@@ -182,7 +205,7 @@ mod tests {
                         assert_eq!(after(&a, "-probesize"), "32");
                         assert_eq!(after(&a, "-analyzeduration"), "0");
                         assert_eq!(after(&a, "-c:a"), "libopus");
-                        assert_eq!(a.last().unwrap(), "rtsp://app:TOKEN_x-1@127.0.0.1:50123/abcdefghij");
+                        assert_eq!(a.last().unwrap(), "[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100");
                         assert_eq!(after(&a, "-control"), "tcp://127.0.0.1:50124");
                         assert!(a.iter().position(|x| x == "-control") < a.iter().position(|x| x == "-i"), "a global option");
                         assert!(!a.contains(&"-itsoffset".to_string()));
@@ -208,7 +231,7 @@ mod tests {
     #[test]
     fn a_window_streams_in_its_own_shape() {
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
-        let target = Target { stream: Some(1), id: "abcdefghij".into(), token: "t".into(), control: 1, replay: None };
+        let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let a = args(&config(Source::Window { id: "0x10".into() }, 1080, 60, 10000), &e, &target, 1_759_960_000_000_000, true, Some((1000, 1000)));
         assert!(after(&a, "-filter_complex").contains("width=1080:height=1080"), "{a:?}");
     }
@@ -216,7 +239,7 @@ mod tests {
     #[test]
     fn the_audio_moves_d_earlier_after_its_input_and_the_latch_takes_this_runs_t0() {
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
-        let target = Target { stream: Some(1), id: "abcdefghij".into(), token: "t".into(), control: 1, replay: None };
+        let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 10000), &e, &target, 42_000_000, true, None);
         let af = a.iter().position(|x| x == "-af").unwrap();
         let input = a.iter().position(|x| x == "pipe:0").unwrap();
@@ -229,7 +252,7 @@ mod tests {
     #[test]
     fn the_hosts_advanced_section_reaches_the_flags() {
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
-        let target = Target { stream: Some(1), id: "abcdefghij".into(), token: "t".into(), control: 1, replay: None };
+        let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let mut c = config(Source::Monitor { index: 0 }, 1080, 60, 10000);
         c.advanced = Some(Advanced { preset: "p6".into(), tune: "ull".into(), spatial_aq: true, multipass: "qres".into(), keyframe_sec: 4 });
         let a = args(&c, &e, &target, 1, true, None);
@@ -244,7 +267,7 @@ mod tests {
 
     #[test]
     fn an_encoder_without_latency_flags_streams_without_them() {
-        let target = Target { stream: Some(1), id: "abcdefghij".into(), token: "t".into(), control: 1, replay: None };
+        let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let e = Encoder { codec: Codec::H264, encoder: "h264_qsv".into(), reconfigures: false };
         let a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 10000), &e, &target, 1_759_960_000_000_000, false, None);
         assert!(!a.contains(&"-async_depth".to_string()), "{a:?}");
@@ -268,10 +291,10 @@ mod tests {
         let ffmpeg = concat!(env!("CARGO_MANIFEST_DIR"), "\\..\\tools\\ffmpeg-app\\ffmpeg.exe");
         let t0 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros() as i64;
         let control = control_listener();
-        let target = Target { stream: Some(1), id: "f2".into(), token: "t".into(), control: control.local_addr().unwrap().port(), replay: None };
+        let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: control.local_addr().unwrap().port(), replay: None };
         let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
         let mut a = args(&config(Source::Window { id: window }, 1080, 60, 6000), &e, &target, t0, true, None);
-        let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "rtsp").unwrap();
+        let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee").unwrap();
         a.truncate(rtsp);
         a.extend(["-f", "null", "-"].map(String::from));
         let level = a.iter().position(|x| x == "-loglevel").unwrap() + 1;
@@ -401,22 +424,21 @@ mod tests {
 
     /// Proof F3 (spec 2026-10-14-own-ffmpeg-build 10): `cargo test --lib every_live_chain_runs -- --ignored
     /// --nocapture`. Every candidate's live chain against tools\ffmpeg-app:
-    /// 3 s of monitor 0 to `-f null`, then the three NVENC codecs to a real MediaMTX over RTSP (opus and
-    /// each codec's RTP packetizer). NVENC and libopenh264 must run; AMF and QSV may only fail for want of
-    /// their hardware.
+    /// 3 s of monitor 0 to `-f null`, then the three NVENC codecs to two loopback UDP sockets over RTP
+    /// (the media hub's ingest: opus and each codec's RTP packetizer), alone and with the Replay buffer's
+    /// slave. NVENC and libopenh264 must run; AMF and QSV may only fail for want of their hardware.
     #[test]
     #[ignore]
     fn every_live_chain_runs() {
-        use std::process::{Command, Stdio};
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
         let t0 = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros() as i64;
         let listener = control_listener();
         let control = listener.local_addr().unwrap().port();
         for c in crate::encoders::CANDIDATES.iter() {
-            let target = Target { stream: Some(1), id: "f3".into(), token: "t".into(), control, replay: None };
+            let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control, replay: None };
             let e = Encoder { codec: c.codec, encoder: c.encoder.into(), reconfigures: false };
             let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), true, None);
-            let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "rtsp").unwrap();
+            let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee").unwrap();
             a.truncate(rtsp);
             a.extend(["-t", "3", "-f", "null", "-"].map(String::from));
             let (ran, err) = run_chain(&ffmpeg_app(), &a, 3);
@@ -428,56 +450,65 @@ mod tests {
             }
         }
 
-        let dir = std::env::temp_dir().join(format!("f3-mediamtx-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let yml = format!(
-            "logLevel: warn\nauthMethod: internal\nauthInternalUsers:\n  - user: app\n    pass: \"t\"\n    permissions: [{{action: publish}}]\n\
-             api: no\nmetrics: no\npprof: no\nplayback: no\nrtsp: yes\nrtspTransports: [tcp]\nrtspEncryption: \"no\"\nrtspAddress: 127.0.0.1:{port}\n\
-             rtmp: no\nhls: no\nwebrtc: no\nsrt: no\nmoq: no\npaths:\n  all_others:\n"
-        );
-        std::fs::write(dir.join("mediamtx.yml"), yml).unwrap();
-        let mut mtx = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "\\..\\tools\\mediamtx\\mediamtx.exe"))
-            .arg(dir.join("mediamtx.yml"))
-            .current_dir(&dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("tools\\mediamtx\\mediamtx.exe");
-        std::thread::sleep(Duration::from_secs(1));
+        // The packets of each NVENC codec on two UDP sockets, as the hub reads them.
+        let socket = || {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            socket
+        };
         let mut results = Vec::new();
         for (codec, encoder) in [(Codec::H264, "h264_nvenc"), (Codec::H265, "hevc_nvenc"), (Codec::Av1, "av1_nvenc")] {
-            let target = Target { stream: Some(port), id: format!("f3-{encoder}"), token: "t".into(), control, replay: None };
-            let e = Encoder { codec, encoder: encoder.into(), reconfigures: false };
-            let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), true, None);
-            let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "rtsp").unwrap();
-            a.insert(rtsp, "3".into());
-            a.insert(rtsp, "-t".into());
-            results.push((encoder, run_chain(&ffmpeg_app(), &a, 3)));
-            // The same through `tee`, with the buffer's reader on the pipe: it must get bytes, or
-            // `onfail=ignore` dropped the slave in silence (RB1).
-            let pipe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port_pipe = pipe.local_addr().unwrap().port();
-            let reader = std::thread::spawn(move || {
-                let (stream, _) = pipe.accept().unwrap();
-                std::io::copy(&mut &stream, &mut std::io::sink()).unwrap_or(0)
-            });
-            let target = Target { stream: Some(port), id: format!("f3-tee-{encoder}"), token: "t".into(), control, replay: Some(port_pipe) };
-            let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), true, None);
-            let flags = a.iter().position(|x| x == "-flags").unwrap();
-            a.insert(flags, "3".into());
-            a.insert(flags, "-t".into());
-            let tee = run_chain(&ffmpeg_app(), &a, 3);
-            let bytes = reader.join().unwrap();
-            assert!(bytes > 0, "{encoder}: no bytes on the Replay pipe: {}", tee.1);
-            results.push((encoder, tee));
+            for replay in [false, true] {
+                let (video, audio) = (socket(), socket());
+                let pipe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let target = Target {
+                    stream: Some(Rtp { video: video.local_addr().unwrap().port(), audio: audio.local_addr().unwrap().port() }),
+                    control,
+                    replay: replay.then(|| pipe.local_addr().unwrap().port()),
+                };
+                let e = Encoder { codec, encoder: encoder.into(), reconfigures: false };
+                let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), true, None);
+                let at = a.iter().position(|x| x == "-flags").or_else(|| a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee")).unwrap();
+                a.insert(at, "3".into());
+                a.insert(at, "-t".into());
+                // What the hub would read: the packets of the video that start a keyframe, and the audio's.
+                let count = move |socket: std::net::UdpSocket, codec: Option<Codec>| {
+                    std::thread::spawn(move || {
+                        let (mut packets, mut keys, mut buf) = (0, 0, vec![0u8; 2048]);
+                        while let Ok(n) = socket.recv(&mut buf).or_else(|_| socket.recv(&mut buf)) {
+                            packets += 1;
+                            if let Some(codec) = codec
+                                && let Some((_, _, payload)) = screen_share_core::media::rtp_payload(&buf[..n])
+                                && screen_share_core::media::key_start(codec, payload)
+                            {
+                                keys += 1;
+                            }
+                        }
+                        (packets, keys)
+                    })
+                };
+                let (video, audio) = (count(video, Some(codec)), count(audio, None));
+                let pipe_reader = replay.then(|| {
+                    let pipe = pipe;
+                    std::thread::spawn(move || {
+                        let (stream, _) = pipe.accept().unwrap();
+                        std::io::copy(&mut &stream, &mut std::io::sink()).unwrap_or(0)
+                    })
+                });
+                let ran = run_chain(&ffmpeg_app(), &a, 3);
+                let (video, audio) = (video.join().unwrap(), audio.join().unwrap());
+                // `onfail=ignore` would drop the Replay slave in silence (RB1): its reader must get bytes.
+                if let Some(reader) = pipe_reader {
+                    let bytes = reader.join().unwrap();
+                    assert!(bytes > 0, "{encoder}: no bytes on the Replay pipe: {}", ran.1);
+                }
+                results.push((encoder, replay, ran, video, audio));
+            }
         }
-        let _ = mtx.kill();
-        let _ = mtx.wait();
-        let _ = std::fs::remove_dir_all(&dir);
-        for (encoder, (ran, err)) in results {
-            eprintln!("{encoder} over RTSP: ran={ran}");
-            assert!(ran && !broken(&err), "{encoder} over RTSP: {err}");
+        for (encoder, replay, (ran, err), (video, keys), (audio, _)) in results {
+            eprintln!("{encoder} replay={replay} over RTP: ran={ran} video {video} packets, {keys} keyframe starts, audio {audio} packets");
+            assert!(ran && !broken(&err), "{encoder} over RTP: {err}");
+            assert!(video > 0 && keys > 0 && audio > 0, "{encoder} replay={replay}: video {video}, keyframe starts {keys}, audio {audio}");
         }
     }
 }

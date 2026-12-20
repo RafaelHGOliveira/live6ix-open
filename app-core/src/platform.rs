@@ -1,7 +1,7 @@
 //! The boundary between the shared app and each OS (spec 2026-10-10-shared-core-design.md, 4).
 //! The App implements `Platform` once, in `app/src/platform.rs` (`Windows`), and the tests in
-//! `platform/testing.rs`; the core reaches processes, capture, the local MediaMTX, the network
-//! adapters, the update's swap and the terminal or window only through it.
+//! `platform/testing.rs`; the core reaches processes, capture, the network adapters, the update's
+//! swap and the terminal or window only through it.
 use crate::on_air::Sound;
 use crate::preview::Still;
 use crate::chime::Tone;
@@ -29,8 +29,6 @@ pub trait Platform: 'static {
     type Job: Job;
     type Transmitter: Transmitter<Self>;
     type Thumbnails: Thumbnails<Self>;
-    /// The local MediaMTX FFmpeg publishes the Stream to (`direct::Direct`).
-    type Media: Media<Self>;
     /// A combination held for the Replay; dropping it gives the combination back to the OS.
     type Hotkey: Send;
     /// The update manifest this OS reads, `version-<OS>.json`: "windows".
@@ -41,14 +39,15 @@ pub trait Platform: 'static {
     const DEFAULT_EXCLUSIONS: &'static [&'static str];
     /// Monitors, windows and apps again; the encoders stay (probing competes with the stream for the GPU).
     fn refresh_inventory(previous: &Inventory) -> impl Future<Output = Inventory> + Send;
-    /// Swaps the update's `files` in (`update::swap`: the App at `exe` and its two siblings) and
+    /// Swaps the update's `files` in (`update::swap`: the App at `exe` and its sibling) and
     /// restarts `exe` into the new version. Returns only on failure.
     fn apply_update(exe: &Path, files: &[crate::update::Swap]) -> Failed;
-    /// What an update replaces: the exe, with its siblings beside it. The download and the old
+    /// What an update replaces: the exe, with its sibling beside it. The download and the old
     /// copies sit beside them.
     fn update_target(exe: &Path) -> PathBuf;
-    /// The adapters Direct's MediaMTX may offer viewers; `None` = unknown, every interface.
-    fn lan_interfaces() -> Option<Vec<String>>;
+    /// The addresses of the adapters the media hub offers Viewers (`media::Settings::local`): the
+    /// PC's real network, IPv4 and IPv6; `None` = unknown, then the address its default route leaves from.
+    fn lan_addresses() -> Option<Vec<std::net::IpAddr>>;
     /// Puts `text` on the clipboard; true only when it took it ("Copied ✓" shows only then).
     fn copy_text(text: &str) -> bool;
     /// The Broadcaster's clock, for a Clip's name.
@@ -64,14 +63,12 @@ pub trait Platform: 'static {
     fn ui() -> &'static dyn Ui;
 }
 
-/// The process side of `direct` (its MediaMTX).
+/// The process side of the programs the App starts (FFmpeg).
 pub trait Job: Send + Sync {
     /// Before the spawn. Windows: no console window.
     fn prepare(command: &mut tokio::process::Command);
     /// After the spawn. Windows: into the Job Object, which kills it with the app.
     fn assign(&self, child: &tokio::process::Child) -> std::io::Result<()>;
-    /// Whether a process with this pid exists.
-    fn alive(pid: u32) -> bool;
 }
 
 /// The stream: capture, audio and FFmpeg, supervised and restarted (each OS's `transmitter`).
@@ -84,22 +81,12 @@ pub trait Transmitter<P: Platform + ?Sized>: Sized {
     /// try, and the outcome comes back as `Status::Bitrate` or `Status::BitrateFailed`. False: this
     /// transmitter can't (an encoder outside the "reconfigures" set), and the stream restarts.
     fn set_bitrate(&self, kbps: u32) -> bool;
+    /// A keyframe on the air, asked of the running FFmpeg's control channel (the media hub's
+    /// coalesced requests: a Viewer joined, a PLI, a FIR). The FFmpeg pinned before the `keyframe`
+    /// command answers `error`: then this is a no-op for good, the GOP's keyframes (every 2 s) serve
+    /// the Viewers, and nothing else is touched. False: there is nothing to ask (no FFmpeg running).
+    fn request_keyframe(&self) -> bool;
     /// Stops it and waits until its FFmpeg is gone.
-    fn stop(self) -> impl Future<Output = ()> + Send;
-}
-
-/// The local MediaMTX (spec 2026-10-08-direct-mode 3.1): started before the Stream's FFmpeg and
-/// kept until Stop, a switch to Replay only, or its own exit.
-pub trait Media<P: Platform + ?Sized>: Sized + Send {
-    /// Starts `binary` with a fresh config in `dir`; publishing takes `token`, `loopback` keeps it on
-    /// 127.0.0.1 with no STUN. The error is for the host page.
-    fn start(binary: &Path, dir: &Path, token: &str, loopback: bool, job: &P::Job) -> impl Future<Output = Result<Self, String>> + Send;
-    /// The RTSP port FFmpeg publishes to, on loopback.
-    fn rtsp_port(&self) -> u16;
-    /// Its WHEP on loopback, for the network listener's Viewers (issue #27).
-    fn endpoint(&self) -> crate::direct::Endpoint;
-    /// Resolves when it exits by itself, with its last output lines.
-    fn exited(&mut self) -> impl Future<Output = String> + Send;
     fn stop(self) -> impl Future<Output = ()> + Send;
 }
 

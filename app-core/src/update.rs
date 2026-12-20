@@ -1,8 +1,7 @@
 //! Auto-update (spec 2026-10-07-auto-update-design.md, 4; issue #37, ADR 0004): the OS-neutral
 //! part. At launch the App reads the Update manifest on this repo's `updates` branch (issue #64), checks
 //! its Ed25519 signature, downloads the Release zip it names from its GitHub release, checks its SHA-256, takes the App,
-//! `ffmpeg.exe` and `mediamtx.exe` out of it and swaps all three (`swap`), rolling every one back
-//! when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
+//! and `ffmpeg.exe` out of it and swaps both (`swap`), rolling every one back when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
 //! from `P: Platform`.
 use crate::platform::{Platform, Ui};
 use crate::siblings;
@@ -249,11 +248,11 @@ pub struct Swap {
     pub new: PathBuf,
 }
 
-/// What the update replaces: the running exe and its two siblings (ADR 0002), each with the zip
+/// What the update replaces: the running exe and its sibling (ADR 0002), each with the zip
 /// entry it comes from and where it is staged (`new_path`).
 pub fn swaps(exe: &Path, pid: u32) -> Vec<(&'static str, Swap)> {
     let dir = exe.parent().unwrap_or(Path::new(""));
-    [("live6ix-open.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG)), (siblings::MEDIAMTX, dir.join(siblings::MEDIAMTX))]
+    [("live6ix-open.exe", exe.to_path_buf()), (siblings::FFMPEG, dir.join(siblings::FFMPEG))]
         .into_iter()
         .map(|(entry, target)| (entry, Swap { new: new_path(&target, pid), target }))
         .collect()
@@ -737,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn the_update_replaces_the_app_and_both_siblings() {
+    fn the_update_replaces_the_app_and_its_sibling() {
         let dir = scratch("swaps");
         let exe = dir.join("Live6ix (1).exe");
         let files = swaps(&exe, 42);
@@ -745,14 +744,13 @@ mod tests {
         assert_eq!(names, [
             ("live6ix-open.exe", exe.clone(), dir.join("Live6ix (1).exe.42.new")),
             ("ffmpeg.exe", dir.join("ffmpeg.exe"), dir.join("ffmpeg.exe.42.new")),
-            ("mediamtx.exe", dir.join("mediamtx.exe"), dir.join("mediamtx.exe.42.new")),
         ], "the running exe keeps its name; the zip's live6ix-open.exe goes there");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn swap_puts_all_three_new_files_in_and_the_old_ones_aside() {
-        let (dir, _, files) = installed("swap3");
+    fn swap_puts_both_new_files_in_and_the_old_ones_aside() {
+        let (dir, _, files) = installed("swap2");
         swap(&files).unwrap();
         for f in &files {
             let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
@@ -765,21 +763,21 @@ mod tests {
     #[test]
     fn a_failed_rename_rolls_every_file_back() {
         // The last one's staged file is gone (another instance's cleanup, a full disk): its rename fails.
-        let (dir, _, files) = installed("rollback3");
-        std::fs::remove_file(&files[2].new).unwrap();
+        let (dir, _, files) = installed("rollback2");
+        std::fs::remove_file(&files[1].new).unwrap();
         let Err(Failed::Untouched(e)) = swap(&files) else { panic!("not rolled back") };
-        assert!(e.contains("mediamtx.exe"), "{e}");
+        assert!(e.contains("ffmpeg.exe"), "{e}");
         for f in &files {
             let n = f.target.file_name().unwrap().to_string_lossy().into_owned();
             assert_eq!(text(&f.target), format!("old {n}"), "{n} back in place");
             assert!(!old_path(&f.target).exists(), "{n}: no .old left");
         }
-        assert_eq!((text(&files[0].new), text(&files[1].new)), ("new live6ix-open.exe".into(), "new ffmpeg.exe".into()), "staged again, for cleanup");
-        // The middle one fails: the first goes back, the last was never touched.
-        let (dir2, _, files) = installed("rollback-middle");
-        std::fs::remove_file(&files[1].target).unwrap();
+        assert_eq!(text(&files[0].new), "new live6ix-open.exe", "staged again, for cleanup");
+        // The first one fails: the second was never touched.
+        let (dir2, _, files) = installed("rollback-first");
+        std::fs::remove_file(&files[0].target).unwrap();
         assert!(matches!(swap(&files), Err(Failed::Untouched(_))));
-        assert_eq!((text(&files[0].target), text(&files[2].target)), ("old live6ix-open.exe".into(), "old mediamtx.exe".into()));
+        assert_eq!(text(&files[1].target), "old ffmpeg.exe");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&dir2).unwrap();
     }
@@ -793,10 +791,10 @@ mod tests {
         assert_eq!(text(&files[1].target), "old ffmpeg.exe");
         assert!(!old_path(&files[1].target).exists() && !files[1].new.exists());
         // Beside its file, a .old is only stale and goes.
-        std::fs::write(old_path(&files[2].target), "stale").unwrap();
-        cleanup(&files[2].target);
-        assert_eq!(text(&files[2].target), "old mediamtx.exe");
-        assert!(!old_path(&files[2].target).exists());
+        std::fs::write(old_path(&files[0].target), "stale").unwrap();
+        cleanup(&files[0].target);
+        assert_eq!(text(&files[0].target), "old live6ix-open.exe");
+        assert!(!old_path(&files[0].target).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -830,17 +828,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stage_downloads_the_zip_checks_it_and_takes_the_three_exes_out() {
+    async fn stage_downloads_the_zip_checks_it_and_takes_the_two_exes_out() {
         let zip = release_zip();
         let base = serve("200 OK", zip.clone(), true, false, None).await;
         let dir = scratch("stage");
         let exe = dir.join("live6ix-open.exe");
         let files = stage(&client(), &base, &offer_for(&zip), &exe, 42, |_| {}).await.unwrap();
-        assert_eq!(files.iter().map(|f| f.new.clone()).collect::<Vec<_>>(), [dir.join("live6ix-open.exe.42.new"), dir.join("ffmpeg.exe.42.new"), dir.join("mediamtx.exe.42.new")]);
+        assert_eq!(files.iter().map(|f| f.new.clone()).collect::<Vec<_>>(), [dir.join("live6ix-open.exe.42.new"), dir.join("ffmpeg.exe.42.new")]);
         assert_eq!(text(&files[1].new), "ffmpeg.exe of the fixture\n");
-        assert_eq!(text(&files[2].new), "mediamtx.exe of the fixture\n");
         assert_eq!(text(&files[0].new), "live6ix-open.exe of the fixture\n".repeat(100));
-        only(&dir, &["live6ix-open.exe.42.new", "ffmpeg.exe.42.new", "mediamtx.exe.42.new"]);
+        only(&dir, &["live6ix-open.exe.42.new", "ffmpeg.exe.42.new"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -868,17 +865,17 @@ mod tests {
 
     #[tokio::test]
     async fn stage_refuses_a_zip_without_one_of_the_exes() {
-        // The fixture with mediamtx.exe's name changed in both headers: signed and hashed, but incomplete.
+        // The fixture with ffmpeg.exe's name changed in both headers: signed and hashed, but incomplete.
         let zip: Vec<u8> = {
             let mut z = release_zip();
-            while let Some(at) = z.windows(12).position(|w| w == b"mediamtx.exe") {
-                z[at..at + 12].copy_from_slice(b"mediamtx.txt");
+            while let Some(at) = z.windows(10).position(|w| w == b"ffmpeg.exe") {
+                z[at..at + 10].copy_from_slice(b"ffmpeg.txt");
             }
             z
         };
         let base = serve("200 OK", zip.clone(), true, false, None).await;
         let dir = scratch("stage-incomplete");
-        assert_eq!(stage(&client(), &base, &offer_for(&zip), &dir.join("live6ix-open.exe"), 42, |_| {}).await.unwrap_err(), "mediamtx.exe is not in the zip");
+        assert_eq!(stage(&client(), &base, &offer_for(&zip), &dir.join("live6ix-open.exe"), 42, |_| {}).await.unwrap_err(), "ffmpeg.exe is not in the zip");
         only(&dir, &[]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

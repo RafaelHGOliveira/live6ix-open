@@ -7,11 +7,10 @@
 //! and global IPv6. Comparing the WAN address with STUN's tells a public IPv4 from CGNAT or a
 //! double NAT. With a public IPv4 (or a router that wouldn't tell its WAN address while STUN saw
 //! one), the Mapped path (`mapped`, issue #31) maps the App's ports and its link reaches Friends
-//! anywhere; its mappings go on a network change, on `stop` and when the module is dropped, and
-//! MediaMTX's goes while MediaMTX doesn't run (`follow`). Only when the Mapped path failed, a
-//! global IPv6 address gives the IPv6 path (issue #32): the network listener and MediaMTX serve
-//! on IPv6 too, and inbound pinholes for both ports, over UPnP IGDv2 or PCP, go and come back as
-//! the mappings do. Only when neither holds, at least one STUN server answered and at least one
+//! anywhere; its mappings go on a network change, on `stop` and when the module is dropped. Only
+//! when the Mapped path failed, a global IPv6 address gives the IPv6 path (issue #32): the network
+//! listener and the media hub serve on IPv6 too, and inbound pinholes for both ports, over UPnP
+//! IGDv2 or PCP, go and come back as the mappings do. Only when neither holds, at least one STUN server answered and at least one
 //! public Nostr relay took the App's subscription, the Punched path (`punched`, issue #33) gives a
 //! link to the Rendezvous page, the Link secret and this Live's room key in its fragment: the
 //! Viewers signal over the relays and get through by hole punching, which some networks don't
@@ -54,16 +53,14 @@ pub const TRY_STEP: &str = "Send the link. If a friend can't connect, ask them t
 /// itself, unless the router grants only permanent ones.
 pub const LEASE: Duration = Duration::from_secs(3600);
 
-/// The App's local ports the Paths open to the internet: the network listener (TCP), MediaMTX's
-/// WebRTC UDP port and the Punched path's data channel (UDP, `channel::Channel`: the second hole it
-/// punches; 0 when none runs, and then the Punched path isn't tried). `ipv6`: whether the network
-/// listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path isn't tried, as its
-/// link would lead nowhere.
+/// The App's local ports the Paths open to the internet: the network listener (TCP) and the media
+/// hub's UDP port (`media::Media::port`), which also carries the Punched path's peers. `ipv6`:
+/// whether the network listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path
+/// isn't tried, as its link would lead nowhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ports {
     pub network: u16,
-    pub media_udp: u16,
-    pub channel: u16,
+    pub udp: u16,
     pub ipv6: bool,
 }
 
@@ -273,9 +270,9 @@ impl State {
     }
 }
 
-/// The address MediaMTX advertises for its UDP port (`webrtcAdditionalHosts`) while a Path holds:
-/// the Mapped path's public IPv4 or the IPv6 path's global address. The MediaMTX started next
-/// reads it (`direct`).
+/// The address the media hub advertises for its UDP port while a Path holds: the Mapped path's
+/// public IPv4 or the IPv6 path's global address. The hub reads it for each new peer
+/// (`media::Settings::public`).
 static ADVERTISED: Mutex<Option<IpAddr>> = Mutex::new(None);
 
 pub fn advertised() -> Option<IpAddr> {
@@ -344,8 +341,6 @@ async fn check(settings: &Settings, lan: Ipv4Addr) -> Checks {
 /// The running module. Drop it or `stop` it: its checks end and its mappings are removed.
 pub struct Reach {
     state: watch::Receiver<State>,
-    /// Whether MediaMTX runs (`follow`): its UDP mapping is held only then.
-    media: Arc<watch::Sender<bool>>,
     quit: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -357,38 +352,23 @@ impl Reach {
         let key = RoomKey::new();
         let mut lan = (settings.lan)();
         let (tx, state) = watch::channel(State::checking());
-        let (media, media_on) = watch::channel(false);
         let (quit, quitting) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut quitting = quitting;
-            let mut media_on = media_on;
             loop {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
                 // `hold` leaves the Reach Checking when it returns for a new network.
-                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
+                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting).await {
                     return;
                 }
             }
         });
-        Reach { state, media: Arc::new(media), quit, task }
+        Reach { state, quit, task }
     }
 
     /// The Reach now and each change.
     pub fn state(&self) -> watch::Receiver<State> {
         self.state.clone()
-    }
-
-    /// Follows the session's events: MediaMTX's UDP mapping (or pinhole) goes when MediaMTX stops
-    /// (Pause, End stream: `Event::Reader(None)`) and comes back when one starts. Ends with `events`.
-    pub fn follow(&self, mut events: mpsc::UnboundedReceiver<Event>) -> impl Future<Output = ()> + Send + 'static {
-        let media = self.media.clone();
-        async move {
-            while let Some(event) = events.recv().await {
-                if let Event::Reader(reader) = event {
-                    media.send_replace(reader.is_some());
-                }
-            }
-        }
     }
 
     /// Releases everything: the checks end and the mappings and pinholes are removed.
@@ -417,11 +397,9 @@ fn punched_link(rendezvous: &str, secret: &str, key: &RoomKey) -> String {
 }
 
 /// One network's turn: the checks, the Mapped path, then the IPv6 path when it failed, then the
-/// Punched path when both did; then the mappings or pinholes held (renewed, MediaMTX's following
-/// `media_on`), or the Rendezvous's subscription, until the LAN address moves or the module quits,
-/// and removed. True: quit.
-#[allow(clippy::too_many_arguments)]
-async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>, media_on: &mut watch::Receiver<bool>) -> bool {
+/// Punched path when both did; then the mappings or pinholes held (renewed), or the Rendezvous's
+/// subscription, until the LAN address moves or the module quits, and removed. True: quit.
+async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
@@ -439,22 +417,11 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
         tried.push(Path::Ipv6);
         held = mapped::pinhole(g, ports, ipv6).await;
     }
-    // `map` proved the router grants the UDP port; it stays only while MediaMTX runs, which a new
-    // network's turn (or the launch, before any Start) has already been told.
-    let on = *media_on.borrow_and_update();
-    if let Some(mut h) = held.take() {
-        if h.media(g, on, ports.media_udp).await {
-            held = Some(h);
-        } else {
-            h.remove(g).await;
-        }
-    }
     // Neither holds: the Rendezvous, when STUN saw this PC from outside (the media's hole needs it)
     // and a relay takes the subscription. Hole punching may still fail, which the Reach text says.
     let mut punched = None;
     if held.is_none()
         && checks.stun.is_some()
-        && ports.channel != 0
         && !settings.relays.is_empty()
         && let Some(offers) = &settings.offers
     {
@@ -505,17 +472,6 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
             _ = tokio::time::sleep_until(renew.unwrap_or_else(tokio::time::Instant::now)), if renew.is_some() => {
                 if let Some(mut h) = held.take() {
                     if h.renew(g).await {
-                        held = Some(h);
-                    } else {
-                        h.remove(g).await;
-                        publish(&held);
-                    }
-                }
-            }
-            Ok(()) = media_on.changed() => {
-                let on = *media_on.borrow_and_update();
-                if let Some(mut h) = held.take() {
-                    if h.media(g, on, ports.media_udp).await {
                         held = Some(h);
                     } else {
                         h.remove(g).await;

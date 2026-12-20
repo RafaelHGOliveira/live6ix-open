@@ -17,18 +17,18 @@ pub struct Settings {
     /// Where the Stream goes, as the session resolved it (`Outputs::of`); None: Replay only, nothing
     /// published. The single source: a transmitter never reads `transmit` from its config again.
     pub stream: Option<Publish>,
-    pub id: String,
-    pub token: String,
     /// From the inventory.
     pub process_loopback: bool,
     /// Replay on at Start: each FFmpeg run feeds a new stretch of this buffer. None: today's chain.
     pub replay: Option<ReplayOutput>,
 }
 
-/// Where a Stream's FFmpeg publishes: the local MediaMTX's RTSP port on loopback.
+/// Where a Stream's FFmpeg publishes: the media hub's two UDP ports on loopback (`media::Ingest`),
+/// one for the RTP video and one for the RTP Opus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Publish {
-    pub rtsp: u16,
+    pub video: u16,
+    pub audio: u16,
 }
 
 /// What one Start's FFmpeg feeds (issue #49): the Stream, the Replay buffer, or both. Resolved

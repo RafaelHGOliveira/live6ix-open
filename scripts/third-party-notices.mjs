@@ -4,12 +4,6 @@
 // Run from the repo root, with cargo on PATH (it reads the crates' own packages):
 //   node scripts/third-party-notices.mjs          rewrites THIRD-PARTY-NOTICES.md
 //   node scripts/third-party-notices.mjs --check  fails when THIRD-PARTY-NOTICES.md is out of date
-//   node scripts/third-party-notices.mjs --mediamtx <mediamtx.exe>
-//     after a bump of app/mediamtx.json, with Go (the version that built it) on PATH and the exe from
-//     the pinned zip: rewrites app/notices/mediamtx/ from its build info (go version -m) and the
-//     license files of its Go modules (go mod download, checked against the build info's hashes),
-//     then THIRD-PARTY-NOTICES.md. What app/notices/sources.txt pins for the old version (the
-//     JavaScript it embeds) fails the check until it is traced again for the new one.
 //
 // Crates: the App's one target (x86_64-pc-windows-msvc) with the features app/Cargo.toml asks for.
 // Shipped is what live6ix-open.exe links: its normal dependencies, not through a proc-macro. Build-only
@@ -19,7 +13,7 @@
 // notice and copyright file its package carries, and those app/notices/sources.txt adds; each text
 // appears once.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -27,7 +21,6 @@ const OUT = 'THIRD-PARTY-NOTICES.md';
 const TARGET = 'x86_64-pc-windows-msvc';
 const ICON = 'app/assets/livesix.png';
 const NOTICES = 'app/notices';
-const MTX_DIR = `${NOTICES}/mediamtx`;
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|copyright)([-._].*)?$/i;
 const SKIP_DIRS = new Set(['tests', 'benches', 'examples', 'testdata']);
 
@@ -77,17 +70,14 @@ const sha256 = b => createHash('sha256').update(b).digest('hex');
 const pinLines = f => readFileSync(f, 'utf8').split('\n').map(l => l.trim()).filter(l => /^https:/.test(l)).map(l => l.split(' '));
 
 const ship = list(shipped);
-const mediamtx = JSON.parse(readFileSync('app/mediamtx.json', 'utf8'));
-const MEDIAMTX = `mediamtx-${mediamtx.version}`;
-// What app/notices/sources.txt adds, by what ships it: a crate's <name>-<version>, or MEDIAMTX. Of a
-// Go source file, only its leading comment, which holds its license.
+// What app/notices/sources.txt adds, by the crate that ships it: its <name>-<version>.
 const pinned = new Map();
 for (const [url, sha, name] of pinLines(`${NOTICES}/sources.txt`)) {
   const file = `${NOTICES}/upstream/${name}`;
   const [owner, ...path] = name.split('/');
   if (!existsSync(file) || sha256(readFileSync(file)) !== sha) fail(`${file} is not the file ${url} it pins`);
-  if (owner !== MEDIAMTX && !ship.some(p => `${p.name}-${p.version}` === owner)) fail(`${file}: the App no longer ships ${owner}: drop it from ${NOTICES}/sources.txt, or trace it again`);
-  const body = file.endsWith('.go') ? (text(file).match(/^(\/\/.*\n?)+/)?.[0] ?? '').trim() : text(file);
+  if (!ship.some(p => `${p.name}-${p.version}` === owner)) fail(`${file}: the App no longer ships ${owner}: drop it from ${NOTICES}/sources.txt, or trace it again`);
+  const body = text(file);
   if (!pinned.has(owner)) pinned.set(owner, []);
   pinned.get(owner).push({ url, path: path.join('/'), body });
 }
@@ -99,56 +89,6 @@ for (const p of ship) {
   for (const { f, body } of found) carry(body, `${p.name} ${p.version} (${f})`);
   for (const { url, body } of added) carry(body, `${p.name} ${p.version} (${url})`);
 }
-
-// MediaMTX's Go program: its build info (go version -m) and the license files of the Go standard
-// library and modules in it, under app/notices/mediamtx/ (<go version>/, <module>@<version>/).
-const buildInfo = s => {
-  const rows = k => [...s.matchAll(new RegExp(`^\\t${k}\\t(.*)$`, 'gm'))].map(m => m[1].split('\t'));
-  const build = Object.fromEntries(rows('build').map(([kv]) => [kv.split('=')[0], kv.slice(kv.indexOf('=') + 1)]));
-  return { go: s.match(/^\S+: (go\S+)$/m)?.[1], version: rows('mod')[0]?.[1], build,
-    deps: rows('dep').map(([path, version, sum]) => ({ path, version, sum })) };
-};
-const argExe = process.argv.indexOf('--mediamtx');
-if (argExe > 0) {
-  const exe = process.argv[argExe + 1];
-  if (!exe) fail('--mediamtx needs the path of mediamtx.exe');
-  const go = (...a) => execFileSync('go', a, { encoding: 'utf8', maxBuffer: 1 << 28 });
-  const raw = go('version', '-m', exe);
-  const info = buildInfo(raw);
-  if (info.version !== mediamtx.version) fail(`${exe} is MediaMTX ${info.version}, app/mediamtx.json pins ${mediamtx.version}`);
-  if (go('env', 'GOVERSION').trim() !== info.go) fail(`${exe} was built with ${info.go}: run this with that Go, whose LICENSE it takes`);
-  if (info.deps.some(d => !d.sum)) fail(`${exe} has replaced modules (=>), which this does not follow`);
-  rmSync(MTX_DIR, { recursive: true, force: true });
-  const copy = (from, to) => { mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, readFileSync(from)); };
-  copy(join(go('env', 'GOROOT').trim(), 'LICENSE'), `${MTX_DIR}/${info.go}/LICENSE`);
-  for (const d of info.deps) {
-    const m = JSON.parse(go('mod', 'download', '-json', `${d.path}@${d.version}`));
-    if (m.Sum !== d.sum) fail(`${d.path}@${d.version}: go mod download gave ${m.Sum}, ${exe} says ${d.sum}`);
-    for (const f of licenseFiles(m.Dir)) copy(join(m.Dir, f), `${MTX_DIR}/${d.path}@${d.version}/${f}`);
-  }
-  writeFileSync(`${MTX_DIR}/buildinfo.txt`, `# go version -m mediamtx.exe, whose SHA-256 is ${sha256(readFileSync(exe))}\n${raw.replace(exe, 'mediamtx.exe')}`);
-}
-const mtx = buildInfo(readFileSync(`${MTX_DIR}/buildinfo.txt`, 'utf8'));
-if (mtx.version !== mediamtx.version) fail(`${MTX_DIR} is for MediaMTX ${mtx.version}, app/mediamtx.json pins ${mediamtx.version}: rerun with --mediamtx`);
-if (mtx.build.CGO_ENABLED !== '0') fail(`mediamtx.exe is built with CGO_ENABLED=${mtx.build.CGO_ENABLED}: the C libraries it links need notices too`);
-// Gives the texts of the license files under dir to who; returns how many there are.
-const carryDir = (dir, who) => {
-  const found = existsSync(dir) ? licenseFiles(dir) : [];
-  for (const f of found) carry(text(join(dir, f)), `${who} (${f})`);
-  return found.length;
-};
-if (!carryDir(`${MTX_DIR}/${mtx.go}`, `the Go standard library ${mtx.go}`)) fail(`${MTX_DIR}/${mtx.go}/ has no LICENSE: rerun with --mediamtx`);
-// What sources.txt pins for MediaMTX: files of a Go module, or of the JavaScript it embeds.
-const mtxPins = pinned.get(MEDIAMTX) ?? [];
-const ofModule = d => x => x.path.startsWith(`${d.path}@${d.version}/`);
-const goMissing = mtx.deps.filter(d => {
-  const own = mtxPins.filter(ofModule(d));
-  for (const { url, body } of own) carry(body, `${d.path} ${d.version} (${url})`);
-  return !carryDir(`${MTX_DIR}/${d.path}@${d.version}`, `${d.path} ${d.version}`) && !own.length;
-});
-const embedded = mtxPins.filter(x => !mtx.deps.some(d => ofModule(d)(x)));
-for (const { url, path, body } of embedded) carry(body, `${dirname(path)} in mediamtx.exe (${url})`);
-const embeddedNames = [...new Set(embedded.map(x => dirname(x.path)))];
 
 // The pins of what ships next to the App.
 const ffSources = pinLines('app/ffmpeg/sources.txt');
@@ -171,28 +111,6 @@ for (const b of ['dark', 'light']) {
   if (!theirs || !existsSync(theirs) || !readFileSync(badge).equals(readFileSync(theirs))) fail(`${badge} is not Slint ${slint.version}'s badge, unchanged`);
   if (!readme.includes(`"${badge}"`)) fail(`README.md no longer shows ${badge}: Slint's license asks for it (section 2)`);
 }
-// The LICENSE of MediaMTX's zip (app/mediamtx.json), word for word.
-const MEDIAMTX_LICENSE = `MIT License
-
-Copyright (c) 2019 aler9
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.`;
 // The LICENSE of the npm package @noble/secp256k1, word for word.
 const NOBLE_LICENSE = `The MIT License (MIT)
 
@@ -233,18 +151,6 @@ ${ffSources.map(([url, sha]) => `- ${url} (SHA-256 \`${sha}\`)`).join('\n')}
 
 Live6ix's patches to it, under the same license: ${ffPatches.map(f => `\`app/ffmpeg/${f}\``).join(', ')}. It is built in \`${ffContainer}\`.
 
-## MediaMTX (\`mediamtx.exe\`)
-
-\`mediamtx.exe\` is MediaMTX ${mediamtx.version} by bluenviron, unchanged from the official asset \`${mediamtx.asset}\` (SHA-256 \`${mediamtx.sha256}\`, pinned in \`app/mediamtx.json\`), under the MIT License, as that zip's \`LICENSE\` says:
-
-\`\`\`text
-${MEDIAMTX_LICENSE}
-\`\`\`
-
-It is a Go program, built with ${mtx.go} for ${mtx.build.GOOS}/${mtx.build.GOARCH} with CGO_ENABLED=0, so no C library is linked into it, as its build information says (\`go version -m mediamtx.exe\`, kept in \`${MTX_DIR}/buildinfo.txt\`). The Go standard library and the ${mtx.deps.length} Go modules compiled into it keep their own licenses: the modules are listed below, and their texts, from each module as the Go module proxy serves it at the hash the build information names, are with the others at the end.
-
-It also embeds JavaScript, which its build information does not list: hls.js's \`dist/hls.min.js\`, from the release its build downloads at a pinned hash, and the packages that file bundles. Their license and notice files, from their sources as \`${NOTICES}/sources.txt\` pins them, are with the others: ${embeddedNames.map(n => `\`${n}\``).join(', ')}.
-
 ## Slint
 
 The App's window uses Slint ${slint.version} (\`${slint.license}\`), under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0, whose text its crates carry below (\`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md\`). Its section 2 asks for an attribution: the AboutSlint widget in an About screen, or the Slint attribution badge on a public web page, preferably where the App's binaries are downloaded. The badges, \`server/public/made-with-slint-dark.svg\` and \`server/public/made-with-slint-light.svg\`, are Copyright © SixtyFPS GmbH, under CC-BY-ND-4.0 (https://creativecommons.org/licenses/by-nd/4.0/; Slint's \`REUSE.toml\`, \`MadeWithSlint-*\`), unchanged from Slint ${slint.version}'s \`MadeWithSlint-logo-dark.svg\` and \`MadeWithSlint-logo-light.svg\` (in \`logo/\` of its repository, and in \`widgets/common/\` of the \`i-slint-compiler\` package, which this script compares them with). The repository's front page, \`README.md\`, shows the badge, linked to https://slint.dev, for section 2; Slint prefers it also where the App's binaries are downloaded, a page that does not exist yet (#40).
@@ -275,22 +181,14 @@ ${buildOnly.length} crates: build scripts, proc-macros and the Slint compiler, w
 
 ${table(list(buildOnly))}
 
-## Go modules compiled into mediamtx.exe
-
-${mtx.deps.length} modules, with the standard library of ${mtx.go}.
-
-| Module | Version |
-| --- | --- |
-${mtx.deps.map(d => `| ${d.path} | ${d.version} |`).join('\n')}
-
 ## Not covered yet
 
 Open items of issue #24, named here rather than guessed:
 
 - The origin of \`server/public/og.png\` is not recorded: it came with live6ix's snapshot (#23), with no history and no metadata.
-- Shipped crates and Go modules that carry no license file, here or in their sources, so their texts are not here:
+- Shipped crates that carry no license file, here or in their sources, so their texts are not here:
 
-${[...missing.map(p => `${p.name} ${p.version}: ${p.license}`), ...goMissing.map(d => `${d.path} ${d.version} (Go module)`)].map(l => `  - ${l}`).join('\n') || '  - None.'}
+${missing.map(p => `  - ${p.name} ${p.version}: ${p.license}`).join('\n') || '  - None.'}
 
 ## License texts and notices
 

@@ -18,7 +18,8 @@ import { foldCard, foldDetails } from './fold.js';
 const $ = (id) => document.getElementById(id);
 // The Rendezvous page (issue #33): the same page built static for GitHub Pages
 // (scripts/build-rendezvous.mjs marks <html data-rendezvous>). Its link carries the Link secret and
-// the room key in the fragment, and rendezvous.js stands in for the Viewer socket and the WHEP POST.
+// the room key in the fragment, and rendezvous.js stands in for the Viewer socket and the WHEP POST:
+// one WebRTC connection to the App carries the data channel and the media.
 const punched = document.documentElement.hasAttribute('data-rendezvous') ? await import('./rendezvous.js') : null;
 const room = punched?.takeFragment() ?? null;
 const id = punched ? room?.secret ?? '' : location.pathname.slice(1);
@@ -461,9 +462,11 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     show(cantReach ? UNREACHABLE_TEXT : 'Connecting…');
     let current = null;
     let error = null;
-    const post = punched ? punched.mediaPost(connected, token) : httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`);
     attempt = new AbortController();
-    try { current = await connectWhep(post, stream, play, ICE_SERVERS, attempt); } catch (e) { error = e; }
+    try {
+      // On the Rendezvous page the media already rides the data channel's connection: nothing to negotiate.
+      current = punched ? punched.attachMedia(ctl, stream, play) : await connectWhep(httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`), stream, play, ICE_SERVERS, attempt);
+    } catch (e) { error = e; }
     attempt = null;
     connecting = false;
     if (mine !== epoch || !wanted()) { // the state changed meanwhile: start over for the current one

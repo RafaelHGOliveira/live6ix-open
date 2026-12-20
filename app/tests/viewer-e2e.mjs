@@ -1,12 +1,12 @@
 // The Windows e2e of issue #27: the real App, headless, and headless Chromium Viewers on its network
-// listener. Windows only (real capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
+// listener. Windows only (real capture and FFmpeg): it does not run in the Linux suite.
 //
 //   npm install --no-save playwright && npx playwright install chromium
 //   node app/tests/viewer-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
-// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
-// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG, and one monitor. It checks that:
 // - the App's checked Reach holds the viewer link on this PC's LAN address, and nothing answers without the
 //   Link secret or with a wrong one;
 // - a Viewer watches with under a second of delay in its jitter buffer, a proxy for sub-second
@@ -16,6 +16,8 @@
 // - the Host page's count says 2 watching;
 // - a Restart (720p) reconnects the player by itself;
 // - End stream shows the End screen.
+//
+// E2E_CODEC=h264|h265|av1 asks for that codec instead of Auto's, and checks it is what plays.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -88,11 +90,12 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, transmit: true };
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true };
   control.send({ type: 'configure', config });
   control.send({ type: 'start' });
-  await control.state('streaming', ON_AIR_MS);
-  console.log('on air');
+  const air = await control.state('streaming', ON_AIR_MS);
+  if (process.env.E2E_CODEC) assert.equal(air.codec, process.env.E2E_CODEC, `${process.env.E2E_CODEC} on air`);
+  console.log(`on air${air.codec ? ` as ${air.codec}` : ''}`);
 
   // A Viewer through the gate with a real key press: the gesture lets it play with sound.
   const viewer = await browser.newPage();

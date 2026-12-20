@@ -11,7 +11,7 @@ pub mod gpu_use;
 pub mod audio;
 pub mod chime;
 pub mod inventory;
-pub use screen_share_core::direct;
+pub use screen_share_core::media;
 pub mod net;
 pub mod thumbnail;
 pub use screen_share_core::update;

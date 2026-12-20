@@ -1,4 +1,4 @@
-// The media path of the pages: WHEP to the App's own MediaMTX, through the App's network listener.
+// The media path of the pages: WHEP to the App's own media hub, through the App's network listener.
 export const STUN = 'stun:stun.cloudflare.com:3478';
 
 // The ids a page's path names: the Host page's (10 characters, the App's local listener) or the Link
@@ -45,6 +45,8 @@ export function followConnection(pc, { connected, unreachable, lost }, timeoutMs
     }
   };
   pc.addEventListener('connectionstatechange', onChange);
+  // The Rendezvous page's connection is up before the media is attached to it.
+  onChange();
   return () => {
     clearTimeout(timer);
     pc.removeEventListener('connectionstatechange', onChange);

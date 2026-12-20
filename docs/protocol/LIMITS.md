@@ -33,7 +33,7 @@ The App serves the Viewers itself: `app-core/src/network.rs`, on every IPv4 inte
 |---|---|
 | Link | `http://<LAN address>:<port>/<secret>`. The Link secret is 26 chars of `[a-z2-7]` (130 bits from the OS's CSPRNG), new for each Live, compared in constant time |
 | Routes | `GET /<secret>` the Viewer page (its `/static/` references rewritten to `/<secret>/static/`), `GET /<secret>/static/<file>`, `POST /<secret>/direct` and `DELETE /<secret>/direct/<session>` (WHEP), `GET /api/ws/<secret>` (the Viewer socket). Anything else, a wrong or missing secret, or another method: 404 with an empty body |
-| WHEP | the offer (≤ 65 536 bytes, more → 413) goes to MediaMTX's WHEP on 127.0.0.1 with its read secret; a 201 comes back with `Location: /<secret>/direct/<session>`, any other status as MediaMTX gave it, with an empty body; 404 while no MediaMTX runs. `?token=` must be an open Viewer socket's (`hello_ok.token`) that has passed the Name gate (sent `capabilities`) and isn't being removed, else 403 with an empty body (the page tries again); a 201 for a socket kicked meanwhile is cut and answered 403 (issue #28) |
+| WHEP | the offer (≤ 65 536 bytes, more → 413) goes to the App's media hub (`app-core/src/media/`, str0m in RTP mode, one UDP port for every Path, 8189 first); a 201 comes back with `Location: /<secret>/direct/<session>` (the session 26 chars of `[a-z2-7]`), with an empty body for any other status: 404 while nothing is on air, 400 for an offer it can't take or that lacks the codec on air (the page tells Auto's Audience), 503 past 60 peers. `?token=` must be an open Viewer socket's (`hello_ok.token`) that has passed the Name gate (sent `capabilities`) and isn't being removed, else 403 with an empty body (the page tries again); a 201 for a socket kicked meanwhile is cut and answered 403 (issue #28) |
 | Signaling | `POST /<secret>/direct`, `DELETE /<secret>/direct/<session>` and `GET /api/ws/<secret>` together: 120 a minute per client IP (`network::SIGNALING`, live6ix's `directPerMinute`); more → 429 with an empty body |
 | `hello` | the first message, within 5 s, `role: "viewer"`, `browser` (the Browser mark) optional, 1–64 chars (longer: none); anything else closes with 4400. A ban matching the IP or the mark: `removed {banned: true}`, close 4403. The Live already holding 15 Viewers (`network::MAX_VIEWERS`, live6ix's `maxViewers`): close 4429, which the Viewer page says in plain words ("This live is full: 15 viewers at most.") Else `hello_ok` with `token` (43 chars base64url, one per socket, for WHEP), the Viewer `state`, `chat_history` (as to a viewer, below), the Viewer `count` |
 | viewer → App | `capabilities` (below): the Name gate passed; every socket's last one is the room (`Command::Room`): Auto's Audience is what all of them declare (none: nothing restricts), and the host gets `count` and `viewers` from it. The socket's tab is its first `capabilities`' (a later one can't move it). `playback` while it declares `watching` (below). `chat_send` (Live chat, below). Anything else is ignored, and everything from a socket being removed |
@@ -49,11 +49,12 @@ When no earlier Path holds, the link leads to the Rendezvous page (the Viewer pa
 | Link | `<Rendezvous page>#<secret>.<room key>` (`reach-punched.json`): the Link secret as on the other Paths, the room key 43 chars of base64url (256 bits from the OS's CSPRNG, new for each Live). The page takes both out of the address bar at once and keeps them only in the tab (`sessionStorage`) |
 | Relays | `server/public/rendezvous.json`'s list (the App's and the published page's), all at once; `config.json`'s `relays` and `rendezvous` override the App's, `--relays` the build's. The Path holds while at least one relay took the App's subscription (EOSE), after one STUN server answered |
 | Events | kind 25050 (ephemeral: relays keep nothing), each signed (BIP-340) by an ephemeral key, new for each App run and each page. An offer carries the tag `["x", <room tag>]` (hex SHA-256 of `live6ix rendezvous tag:` and the key), an answer `["p", <the page's key>]`. The content is the payload sealed with AES-256-GCM under the room key: base64url of a fresh 12-byte nonce, the ciphertext and the tag (`rendezvous-sealed.json`) |
-| Payload | offer `{v: 1, type: "offer", id, secret, data?, media?, token?}`: `data` the data channel's SDP offer, `media` the WHEP offer with `token` (the data channel's `hello_ok.token`). Answer `{v: 1, type: "answer", id, data?, media?, status?}`: `status` is WHEP's, as the WHEP route gives it (201 with `media`, else the refusal: 403 without a valid token, 404 while no MediaMTX runs). Another `v`: the answer carries only the App's `v`, and the page says "This live runs another version of Live6ix" |
+| Payload | offer `{v: 2, type: "offer", id, secret, data?}`: `data` the connection's one SDP offer, a data channel and a `recvonly` audio and video m-line (issue #76; version 1 had a second, media offer with a WHEP token). Answer `{v: 2, type: "answer", id, data?}`. Another `v`: the answer carries only the App's `v`, and the page says "This live runs another version of Live6ix" |
 | Size | an event's content ≤ 131 072 chars (`punched::MAX_CONTENT`), longer dropped unopened; an SDP ≤ 65 536 bytes, as WHEP's |
 | Offers | 120 new offers a minute from every Viewer together (`punched::OFFERS`: the relays hide the addresses); an `id` ≤ 64 chars, answered at most once and its answer sent again when the page resends it (kept 2 minutes, 256 at most). One that doesn't open under the room key or names another Link secret gets no reply and reaches neither the peer nor WHEP |
-| Resend | the page seals and sends its offer again every 3 s (`RESEND_MS`) until the answer comes: the data channel's for 15 s, the media's until WHEP's deadline (15 s) |
-| Data channel | the App's peer on UDP 8191 (`channel::PORT`; taken: any free one), host candidate on the LAN address and server-reflexive from the STUN servers (asked every 25 s), at most 30 peers at once (`channel::MAX_PEERS`). The page's mDNS candidates are dropped. One label `room`, text messages only: the Viewer socket's, unchanged, under its limits (`hello` within 5 s of the channel opening, 15 Viewers in the one room). Where the socket would close with a code, the channel gets `close` (`close.json`) with that code after the final message (`removed`, `ended`), then closes; a peer not open within 30 s goes |
+| Resend | the page seals and sends its offer again every 3 s (`RESEND_MS`) until the answer comes, for 15 s |
+| Peer | the media hub's UDP port (8189, taken: any free one), the same as the other Paths': a host candidate on each LAN address, the server-reflexive one from the STUN servers (asked every 25 s) and the Path's public address; at most 60 peers at once (`media::MAX_PEERS`). The page's mDNS candidates are dropped. The media flows to the peer, from a keyframe, once its Viewer is in the room past the Name gate (no WHEP token), and stops with a Kick, a Ban or the End. A Restart (a new codec too) goes on in the same peer: the payload type follows the codec on air and the RTP timestamps go on from where they were |
+| Data channel | one label `room`, text messages only: the Viewer socket's, unchanged, under its limits (`hello` within 5 s of the channel opening, 15 Viewers in the one room). Where the socket would close with a code, the channel gets `close` (`close.json`) with that code after the final message (`removed`, `ended`), then closes; a peer not open within 30 s goes |
 
 ## `inventory` (app → control)
 
@@ -197,12 +198,12 @@ changes (batched over 250 ms) and to a host page or host app that joins.
 is who says they watch (`capabilities.watching`), one `{name}` per tab as in `viewers` above (same
 names, same order, at most 20), the receiving socket's own tab marked `you: true`. Nothing else of
 the host's list (no id or freezes). Sent with each count tick (2 s). The two can
-differ for a tick: the number comes from MediaMTX, the names from the pages (Rafael, 2026-10-21).
+differ for a tick: the number comes from the room's sockets, the names from the pages (Rafael, 2026-10-21).
 
 ## Kick and ban (kick-ban spec 3)
 
 The App runs them itself (`app-core/src/network.rs`, issue #28). A Kick takes every socket of the
-tab out now (`removed`, close 4403, its WHEP sessions cut in MediaMTX, its token dead), and a reload
+tab out now (`removed`, close 4403, its WHEP sessions cut in the media hub, its token dead), and a reload
 brings the Viewer back. A Ban does the same and keeps out, for the rest of the Live, any new socket
 from the same IP or with the same Browser mark; it also takes the same Browser mark's other open tabs,
 while a socket already in that shares only the IP stays (a home network shares one). **A Ban is easy
@@ -261,7 +262,7 @@ it ends with the Live.
 | `POST /<id>/direct` `?token=` | one of the session's open viewer sockets that has sent `capabilities` with a `tab` (`hello_ok {token}`, 43 chars base64url, one per socket); else 403, empty body; `?preview=` skips it | server (`direct.js`) |
 | `POST /<id>/direct`, `DELETE /<id>/direct/<session>` | together ≤ 120 a minute per client IP (`config.js` `directPerMinute`); more → 429, empty body | server (`http.js`) |
 
-`<session>` is the secret at the end of MediaMTX's `Location`.
+`<session>` is the id at the end of the App's `Location`.
 
 ## Connections
 

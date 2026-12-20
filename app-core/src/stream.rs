@@ -93,13 +93,6 @@ impl Stream {
         self.message = None;
     }
 
-    /// The Stream ended in an error the session found (Direct's MediaMTX), not the transmitter.
-    pub fn failed(&mut self, message: String) {
-        self.state = StreamState::Error;
-        self.codec = None;
-        self.message = Some(message);
-    }
-
     pub fn stop(&mut self) {
         self.state = StreamState::Stopped;
         self.codec = None;
@@ -277,8 +270,8 @@ mod tests {
         s.status(Status::Error("boom".into()));
         s.stop();
         assert_eq!((s.state(), s.codec(), s.message()), (StreamState::Stopped, None, None));
-        s.failed("MediaMTX failed: x".into());
-        assert_eq!((s.state(), s.codec(), s.message()), (StreamState::Error, None, Some("MediaMTX failed: x")));
+        s.status(Status::Error("FFmpeg failed: x".into()));
+        assert_eq!((s.state(), s.codec(), s.message()), (StreamState::Error, None, Some("FFmpeg failed: x")));
         assert!(s.off_air());
     }
 
@@ -305,7 +298,7 @@ mod tests {
         s.stop();
         s.heard(s.reported(true));
         assert!(s.streamed(), "a Pause keeps it");
-        s.failed("MediaMTX failed: x".into());
+        s.status(Status::Error("FFmpeg failed: x".into()));
         assert!(s.streamed());
     }
 }

@@ -1,7 +1,6 @@
 //! Windows's side of app-core (shared-core spec 4): `Windows` implements its `Platform`, and this
-//! crate's `Job`, `Transmitter`, `Thumbnails` and `ui` implement the traits the core calls, with the
-//! core's own `direct::Direct` as the MediaMTX. The impls forward to those modules; only the
-//! MediaMTX process calls (`Job`) live here.
+//! crate's `Job`, `Transmitter`, `Thumbnails` and `ui` implement the traits the core calls. The
+//! impls forward to those modules; only the process calls (`Job`) live here.
 use crate::global_hotkey::GlobalHotkey;
 use crate::job::Job;
 use crate::thumbnail::Thumbnails;
@@ -9,7 +8,6 @@ use crate::transmitter::process::CREATE_NO_WINDOW;
 use crate::transmitter::{Settings, Status, Transmitter};
 use crate::{chime, inventory, net, restart, ui, window};
 use screen_share_core::chime::Tone;
-use screen_share_core::direct::Direct;
 use screen_share_core::on_air::Sound;
 use screen_share_core::replay::LocalTime;
 pub use screen_share_core::platform::Platform;
@@ -17,7 +15,6 @@ use screen_share_core::platform::{self as shared, Failed, Slot};
 use screen_share_core::protocol::{Codec, Encoder, Inventory, Source, StreamConfig, StreamState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
 use tokio::sync::mpsc;
 
 pub struct Windows;
@@ -26,7 +23,6 @@ impl Platform for Windows {
     type Job = Job;
     type Transmitter = Transmitter;
     type Thumbnails = Thumbnails;
-    type Media = Direct;
     type Hotkey = GlobalHotkey;
     const OS: &'static str = restart::OS;
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
@@ -46,8 +42,8 @@ impl Platform for Windows {
         exe.to_path_buf()
     }
 
-    fn lan_interfaces() -> Option<Vec<String>> {
-        net::lan_interfaces()
+    fn lan_addresses() -> Option<Vec<std::net::IpAddr>> {
+        net::lan_addresses()
     }
 
     fn copy_text(text: &str) -> bool {
@@ -87,11 +83,6 @@ impl shared::Job for Job {
         // The inherent `Job::assign` (windows::core::Result); the message reads the same.
         Job::assign(self, child).map_err(std::io::Error::other)
     }
-
-    fn alive(pid: u32) -> bool {
-        let system = System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()));
-        system.process(Pid::from_u32(pid)).is_some()
-    }
 }
 
 impl shared::Transmitter<Windows> for Transmitter {
@@ -105,6 +96,10 @@ impl shared::Transmitter<Windows> for Transmitter {
 
     fn set_bitrate(&self, kbps: u32) -> bool {
         Transmitter::set_bitrate(self, kbps)
+    }
+
+    fn request_keyframe(&self) -> bool {
+        Transmitter::request_keyframe(self)
     }
 
     fn stop(self) -> impl Future<Output = ()> + Send {
@@ -172,19 +167,8 @@ mod tests {
         assert_eq!(restore(&AppConfig::default(), &inventory, Windows::DEFAULT_EXCLUSIONS).exclusions, ["Discord.exe", "Spotify.exe"]);
     }
 
-    /// Orphan cleanup (`direct::clean_orphans`) must never take a running app for dead.
-    #[test]
-    fn this_app_is_alive_and_an_ended_process_is_not() {
-        assert!(<Job as shared::Job>::alive(std::process::id()));
-        let mut ended = std::process::Command::new("cmd.exe").args(["/c", "exit"]).spawn().unwrap();
-        ended.wait().unwrap();
-        // Checked before `ended` is dropped: the open handle keeps Windows from reusing the PID (reused,
-        // it can belong to a running process of another test, as CI showed).
-        assert!(!<Job as shared::Job>::alive(ended.id()));
-    }
-
-    /// Direct's MediaMTX gets no console window and goes with the app: the Job's handle closes,
-    /// its process ends.
+    /// A process the App starts gets no console window and goes with the app: the Job's handle
+    /// closes, its process ends.
     #[tokio::test]
     async fn a_process_assigned_through_the_trait_ends_with_the_job() {
         let job = Job::new().unwrap();

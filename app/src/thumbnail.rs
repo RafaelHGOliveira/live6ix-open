@@ -1,11 +1,10 @@
 //! The preview's still (spec 2026-10-09-host-thumbnail 5.1, 2026-10-10-app-host-window 5.4): one FFmpeg at 1 fps per
 //! source, its MJPEG cut into images; the latest waits in a slot the session loop takes from (the window's preview, an open host page).
-use crate::direct;
 use crate::inventory;
 use crate::job::Job;
 use crate::protocol::Source;
 use crate::transmitter::args;
-use crate::transmitter::policy::StderrTail;
+use crate::transmitter::policy::{StderrTail, drain};
 use crate::transmitter::process::CREATE_NO_WINDOW;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -252,7 +251,7 @@ async fn once(ffmpeg: &Path, job: &Job, source: &Source, slot: &watch::Sender<Op
     let mut stdout = child.stdout.take().expect("piped stdout");
     // Always drained: a full stderr pipe would block FFmpeg.
     let tail = Arc::new(Mutex::new(StderrTail::default()));
-    direct::drain(child.stderr.take(), tail.clone());
+    drain(child.stderr.take(), tail.clone());
     let (run, images) = read_images(&mut stdout, source, slot, stop).await;
     let _ = child.kill().await;
     let text = tail.lock().unwrap().text();

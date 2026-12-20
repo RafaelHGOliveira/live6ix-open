@@ -1,6 +1,5 @@
 //! The Host page's control socket (`local`), the window or the headless stdin (spec 6) on one side,
 //! the session loop on the other (spec 2026-10-10-app-host-window 4.3).
-use crate::direct::Reader;
 use crate::preview::Still;
 use crate::reports::Report;
 use crate::room::{ChatEntry, Declared, PublicBan, ToRoom};
@@ -39,6 +38,9 @@ pub enum Command {
     Bans(Vec<PublicBan>),
     /// A Kick or Ban removed these tabs (`network`): to the Host pages as `Event::Kicked`.
     Kicked { ids: Vec<String>, name: String, ban: bool },
+    /// The media hub wants a keyframe (`media`): a Viewer joined, or sent a PLI or a FIR. At most one
+    /// a second; the session passes it to the transmitter's FFmpeg.
+    Keyframe,
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the
@@ -81,10 +83,6 @@ pub enum Event {
     /// Who can watch, the Paths tried and the links (`reach::State`, reach.json, issue #30): the
     /// Host page shows its text by the link.
     Reach(crate::reach::State),
-    /// Where a Viewer's WHEP goes: the running MediaMTX, or none while nothing runs (`network`).
-    /// Never printed nor sent: it holds MediaMTX's read secret.
-    #[serde(skip)]
-    Reader(Option<Reader>),
     /// The preview's latest still (spec 5.4). Never printed: a JPEG is no stdout line.
     #[serde(skip)]
     Thumbnail(Still),
@@ -149,7 +147,6 @@ mod tests {
         assert_eq!(serde_json::to_value(Event::ReplayResult { ok: true, message: "Clip saved: League of Legends, 5:00".into() }).unwrap(), value("replay_result"));
         assert_eq!(serde_json::to_value(Event::HostPage { url: "http://127.0.0.1:1/abcdefghij#k".into() }).unwrap(), serde_json::json!({ "type": "host_page", "url": "http://127.0.0.1:1/abcdefghij#k" }));
         assert_eq!(serde_json::to_value(Event::Link { url: "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".into() }).unwrap(), value("link"), "the Host page's link.json");
-        assert!(serde_json::to_value(Event::Reader(None)).is_err(), "MediaMTX's secret is never a line");
         assert_eq!(serde_json::to_value(Event::ClipsFolder { path: "C:\\Users\\ana\\Videos\\Live6ix".into() }).unwrap(), serde_json::json!({ "type": "clips_folder", "path": "C:\\Users\\ana\\Videos\\Live6ix" }));
         let still = crate::preview::Still { source: crate::protocol::Source::Monitor { index: 0 }, jpeg: None, at: 0 };
         assert!(serde_json::to_value(Event::Thumbnail(still)).is_err(), "a still is never a stdout line");

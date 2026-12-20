@@ -5,7 +5,7 @@ export const MAX_LOG = 10;
 
 // A change has to last this long to be news. It covers a control socket's reconnection (1 to 2 s),
 // every socket dropping at once (a Caddy reload or restart) and the viewers' WHEP coming back after
-// the app reconnects (the next MediaMTX poll, then WHEP: 2 to 4 s).
+// the app reconnects (the next count tick, then WHEP: 2 to 4 s).
 export const GRACE_MS = 8000;
 
 // settled: what the log believes, id → {name, watching}; null until the first list after the page

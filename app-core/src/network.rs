@@ -1,6 +1,6 @@
 //! The App's network listener (spec "The App's HTTP server", issue #27): on every interface, IPv4
-//! and IPv6 (the IPv6 path, issue #32), it serves the Viewers the Viewer page, WHEP (proxied to
-//! MediaMTX on loopback) and the Viewer socket.
+//! and IPv6 (the IPv6 path, issue #32), it serves the Viewers the Viewer page, WHEP (answered by
+//! the in-process media hub, `media`) and the Viewer socket.
 //!
 //! The link is `http://<address>:<port>/<secret>`. The Link secret is 26 characters of `[a-z2-7]`
 //! (130 bits from the OS's CSPRNG), new for each Live, compared in constant time. Every route sits
@@ -18,7 +18,7 @@
 //! data channel (`channel`, issue #33), which carries the same messages. One room, one limit, one
 //! chat, the same bans and rate limits.
 use crate::control::{Command, Event};
-use crate::direct::{self, Reader};
+use crate::media::{self, Handle};
 use crate::local::{base32, close, not_found, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
 use crate::reports::Report;
@@ -97,8 +97,8 @@ struct Hub {
     sockets: Vec<Socket>,
     /// The Viewers' `state` (`viewer_state`), as last sent.
     state: String,
-    /// Where WHEP goes now; none while no MediaMTX runs.
-    reader: Option<Reader>,
+    /// The media hub WHEP goes to, once it runs (`Network::set_media`).
+    media: Option<Handle>,
     /// What the session was last told (`Command::Room`).
     room: Vec<Declared>,
     /// This Live's bans, oldest first.
@@ -164,7 +164,7 @@ impl Network {
             next: 0,
             sockets: Vec::new(),
             state: waiting(),
-            reader: None,
+            media: None,
             room: Vec::new(),
             bans: Vec::new(),
             chat: VecDeque::new(),
@@ -212,6 +212,12 @@ impl Network {
     /// The room, for the Punched path's data channel.
     pub fn room(&self) -> Room {
         Room(self.shared.clone())
+    }
+
+    /// The media hub the Viewers' WHEP goes to, and which hears what is on air from the session's
+    /// `state` events. Until it is set, WHEP is 404.
+    pub fn set_media(&self, media: Handle) {
+        self.shared.hub.lock().unwrap().media = Some(media);
     }
 
     /// The link on `ip`.
@@ -294,13 +300,14 @@ impl Room {
         self.0.leave(id);
     }
 
-    /// A media offer with its WHEP token, as the WHEP route takes it.
-    pub async fn whep(&self, token: &str, sdp: String) -> Whep {
-        self.0.whep(token, sdp.into_bytes()).await
+    /// Whether the Viewer is in the room past the Name gate and not removed: what lets the media
+    /// reach its peer (the Punched path's, whose one connection has no WHEP token to prove it).
+    pub(crate) fn admitted(&self, id: u64) -> bool {
+        self.0.hub.lock().unwrap().sockets.iter().any(|socket| socket.id == id && !socket.removed && socket.declared.is_some())
     }
 }
 
-/// What WHEP gave: 201 with MediaMTX's answer and its session, or the status that refused it.
+/// What WHEP gave: 201 with the hub's answer and its session, or the status that refused it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Whep {
     pub status: u16,
@@ -338,6 +345,11 @@ fn viewer_state(state: &protocol::State) -> String {
         (StreamState::Streaming | StreamState::Restarting, _) => r#"{"type":"state","state":"restarting"}"#.into(),
         _ => waiting(),
     }
+}
+
+/// The codec the Viewers' media is: what is streaming now (`viewer_state`'s `streaming`), none otherwise.
+fn on_air(state: &protocol::State) -> Option<protocol::Codec> {
+    state.codec.filter(|_| state.state == StreamState::Streaming)
 }
 
 /// A viewer `hello` (hello-viewer.json): its Browser mark, when it carries one of 1 to 64 characters.
@@ -382,6 +394,11 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
         match event {
             Event::State(state) => {
                 let text = viewer_state(&state);
+                // The hub learns what is on air before any Viewer hears it, so the WHEP offer that
+                // follows a `streaming` finds it (the hub's inbox is in order).
+                if let Some(media) = &hub.media {
+                    media.on_air(on_air(&state));
+                }
                 if text != hub.state {
                     for socket in &hub.sockets {
                         let _ = socket.out.send(Out::Text(text.clone()));
@@ -389,7 +406,6 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
                     hub.state = text;
                 }
             }
-            Event::Reader(reader) => hub.reader = reader,
             Event::ToRoom(request) => shared.to_room(&mut hub, request),
             _ => {}
         }
@@ -555,32 +571,31 @@ impl Shared {
             let _ = hub.sockets[i].out.send(Out::Removed(ban));
         }
         let cut: Vec<String> = tabs.iter().flat_map(|t| take_sessions(&mut hub.sessions, t)).collect();
-        cut_sessions(hub.reader.clone(), cut);
+        cut_sessions(hub.media.as_ref(), cut);
         let _ = self.commands.send(Command::Kicked { ids: tabs, name, ban });
         self.changed(hub);
     }
 
-    /// A media offer to MediaMTX's WHEP on loopback with its read secret. No MediaMTX running: 404, as
-    /// a path not ready. Only with the token of an open Viewer past the Name gate, else 403 (the
-    /// page tries again). A Viewer kicked while MediaMTX answered gets its session cut.
+    /// A media offer to the hub. No hub, or nothing on air: 404, as a path not ready. Only with the
+    /// token of an open Viewer past the Name gate, else 403 (the page tries again). A Viewer kicked
+    /// while the hub answered gets its session cut.
     async fn whep(&self, token: &str, sdp: Vec<u8>) -> Whep {
-        let reader = self.hub.lock().unwrap().reader.clone();
-        let Some(reader) = reader else { return Whep::refused(StatusCode::NOT_FOUND) };
+        let media = self.hub.lock().unwrap().media.clone();
+        let Some(media) = media else { return Whep::refused(StatusCode::NOT_FOUND) };
         if self.tab_of(token).is_none() {
             return Whep::refused(StatusCode::FORBIDDEN);
         }
         let Ok(sdp) = String::from_utf8(sdp) else { return Whep::refused(StatusCode::BAD_REQUEST) };
-        let answer = reader.endpoint.offer(&reader.path, sdp).await;
-        match (answer.sdp, answer.session) {
-            (Some(sdp), Some(session)) if answer.status == 201 => {
+        match media.offer(sdp).await {
+            Ok(session) => {
                 let Some(tab) = self.tab_of(token) else {
-                    cut_sessions(Some(reader), vec![session]);
+                    cut_sessions(Some(&media), vec![session.id]);
                     return Whep::refused(StatusCode::FORBIDDEN);
                 };
-                self.record_session(tab, session.clone());
-                Whep { status: 201, sdp: Some(sdp), session: Some(session) }
+                self.record_session(tab, session.id.clone());
+                Whep { status: 201, sdp: Some(session.sdp), session: Some(session.id) }
             }
-            _ => Whep::refused(StatusCode::from_u16(answer.status).ok().filter(|s| s.is_client_error() || s.is_server_error()).unwrap_or(StatusCode::BAD_GATEWAY)),
+            Err(status) => Whep::refused(StatusCode::from_u16(status).ok().filter(|s| s.is_client_error() || s.is_server_error()).unwrap_or(StatusCode::BAD_GATEWAY)),
         }
     }
 
@@ -602,7 +617,7 @@ impl Shared {
         if hub.sessions.len() > MAX_TABS {
             hub.sessions.remove(0);
         }
-        cut_sessions(hub.reader.clone(), cut);
+        cut_sessions(hub.media.as_ref(), cut);
     }
 
     /// A session the page hung up on: nothing left to cut.
@@ -620,14 +635,13 @@ fn take_sessions(by_tab: &mut Vec<(String, Vec<String>)>, tab: &str) -> Vec<Stri
     }
 }
 
-/// Ends these WHEP sessions in MediaMTX, in the background; one it no longer knows is done already.
-fn cut_sessions(reader: Option<Reader>, sessions: Vec<String>) {
-    let Some(reader) = reader.filter(|_| !sessions.is_empty()) else { return };
-    tokio::spawn(async move {
+/// Ends these WHEP sessions in the hub; one it no longer knows is done already.
+fn cut_sessions(media: Option<&Handle>, sessions: Vec<String>) {
+    if let Some(media) = media {
         for session in sessions {
-            reader.endpoint.delete(&reader.path, &session).await;
+            media.close(&session);
         }
-    });
+    }
 }
 
 async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<String>) -> Response {
@@ -651,7 +665,7 @@ async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Pa
     static_file_response(&name, &headers, &[(header::REFERRER_POLICY, "no-referrer")])
 }
 
-/// A Viewer's WHEP offer, to MediaMTX (`Shared::whep`) with the `?token=` of its open Viewer socket;
+/// A Viewer's WHEP offer, to the media hub (`Shared::whep`) with the `?token=` of its open Viewer socket;
 /// the answer comes back with a `Location` under the Link secret. Past the address's signaling
 /// rate, 429.
 async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, uri: Uri, body: Bytes) -> Response {
@@ -670,18 +684,18 @@ async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
     }
 }
 
-/// A Viewer leaving: its WHEP session ends in MediaMTX.
+/// A Viewer leaving: its WHEP session ends in the hub.
 async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path((secret, session)): Path<(String, String)>) -> Response {
-    if !shared.ours(&secret) || !direct::valid_session(&session) {
+    if !shared.ours(&secret) || !media::valid_session(&session) {
         return not_found();
     }
     if !shared.signal(peer.ip()) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let reader = shared.hub.lock().unwrap().reader.clone();
-    let Some(reader) = reader else { return not_found() };
+    let media = shared.hub.lock().unwrap().media.clone();
+    let Some(media) = media else { return not_found() };
     shared.forget_session(&session);
-    reader.endpoint.delete(&reader.path, &session).await;
+    media.close(&session);
     StatusCode::OK.into_response()
 }
 

@@ -20,6 +20,8 @@ pub struct Transmitter {
     audio: watch::Sender<Sound>,
     /// The bitrate FFmpeg should have: the control channel sends each change, a retry starts with it.
     bitrate: watch::Sender<u32>,
+    /// How many keyframes were asked for: the control channel sends one per change.
+    keyframes: watch::Sender<u64>,
     reconfigures: bool,
 }
 
@@ -28,9 +30,18 @@ impl Transmitter {
         let (stop, stopped) = watch::channel(false);
         let (audio, choice) = watch::channel(sound);
         let (bitrate, kbps) = watch::channel(config.bitrate_kbps);
+        let (keyframes, asked) = watch::channel(0);
         let reconfigures = encoder.reconfigures; // the inventory's, from `encoders::reconfigures`
-        let task = tokio::spawn(run(settings, job, config, encoder, choice, kbps, status, stopped));
-        Transmitter { stop, task, audio, bitrate, reconfigures }
+        let task = tokio::spawn(run(settings, job, config, encoder, choice, (kbps, asked), status, stopped));
+        Transmitter { stop, task, audio, bitrate, keyframes, reconfigures }
+    }
+
+    /// A keyframe on the air, asked through the control channel (the media hub's coalesced requests).
+    /// An FFmpeg that doesn't know the command answers `error` and is not asked again; the GOP's
+    /// keyframes serve the Viewers.
+    pub fn request_keyframe(&self) -> bool {
+        self.keyframes.send_modify(|asked| *asked += 1);
+        true
     }
 
     /// The sound changes on the air (the app mixes it, FFmpeg only gets the PCM); a restart picks
@@ -77,13 +88,13 @@ async fn run(
     config: StreamConfig,
     encoder: Encoder,
     choice: watch::Receiver<Sound>,
-    mut bitrate: watch::Receiver<u32>,
+    (mut bitrate, keyframes): (watch::Receiver<u32>, watch::Receiver<u64>),
     status: mpsc::UnboundedSender<Status>,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut policy = RestartPolicy::default();
     loop {
-        let ended = once(&settings, &job, &config, &encoder, &choice, &mut bitrate, &status, &mut stop).await.unwrap_or_else(|e| Ended::Failed(e.to_string()));
+        let ended = once(&settings, &job, &config, &encoder, &choice, (&mut bitrate, &keyframes), &status, &mut stop).await.unwrap_or_else(|e| Ended::Failed(e.to_string()));
         match policy.on_end(&ended, Instant::now()) {
             Action::Stop => {
                 let _ = status.send(match ended {
@@ -116,7 +127,7 @@ async fn once(
     config: &StreamConfig,
     encoder: &Encoder,
     choice: &watch::Receiver<Sound>,
-    bitrate: &mut watch::Receiver<u32>,
+    (bitrate, keyframes): (&mut watch::Receiver<u32>, &watch::Receiver<u64>),
     status: &mpsc::UnboundedSender<Status>,
     stop: &mut watch::Receiver<bool>,
 ) -> std::io::Result<Ended> {
@@ -127,9 +138,8 @@ async fn once(
     let kbps = *bitrate.borrow_and_update();
     let config = &StreamConfig { bitrate_kbps: kbps, ..config.clone() };
     let control = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    // The local MediaMTX on loopback (spec 2026-10-08-direct-mode 3.1); Replay only (issue #49)
-    // publishes nowhere.
-    let stream = s.stream.map(|Publish { rtsp }| rtsp);
+    // The media hub's ports on loopback (issue #76); Replay only (issue #49) sends the Stream nowhere.
+    let stream = s.stream.map(|Publish { video, audio }| args::Rtp { video, audio });
     // The Replay buffer's pipe: a loopback socket, as `-control` (the channel RB1 left open for Windows).
     let replay = match &s.replay {
         Some(output) => Some((tokio::net::TcpListener::bind("127.0.0.1:0").await?, output)),
@@ -139,14 +149,17 @@ async fn once(
         Some((listener, _)) => Some(listener.local_addr()?.port()),
         None => None,
     };
-    let target = args::Target { stream, id: s.id.clone(), token: s.token.clone(), control: control.local_addr()?.port(), replay: replay_port };
+    let target = args::Target { stream, control: control.local_addr()?.port(), replay: replay_port };
     let source_size = crate::inventory::source_size(&config.source);
     // The stream's zero (spec 5.1): one per FFmpeg run, before the spawn.
     let t0 = crate::audio::timeline::T0::now();
     let latency = crate::encoders::latency_flags(&encoder.encoder);
     let process::Running { mut child, mut stdin, mut progress, tail } =
         process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, latency, source_size), job, &encoder.encoder)?;
-    let _control = AbortOnDrop(tokio::spawn(control::serve(control, bitrate.clone(), status.clone(), control::WAIT)));
+    // Only the keyframes asked for from here on: those of an earlier run are no news to this one.
+    let mut asked = keyframes.clone();
+    asked.mark_unchanged();
+    let _control = AbortOnDrop(tokio::spawn(control::serve(control, bitrate.clone(), asked, status.clone(), control::WAIT)));
     // Each FFmpeg run is a stretch, this retry too. FFmpeg gone, the pipe ends and so does the task.
     let _replay = replay.map(|(listener, output)| {
         let feed = output.buffer.start_stretch(output.source.clone());
@@ -230,7 +243,7 @@ async fn once(
                 requested = true;
                 audio.take();
                 // Closing stdin does not end FFmpeg while gfxcapture keeps feeding video, so it is
-                // killed; MediaMTX then drops the publisher at once.
+                // killed; the hub's ingest then goes quiet at once.
                 child.kill().await?;
                 break child.wait().await?;
             }
@@ -238,7 +251,6 @@ async fn once(
     };
     drop(audio);
     writer.abort();
-    // The error tail reaches the host page: never with the publish token in it.
-    let tail = tail.lock().unwrap().text().replace(&s.token, "***");
+    let tail = tail.lock().unwrap().text();
     Ok(classify(exit.code(), requested, &tail))
 }
