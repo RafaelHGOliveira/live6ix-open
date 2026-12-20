@@ -193,12 +193,6 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// A hub that answers nothing, for the tests that need none.
-    #[cfg(test)]
-    pub(crate) fn inert() -> Handle {
-        Handle { cmds: mpsc::unbounded_channel().0 }
-    }
-
     /// The codec on air now, or none: Viewers' WHEP offers get 404 while none. A change (a Restart
     /// among them) makes every Viewer wait for a keyframe of the new stream and ends the WHEP
     /// sessions, which are of the stream before it.

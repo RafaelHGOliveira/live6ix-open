@@ -6,7 +6,7 @@ use crate::channel::Link;
 use crate::network::{Out, Room};
 use crate::protocol::Codec;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use str0m::format::Codec as Format;
 use str0m::media::{MediaKind, Mid, Pt};
 use str0m::rtp::{RtpWrite, SeqNo, Ssrc};
@@ -258,6 +258,7 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn timestamps_go_on_from_where_they_were_after_a_restart() {

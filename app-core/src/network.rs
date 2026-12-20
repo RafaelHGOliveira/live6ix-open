@@ -976,54 +976,49 @@ mod tests {
         assert!(commands.try_recv().is_err());
     }
 
-    /// WHEP takes only an open Viewer socket's token past the Name gate (issue #28), so a Kick cuts
-    /// the media too: the kicked tab's sessions end in MediaMTX, and its token admits nothing more.
+    /// WHEP takes only an open Viewer socket's token past the Name gate (issue #28), and only while
+    /// the hub has a Stream on air; what the hub refuses comes back as its status.
     #[tokio::test]
-    async fn whep_goes_to_mediamtx_only_while_one_runs_and_with_a_viewers_token() {
-        use crate::platform::testing::{FAKE_WHEP, FAKE_WHEP_SECRET, WHEP_REQUESTS};
+    async fn whep_goes_to_the_hub_only_while_a_stream_is_on_air_and_with_a_viewers_token() {
+        use crate::media::tests::{Offer as ViewerOffer, Wants};
+        use crate::media::{Ingest, Media, Settings};
+        use crate::protocol::Codec;
         let (network, events, mut commands) = started().await;
         let (base, secret) = parts(&network);
         let http = client();
         let (mut ws, token) = viewer_with_token(&network).await;
-        let post = |query: String, body: &'static str| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 404, "no MediaMTX yet");
-        let path = "network-whep-test";
-        events.send(Event::Reader(Some(Reader { endpoint: direct::Endpoint::new(0, *FAKE_WHEP, FAKE_WHEP_SECRET), path: path.into() }))).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "before the Name gate");
+        let post = |query: String, body: String| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
+        assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 404, "no hub yet");
+        let (hub_commands, _heard) = mpsc::unbounded_channel();
+        let media = Media::start(Settings::loopback(), Ingest::bind().unwrap(), None, hub_commands).unwrap();
+        network.set_media(media.handle());
+        assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 403, "before the Name gate");
         send(&mut ws, &fixture("capabilities")).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(_))));
+        let offer = ViewerOffer::new(Wants::media()).await.sdp;
         for query in ["".to_string(), "?token=".into(), format!("?token={}", &token[1..]), format!("?token=x{}", &token[1..])] {
-            assert_eq!(post(query.clone(), "v=0").await.unwrap().status(), 403, "{query}");
+            assert_eq!(post(query.clone(), offer.clone()).await.unwrap().status(), 403, "{query}");
         }
-        let answer = post(format!("?token={token}"), "v=0 offer").await.unwrap();
+        assert_eq!(post(format!("?token={token}"), offer.clone()).await.unwrap().status(), 404, "nothing on air");
+        media.handle().on_air(Some(Codec::H264));
+        assert_eq!(post(format!("?token={token}"), "not an sdp".into()).await.unwrap().status(), 400, "an offer the hub can't take");
+        let answer = post(format!("?token={token}"), offer.clone()).await.unwrap();
         assert_eq!(answer.status(), 201);
         let location = answer.headers()["location"].to_str().unwrap().to_string();
-        assert!(location.starts_with(&format!("/{secret}/direct/0b1c2d3e-")), "{location}");
-        assert_eq!(answer.text().await.unwrap(), "v=0\r\no=- answer\r\n");
-        assert_eq!(post(format!("?token={token}"), "refuse").await.unwrap().status(), 400, "MediaMTX's refusal, as it is: the codec");
+        assert!(location.starts_with(&format!("/{secret}/direct/")) && crate::media::valid_session(location.rsplit('/').next().unwrap()), "{location}");
+        let sdp = answer.text().await.unwrap();
+        assert!(sdp.contains("m=video") && sdp.contains("H264/90000"), "{sdp}");
         assert_eq!(http.delete(format!("{base}{location}")).send().await.unwrap().status(), 200);
-        let kept = post(format!("?token={token}"), "v=0 kept").await.unwrap();
-        let kept = kept.headers()["location"].to_str().unwrap().rsplit('/').next().unwrap().to_string();
-        let seen = || -> Vec<crate::platform::testing::WhepRequest> { WHEP_REQUESTS.lock().unwrap().iter().filter(|r| r.path.starts_with(&format!("/{path}/"))).cloned().collect() };
-        assert_eq!(seen().iter().map(|r| (r.method.as_str(), r.path.split('/').nth(2).unwrap())).collect::<Vec<_>>(), [("POST", "whep"), ("POST", "whep"), ("DELETE", "whep"), ("POST", "whep")]);
-        assert_eq!(seen()[0].body, "v=0 offer");
-        assert!(seen().iter().all(|r| r.authorization.starts_with("Basic ")), "with MediaMTX's read secret");
-        assert_eq!(seen()[2].path, format!("/{path}/whep/{}", location.rsplit('/').next().unwrap()));
+        assert_eq!(http.delete(format!("{base}/{secret}/direct/../x")).send().await.unwrap().status(), 404, "only a plain session reaches the hub");
 
-        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
+        // A Kick takes the token with it.
+        events_kick(&events);
         assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
-        for _ in 0..100 {
-            if seen().len() == 5 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(seen().last().map(|r| (r.method.clone(), r.path.clone())), Some(("DELETE".into(), format!("/{path}/whep/{kept}"))), "the Kick cut the session the page kept");
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "and its token admits nothing more");
-        events.send(Event::Reader(None)).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(post(String::new(), "v=0").await.unwrap().status(), 404, "MediaMTX stopped");
+        assert_eq!(post(format!("?token={token}"), offer).await.unwrap().status(), 403, "and its token admits nothing more");
+    }
+
+    fn events_kick(events: &mpsc::UnboundedSender<Event>) {
+        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
     }
 
     /// Signaling is rate-limited per address (issue #28): WHEP offers and hang-ups and Viewer
@@ -1034,7 +1029,7 @@ mod tests {
         let (base, secret) = parts(&network);
         let http = client();
         for _ in 0..SIGNALING - 1 {
-            assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no MediaMTX: counted all the same");
+            assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no hub: counted all the same");
         }
         let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
         send(&mut ws, &fixture("hello-viewer")).await;

@@ -215,11 +215,6 @@ impl Client {
         }
     }
 
-    /// The next RTP packet, within `WAIT`.
-    pub(crate) async fn packet(&mut self) -> Rx {
-        tokio::time::timeout(WAIT, self.rtp.recv()).await.expect("a packet in time").expect("the peer runs")
-    }
-
     /// Packets for `how_long`, as they come.
     pub(crate) async fn packets_for(&mut self, how_long: Duration) -> Vec<Rx> {
         let mut all = Vec::new();
@@ -563,7 +558,7 @@ async fn the_answer_offers_the_lan_the_mapped_and_the_stun_derived_addresses_on_
         format!("127.0.0.1 {port} typ host"),
         format!("192.0.2.10 {port} typ host"),
         format!("2001:db8::10 {port} typ host"),
-        format!("203.0.113.7 40000 typ srflx"),
+        "203.0.113.7 40000 typ srflx".to_string(),
         format!("198.51.100.9 {port} typ srflx"),
     ] {
         assert!(answer.contains(&candidate), "no {candidate:?} in\n{answer}");

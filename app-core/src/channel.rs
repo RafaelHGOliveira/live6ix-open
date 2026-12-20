@@ -98,7 +98,7 @@ impl Link {
     }
 
     /// What the room sends: as the socket sends it, the closes as final messages.
-    pub fn out(&mut self, rtc: &mut Rtc, out: Out) {
+    pub(crate) fn out(&mut self, rtc: &mut Rtc, out: Out) {
         if self.closing.is_some() {
             return;
         }
@@ -116,7 +116,7 @@ impl Link {
     }
 
     /// An event of the peer that isn't the media's.
-    pub fn event(&mut self, rtc: &mut Rtc, event: Event, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Out)>) {
+    pub(crate) fn event(&mut self, rtc: &mut Rtc, event: Event, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Out)>) {
         match event {
             Event::ChannelOpen(id, _) if self.channel.is_none() => {
                 self.channel = Some(id);
@@ -174,18 +174,16 @@ impl Link {
 
 /// Answers each of the Punched path's offers (`reach::Settings::offers`) from the media hub: the
 /// Viewer's one offer, data channel and media, gets the peer's answer. Ends with `offers`.
-pub fn serve(media: Handle, mut offers: mpsc::UnboundedReceiver<Asked>) -> impl Future<Output = ()> + Send + 'static {
-    async move {
-        while let Some(Asked { offer, reply }) = offers.recv().await {
-            let media = media.clone();
-            tokio::spawn(async move {
-                let data = match offer.data {
-                    Some(sdp) => media.punch(sdp).await,
-                    None => None,
-                };
-                let _ = reply.send(Answer { data });
-            });
-        }
+pub async fn serve(media: Handle, mut offers: mpsc::UnboundedReceiver<Asked>) {
+    while let Some(Asked { offer, reply }) = offers.recv().await {
+        let media = media.clone();
+        tokio::spawn(async move {
+            let data = match offer.data {
+                Some(sdp) => media.punch(sdp).await,
+                None => None,
+            };
+            let _ = reply.send(Answer { data });
+        });
     }
 }
 
@@ -504,8 +502,8 @@ mod tests {
         let (secret, key) = fragment(&live.link);
         let offer = ViewerOffer::new(Wants::both()).await;
         let payload = json!({ "v": crate::reach::punched::VERSION, "type": "offer", "id": "same-offer", "secret": secret, "data": offer.sdp });
-        let first = crate::reach::punched::ask(&[live.relay.url.clone()], &key, payload.clone(), Duration::from_millis(300), WAIT).await.unwrap();
-        let again = crate::reach::punched::ask(&[live.relay.url.clone()], &key, payload, Duration::from_millis(300), WAIT).await.unwrap();
+        let first = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload.clone(), Duration::from_millis(300), WAIT).await.unwrap();
+        let again = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload, Duration::from_millis(300), WAIT).await.unwrap();
         assert_eq!(first["data"], again["data"], "the same answer, for the same offer");
     }
 }

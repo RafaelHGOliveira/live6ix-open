@@ -1117,7 +1117,7 @@ mod tests {
             for url in [format!("{ws_base}/api/ws/{wrong}"), format!("{ws_base}/api/ws/"), format!("{ws_base}/api/ws/{}", &secret[..20])] {
                 assert!(tokio_tungstenite::connect_async(url.clone()).await.is_err(), "{url}: no socket");
             }
-            assert_eq!(offer(format!("/{secret}/direct")).await.unwrap().status(), 404, "nothing on air yet");
+            assert_eq!(offer(format!("/{secret}/direct")).await.unwrap().status(), 403, "no Viewer's token");
             commands_tx.send(Command::Start).unwrap();
             state_event(&mut seen, StreamState::Restarting).await;
             assert_eq!(*job.codecs.lock().unwrap(), [Codec::Av1], "Auto, nobody watching: the best the GPU passed");
