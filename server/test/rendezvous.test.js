@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { schnorr } from '../public/noble-secp256k1.js';
-import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
+import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, VERSION_NEWER_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
 import { build, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
 import { fixture } from './helpers.js';
 
@@ -263,20 +263,24 @@ test('an App of another version: the page says so in plain words', async (t) => 
   globalThis.RTCPeerConnection = Peer;
   t.after(() => { delete globalThis.RTCPeerConnection; });
   const key = unb64url(KEY);
+  // The App's version, as the next offer is answered: an older App first, then a newer one.
+  const apps = [VERSION - 1, VERSION + 1];
   const relays = fakeRelays(async (event) => {
     const offer = await open(key, event.content);
-    return nostrEvent(newSecretKey(), [['p', event.pubkey]], await seal(key, { v: VERSION + 1, type: 'answer', id: offer.id }));
+    return nostrEvent(newSecretKey(), [['p', event.pubkey]], await seal(key, { v: apps.shift(), type: 'answer', id: offer.id }));
   });
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await sleep(10);
   const closes = [];
-  channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { closes.push(code); return false; }, { ice: [], retryDelay: () => 1000 });
-  await until(() => closes.length);
-  assert.deepEqual(closes, [VERSION_CODE], 'closed with the code page.js has a line for');
+  channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { closes.push(code); return closes.length < 2; }, { ice: [], retryDelay: () => 1 });
+  await until(() => closes.length === 2);
+  assert.deepEqual(closes, [VERSION_CODE, VERSION_NEWER_CODE], 'closed with the codes page.js has a line for: an older App, a newer one');
   assert.equal(made[0].closed, true);
   const page = readFileSync(new URL('../public/page.js', import.meta.url), 'utf8');
   assert.equal(VERSION_CODE, 4426);
+  assert.equal(VERSION_NEWER_CODE, 4427);
   assert.ok(page.includes("4426: 'This live runs another version of Live6ix, which this page can\\'t join. Ask the broadcaster to update the app.'"), 'page.js has no line for it');
+  assert.ok(page.includes("4427: 'This page is out of date for this live. Reload it (Ctrl+F5) to join.'"), 'page.js has no line for the newer App: it is the page that is old');
   rv.close();
 });
 

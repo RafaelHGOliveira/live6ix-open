@@ -31,6 +31,9 @@ export const RECONNECT_MS = 3000;
 // What the page says when the App speaks another version of the payloads: the close code it
 // gives page.js, which shows VIEWER_FINAL's line for it.
 export const VERSION_CODE = 4426;
+// The same, when the App's version is newer than this page's (a page kept in the browser's cache): the
+// Viewer is the one to reload, not the broadcaster to update.
+export const VERSION_NEWER_CODE = 4427;
 const TAG_DOMAIN = 'live6ix rendezvous tag:';
 
 const enc = new TextEncoder();
@@ -267,7 +270,7 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
       await pc.setLocalDescription(await pc.createOffer());
       await gathered(pc);
       const answer = await rv.ask({ data: pc.localDescription.sdp });
-      if (answer.v !== VERSION) return end(VERSION_CODE);
+      if (answer.v !== VERSION) return end(answer.v > VERSION ? VERSION_NEWER_CODE : VERSION_CODE);
       if (!answer.data) throw new Error('no data channel');
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.data });
       openTimer = setTimeout(() => { if (mine.readyState !== 'open') end(1006); }, OPEN_MS);
