@@ -12,4 +12,6 @@ It follows the spike (issue #74): in RTP mode str0m plays H.264, H.265 (where th
 - **One peer per Viewer on the Punched path.** The data channel and the media are in the one offer, over one ICE connection, and the media flows to the peer once its Viewer is in the room past the Name gate, which is what the WHEP token used to prove (`rendezvous.js` version 2). A Restart leaves the peer, the room and the RTP timeline where they were.
 - **One UDP port for every Path.** 8189 (taken: any free one), IPv4 and IPv6, with a host candidate on each LAN address, the server-reflexive one from STUN and the Mapped or IPv6 path's public address. The hub runs as long as the App, not as long as a Live: the Punched path needs its port with nothing on air.
 
+**Open for the first release without it:** an App from before this change takes three files out of the update zip and refuses one that has no `mediamtx.exe` ("mediamtx.exe is not in the zip"), leaving everything as it was. Those Apps can't update to this release by themselves until a release for them carries a `mediamtx.exe` (any file by that name) beside the other two, or the Broadcaster downloads the zip by hand.
+
 What is left to try on a real network: a remote Viewer, Wi-Fi under load, and a long soak.
