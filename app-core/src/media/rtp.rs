@@ -77,6 +77,27 @@ pub fn key_start(codec: Codec, p: &[u8]) -> bool {
     }
 }
 
+/// Whether this payload holds a parameter set: H.264's SPS or H.265's VPS, alone or aggregated; for AV1,
+/// the sequence header (its coded video sequence's first packet).
+pub fn carries_parameter_sets(codec: Codec, p: &[u8]) -> bool {
+    let Some(&first) = p.first() else { return false };
+    let inside = |header: usize, kind: &dyn Fn(u8) -> bool| {
+        let mut i = header;
+        while let Some(size) = p.get(i..i + 2).map(|s| usize::from(u16::from_be_bytes([s[0], s[1]]))) {
+            if p.get(i + 2).is_some_and(|n| kind(*n)) {
+                return true;
+            }
+            i += 2 + size;
+        }
+        false
+    };
+    match codec {
+        Codec::H264 => first & 0x1f == 7 || (first & 0x1f == 24 && inside(1, &|n| n & 0x1f == 7)),
+        Codec::H265 => (first >> 1) & 0x3f == 32 || ((first >> 1) & 0x3f == 48 && inside(2, &|n| (n >> 1) & 0x3f == 32)),
+        Codec::Av1 => first & 0x08 != 0,
+    }
+}
+
 /// How long the shortest transit time is remembered: it follows the clocks' drift, and forgets a
 /// burst that arrived early once it is over.
 const WINDOW: Duration = Duration::from_secs(10);
@@ -205,6 +226,19 @@ mod tests {
         assert!(!key_start(Codec::H265, &[header(48), 1, 0, 3, header(1), 1, 0]));
         assert!(key_start(Codec::H265, &[header(49), 1, 0x80 | 19]));
         assert!(!key_start(Codec::H265, &[header(49), 1, 19]));
+    }
+
+    #[test]
+    fn parameter_sets_are_told_from_the_slices_that_need_them() {
+        assert!(carries_parameter_sets(Codec::H264, &[0x67, 1]));
+        assert!(carries_parameter_sets(Codec::H264, &[24, 0, 2, 0x67, 1, 0, 2, 0x68, 2]), "in a STAP-A");
+        assert!(!carries_parameter_sets(Codec::H264, &[0x65, 1, 2]), "an IDR slice alone");
+        assert!(!carries_parameter_sets(Codec::H264, &[28, 0x85, 1]), "the start of an IDR in FU-A");
+        assert!(carries_parameter_sets(Codec::H265, &[32 << 1, 1, 9]));
+        assert!(carries_parameter_sets(Codec::H265, &[48 << 1, 1, 0, 3, 32 << 1, 1, 9]), "in an AP");
+        assert!(!carries_parameter_sets(Codec::H265, &[19 << 1, 1, 9]), "an IDR alone");
+        assert!(carries_parameter_sets(Codec::Av1, &[0x18, 1]) && !carries_parameter_sets(Codec::Av1, &[0x10, 1]));
+        assert!(!carries_parameter_sets(Codec::H264, &[]));
     }
 
     #[test]

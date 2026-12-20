@@ -89,11 +89,10 @@ pub fn args(config: &StreamConfig, encoder: &Encoder, target: &Target, t0_wall_u
     // once it is SRTP). The hub forwards the payloads as they are.
     let mut slaves = Vec::new();
     // A Replay buffer needs the codec's headers once, in the stream's extradata (`+global_header`), which
-    // takes them out of the keyframes; the Viewers joining at a keyframe need them there (H.264 and
-    // H.265: `dump_extra` puts them back at each keyframe; AV1's sequence header stays as the encoder
-    // sends it).
-    let dump = if target.replay.is_some() && encoder.codec != Codec::Av1 { ":bsfs/v=dump_extra=freq=keyframe" } else { "" };
-    slaves.push(format!("[f=rtp:select=v{dump}]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.video));
+    // takes them out of the keyframes (NVENC's H.264 and H.265; AV1's sequence header stays). This build
+    // has no `dump_extra`, so the media hub puts them back before each Viewer's first keyframe, from the
+    // Replay's Matroska header (`Status::ParameterSets`).
+    slaves.push(format!("[f=rtp:select=v]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.video));
     slaves.push(format!("[f=rtp:select=a]rtp://127.0.0.1:{}?pkt_size={RTP_PACKET}", stream.audio));
     // RB1's chain: tee hides the outputs from FFmpeg's global-header detection; `onfail` contains a
     // closed pipe and only the `fifo` a stalled one. Two levels of escaping or `queue_size` lands
@@ -137,12 +136,11 @@ mod tests {
         assert_eq!(on[on.len() - 5..on.len() - 1], ["-flags", "+global_header", "-f", "tee"]);
         assert_eq!(
             on.last().unwrap(),
-            r"[f=rtp:select=v:bsfs/v=dump_extra=freq=keyframe]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125",
-            "the headers the Replay's flag takes out of the keyframes are put back for the Viewers"
+            r"[f=rtp:select=v]rtp://127.0.0.1:50123?pkt_size=1100|[f=rtp:select=a]rtp://127.0.0.1:50127?pkt_size=1100|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125",
+            "the Replay slave rides the same encode; the headers it takes out of the keyframes come from its header"
         );
         let av1 = Encoder { codec: Codec::Av1, encoder: "av1_nvenc".into(), reconfigures: false };
         let on = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &av1, &target, 1, true, None);
-        assert!(on.last().unwrap().starts_with("[f=rtp:select=v]rtp://"), "AV1's sequence header isn't re-dumped: {}", on.last().unwrap());
         assert!(on.contains(&"experimental".to_string()), "FFmpeg only packetizes AV1 with it");
     }
 
@@ -472,19 +470,28 @@ mod tests {
                 a.insert(at, "3".into());
                 a.insert(at, "-t".into());
                 // What the hub would read: the packets of the video that start a keyframe, and the audio's.
-                let count = move |socket: std::net::UdpSocket, codec: Option<Codec>| {
+                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let count = |socket: std::net::UdpSocket, codec: Option<Codec>| {
+                    let done = done.clone();
                     std::thread::spawn(move || {
-                        let (mut packets, mut keys, mut buf) = (0, 0, vec![0u8; 2048]);
-                        while let Ok(n) = socket.recv(&mut buf).or_else(|_| socket.recv(&mut buf)) {
-                            packets += 1;
-                            if let Some(codec) = codec
-                                && let Some((_, _, payload)) = screen_share_core::media::rtp_payload(&buf[..n])
-                                && screen_share_core::media::key_start(codec, payload)
-                            {
-                                keys += 1;
+                        let (mut packets, mut keys, mut params, mut buf) = (0, 0, 0, vec![0u8; 2048]);
+                        // The sockets stay open until the chain is over, as the hub's do: a closed port would answer FFmpeg with ICMP errors.
+                        loop {
+                            match socket.recv(&mut buf) {
+                                Ok(n) => {
+                                    packets += 1;
+                                    if let Some(codec) = codec
+                                        && let Some((_, _, payload)) = screen_share_core::media::rtp_payload(&buf[..n])
+                                    {
+                                        keys += usize::from(screen_share_core::media::key_start(codec, payload));
+                                        params += usize::from(screen_share_core::media::carries_parameter_sets(codec, payload));
+                                    }
+                                }
+                                Err(_) if done.load(std::sync::atomic::Ordering::Relaxed) => break,
+                                Err(_) => {}
                             }
                         }
-                        (packets, keys)
+                        (packets, keys, params)
                     })
                 };
                 let (video, audio) = (count(video, Some(codec)), count(audio, None));
@@ -492,21 +499,41 @@ mod tests {
                     let pipe = pipe;
                     std::thread::spawn(move || {
                         let (stream, _) = pipe.accept().unwrap();
-                        std::io::copy(&mut &stream, &mut std::io::sink()).unwrap_or(0)
+                        use std::io::Read;
+                        let (mut total, mut head, mut buf) = (0u64, Vec::new(), vec![0u8; 65536]);
+                        let mut stream = &stream;
+                        // What the App reads off the pipe: the header up to the first Cluster, then the parameter sets in it.
+                        while let Ok(n @ 1..) = stream.read(&mut buf) {
+                            if !head.windows(4).any(|w| w == [0x1F, 0x43, 0xB6, 0x75]) {
+                                head.extend_from_slice(&buf[..n]);
+                            }
+                            total += n as u64;
+                        }
+                        (total, screen_share_core::media::parameter_sets_in(codec, &head).len())
                     })
                 });
                 let ran = run_chain(&ffmpeg_app(), &a, 3);
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
                 let (video, audio) = (video.join().unwrap(), audio.join().unwrap());
                 // `onfail=ignore` would drop the Replay slave in silence (RB1): its reader must get bytes.
+                let mut header_sets = None;
                 if let Some(reader) = pipe_reader {
-                    let bytes = reader.join().unwrap();
+                    let (bytes, sets) = reader.join().unwrap();
                     assert!(bytes > 0, "{encoder}: no bytes on the Replay pipe: {}", ran.1);
+                    header_sets = Some(sets);
                 }
-                results.push((encoder, replay, ran, video, audio));
+                results.push((encoder, replay, ran, video, audio, header_sets));
             }
         }
-        for (encoder, replay, (ran, err), (video, keys), (audio, _)) in results {
-            eprintln!("{encoder} replay={replay} over RTP: ran={ran} video {video} packets, {keys} keyframe starts, audio {audio} packets");
+        for (encoder, replay, (ran, err), (video, keys, params), (audio, ..), header_sets) in results {
+            eprintln!("{encoder} replay={replay} over RTP: ran={ran} video {video} packets, {keys} keyframe starts, {params} with parameter sets in band, audio {audio} packets, Replay header sets {header_sets:?}");
+            // A Viewer joining at a keyframe needs the parameter sets: in band (no Replay; AV1 always) or, with
+            // the Replay's global header, in its Matroska header, which the hub injects (issue #76).
+            if replay && !encoder.starts_with("av1") {
+                assert!(header_sets.is_some_and(|n| n >= 2), "{encoder} replay: the Replay header holds {header_sets:?} parameter sets");
+            } else {
+                assert!(params > 0, "{encoder} replay={replay}: no parameter sets in the RTP stream");
+            }
             assert!(ran && !broken(&err), "{encoder} over RTP: {err}");
             assert!(video > 0 && keys > 0 && audio > 0, "{encoder} replay={replay}: video {video}, keyframe starts {keys}, audio {audio}");
         }

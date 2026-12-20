@@ -95,6 +95,10 @@ pub enum Event {
     /// The Host page's Kick, Ban, Unban or chat, for the network listener. Never printed nor sent.
     #[serde(skip)]
     ToRoom(ToRoom),
+    /// The parameter sets of the Stream's FFmpeg run, for the media hub (`Status::ParameterSets`).
+    /// Never printed nor sent.
+    #[serde(skip)]
+    ParameterSets(Vec<Vec<u8>>),
 }
 
 /// Both ends a session gets: the commands it takes, the events it tells.

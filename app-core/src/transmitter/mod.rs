@@ -69,6 +69,9 @@ pub enum Status {
     Stats { encoder: String, stats: policy::Stats },
     /// A `set_bitrate` went on the air: FFmpeg's encoder took this bitrate (live-bitrate spec 5.1).
     Bitrate(u32),
+    /// The parameter sets (SPS, PPS; VPS) of the run now starting, read from its Replay header, when its
+    /// RTP keyframes don't carry them (`media::parameter_sets_in`); empty at the start of each run.
+    ParameterSets(Vec<Vec<u8>>),
     /// A `set_bitrate` didn't (no answer in 5 s, or FFmpeg's `error`): the session Restarts and
     /// keeps this encoder off the "reconfigures" set until it ends.
     BitrateFailed(String),

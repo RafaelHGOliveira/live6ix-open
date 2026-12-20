@@ -465,6 +465,11 @@ impl<P: Platform> App<'_, P> {
                 let _ = self.events.send(stats_event(encoder, &stats, self.on_air.bitrate_on_air()));
                 return;
             }
+            // For the media hub, not for the window: the Viewers' keyframes start after these.
+            Status::ParameterSets(sets) => {
+                let _ = self.events.send(control::Event::ParameterSets(sets));
+                return;
+            }
             Status::Warnings(w) => self.warnings = w,
             Status::Bitrate(kbps) => {
                 self.on_air.bitrate_applied(kbps);

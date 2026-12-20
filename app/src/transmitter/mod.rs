@@ -161,11 +161,19 @@ async fn once(
     asked.mark_unchanged();
     let _control = AbortOnDrop(tokio::spawn(control::serve(control, bitrate.clone(), asked, status.clone(), control::WAIT)));
     // Each FFmpeg run is a stretch, this retry too. FFmpeg gone, the pipe ends and so does the task.
+    // The parameter sets: NVENC with the global header leaves them out of the RTP keyframes, the Replay's
+    // Matroska header has them (issue #76). A run starts with none, so a retry's stale ones go.
+    let _ = status.send(Status::ParameterSets(Vec::new()));
+    let codec = encoder.codec;
+    let sets = status.clone();
     let _replay = replay.map(|(listener, output)| {
         let feed = output.buffer.start_stretch(output.source.clone());
         AbortOnDrop(tokio::spawn(async move {
             if let Ok((pipe, _)) = listener.accept().await {
-                crate::replay::read_into(pipe, feed).await;
+                let found = |header: &[u8]| {
+                    let _ = sets.send(Status::ParameterSets(crate::media::parameter_sets_in(codec, header)));
+                };
+                crate::replay::read_into(pipe, feed, found).await;
             }
         }))
     });

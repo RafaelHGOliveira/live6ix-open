@@ -21,6 +21,7 @@ mod keyframe;
 mod peer;
 mod rtp;
 mod sdp;
+mod sets;
 
 use crate::channel::Link;
 use crate::control::Command;
@@ -31,7 +32,9 @@ use keyframe::Keyframes;
 use peer::{Ctx, Peer};
 use rtp::{Clock, Packet};
 /// What the hub reads of an RTP packet, for the App's own chain test (`transmitter::args`).
-pub use rtp::{key_start, parse as rtp_payload};
+pub use rtp::{carries_parameter_sets, key_start, parse as rtp_payload};
+/// The parameter sets a Matroska header (the Replay's) holds, for the hub (`Handle::parameter_sets`).
+pub use sets::from_header as parameter_sets_in;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -171,6 +174,7 @@ enum Cmd {
     Whep { sdp: String, reply: oneshot::Sender<Result<Session, u16>> },
     Punched { sdp: String, reply: oneshot::Sender<Option<String>> },
     Close(String),
+    Sets(Vec<Vec<u8>>),
 }
 
 /// A WHEP session the hub accepted: its id (the DELETE URL's) and the answer.
@@ -206,6 +210,12 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         self.cmds.send(Cmd::Whep { sdp, reply }).map_err(|_| 502u16)?;
         answer.await.map_err(|_| 502u16)?
+    }
+
+    /// The parameter sets of the run now starting, when its keyframes don't carry them (empty: they do,
+    /// or it is a new run that doesn't know yet): put in front of the keyframe each Viewer starts at.
+    pub fn parameter_sets(&self, sets: Vec<Vec<u8>>) {
+        let _ = self.cmds.send(Cmd::Sets(sets));
     }
 
     /// A Viewer's hang-up.
@@ -350,6 +360,8 @@ struct Engine {
     commands: mpsc::UnboundedSender<Command>,
     air: Arc<Air>,
     codec: Option<Codec>,
+    /// `Handle::parameter_sets`.
+    sets: Vec<Vec<u8>>,
     peers: Vec<Peer>,
     keyframes: Keyframes,
     /// What STUN saw of the IPv4 socket.
@@ -377,6 +389,7 @@ impl Engine {
             commands,
             air,
             codec: None,
+            sets: Vec::new(),
             peers: Vec::new(),
             keyframes: Keyframes::default(),
             reflexive: None,
@@ -467,6 +480,7 @@ impl Engine {
             Cmd::Punched { sdp, reply } => {
                 let _ = reply.send(self.punch(&sdp));
             }
+            Cmd::Sets(sets) => self.sets = sets,
             Cmd::Close(id) => {
                 if let Some(peer) = self.peers.iter_mut().find(|p| p.id == id && !p.viewer()) {
                     peer.rtc.disconnect();
@@ -629,7 +643,7 @@ impl Engine {
         }
         for packet in batch {
             for peer in &mut self.peers {
-                peer.forward(packet, codec);
+                peer.forward(packet, codec, &self.sets);
             }
         }
     }

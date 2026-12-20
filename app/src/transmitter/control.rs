@@ -20,6 +20,9 @@ pub const WAIT: Duration = Duration::from_secs(5);
 /// How long it has to answer a keyframe: setting a flag takes no time, so a longer silence is a
 /// FFmpeg that doesn't take the command.
 const KEYFRAME_WAIT: Duration = Duration::from_secs(1);
+/// Keyframes in a row left without an answer before it is taken for an encoder that never answers one
+/// (like `bitrate` on some): one slow answer doesn't turn the Viewers' joins back to the GOP's.
+const SILENT_LIMIT: usize = 3;
 
 enum Command {
     Bitrate,
@@ -74,7 +77,7 @@ pub async fn serve(listener: TcpListener, mut bitrate: watch::Receiver<u32>, mut
     drop(listener);
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    let (mut keyframe_ok, mut late) = (true, 0usize);
+    let (mut keyframe_ok, mut late, mut silent) = (true, 0usize, 0usize);
     loop {
         let command = if std::mem::take(&mut waiting) {
             Command::Bitrate
@@ -109,11 +112,13 @@ pub async fn serve(listener: TcpListener, mut bitrate: watch::Receiver<u32>, mut
                 }
                 match answer(&mut lines, KEYFRAME_WAIT.min(wait), &mut 0).await {
                     Ok(Some(line)) if line.starts_with("error") => keyframe_ok = false,
-                    Ok(Some(_)) => {}
+                    Ok(Some(_)) => silent = 0,
                     Ok(None) => return,
+                    // Its answer may still come: the next line read skips it (a few at most).
                     Err(()) => {
-                        keyframe_ok = false;
-                        late += 1;
+                        silent += 1;
+                        keyframe_ok = silent < SILENT_LIMIT;
+                        late = (late + 1).min(SILENT_LIMIT);
                     }
                 }
             }
@@ -293,8 +298,12 @@ mod tests {
         // The one asked before it connected is not sent when it does: the first line is the next command's.
         ask(&keyframes);
         assert_eq!(command(&mut ffmpeg).await, "keyframe\n");
-        // Silence: no support from here on. Its answer, late, is not taken for the bitrate's.
+        // Silence is not "no support": the next keyframe is asked, and the answer of the first, late,
+        // is not taken for the bitrate's.
         tokio::time::sleep(KEYFRAME_WAIT.min(TEST_WAIT) + Duration::from_millis(100)).await;
+        ask(&keyframes);
+        assert_eq!(command(&mut ffmpeg).await, "keyframe\n", "one slow answer doesn't end the keyframes");
+        ffmpeg.get_mut().write_all(b"ok keyframe\n").await.unwrap();
         ffmpeg.get_mut().write_all(b"error unknown command\n").await.unwrap();
         bitrate.send_replace(6000);
         assert_eq!(command(&mut ffmpeg).await, "bitrate 6000\n");

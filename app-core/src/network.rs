@@ -407,6 +407,11 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
                 }
             }
             Event::ToRoom(request) => shared.to_room(&mut hub, request),
+            Event::ParameterSets(sets) => {
+                if let Some(media) = &hub.media {
+                    media.parameter_sets(sets);
+                }
+            }
             _ => {}
         }
     }

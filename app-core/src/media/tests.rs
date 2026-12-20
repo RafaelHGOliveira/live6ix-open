@@ -591,3 +591,42 @@ async fn a_viewer_over_ipv6_connects_to_the_same_port_and_gets_the_stream() {
     assert_eq!(got.iter().filter(|p| h264.contains(&p.pt)).count(), key_frame(Codec::H264).len() + 2, "the stream, over IPv6");
 }
 
+
+#[tokio::test]
+async fn a_keyframe_with_no_parameter_sets_gets_them_from_the_hub_and_one_with_them_gets_none() {
+    // NVENC with the global header: the IDR comes alone and SPS and PPS stay in the Replay's header.
+    let sets = vec![vec![0x67, 1, 2, 3], vec![0x68, 4, 5]];
+    let hub = hub();
+    let handle = hub.media.handle();
+    handle.on_air(Some(Codec::H264));
+    handle.parameter_sets(sets.clone());
+    let (mut client, session) = hub.viewer(Wants::media()).await;
+    let h264 = pts(&session.sdp, "H264/90000");
+    let (mut video, mut audio) = (Ffmpeg::video(hub.ports, 5), Ffmpeg::audio(hub.ports, 6));
+    for (i, ms) in [0u64, 33, 66].into_iter().enumerate() {
+        // The Viewer's first key start is the second frame, the IDR alone.
+        let frame = if i == 1 { vec![vec![0x65, 9, 9, 9]] } else { delta_frame(Codec::H264) };
+        video.send(ms, true, &frame[0]);
+        audio.send(ms, false, &[0xfc, 0xff, 0xfe]);
+        tokio::time::sleep(Duration::from_millis(33)).await;
+    }
+    let got: Vec<Vec<u8>> = client.packets_for(Duration::from_millis(500)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
+    assert_eq!(got, [sets.clone(), vec![vec![0x65, 9, 9, 9]], delta_frame(Codec::H264)].concat(), "SPS and PPS right before the IDR, then the frames");
+
+    // A keyframe that carries its own sets is forwarded as it came: nothing added.
+    let (mut other, session) = hub.viewer(Wants::media()).await;
+    let h264 = pts(&session.sdp, "H264/90000");
+    play(&mut video, &mut audio, Codec::H264, 200, 2, true).await;
+    let got: Vec<Vec<u8>> = other.packets_for(Duration::from_millis(400)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
+    assert_eq!(got, [key_frame(Codec::H264), delta_frame(Codec::H264)].concat());
+
+    // A run that starts clears them: the next IDR alone goes as it is.
+    handle.parameter_sets(Vec::new());
+    let (mut last, session) = hub.viewer(Wants::media()).await;
+    let h264 = pts(&session.sdp, "H264/90000");
+    video.send(400, true, &[0x65, 8, 8]);
+    tokio::time::sleep(Duration::from_millis(33)).await;
+    video.send(433, true, &delta_frame(Codec::H264)[0]);
+    let got: Vec<Vec<u8>> = last.packets_for(Duration::from_millis(400)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
+    assert_eq!(got, vec![vec![0x65, 8, 8], delta_frame(Codec::H264)[0].clone()]);
+}

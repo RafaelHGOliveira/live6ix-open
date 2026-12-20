@@ -1,6 +1,6 @@
 //! One Viewer's `Rtc` in the hub: the media it is sent, and, on the Punched path, the data channel
 //! (`channel::Link`) in the same peer.
-use super::rtp::Packet;
+use super::rtp::{Packet, carries_parameter_sets};
 use super::{CONNECT_WAIT, Sockets, sdp};
 use crate::channel::Link;
 use crate::network::{Out, Room};
@@ -66,6 +66,15 @@ impl Track {
 
     fn pt(&self, codec: Format) -> Option<Pt> {
         self.pts.iter().find(|(c, _)| *c == codec).map(|(_, pt)| *pt)
+    }
+}
+
+/// One RTP packet on `track`: its next sequence number, and NACK-able.
+fn write(rtc: &mut Rtc, track: &mut Track, pt: Pt, ts: u32, at: Instant, marker: bool, payload: std::sync::Arc<[u8]>) {
+    let packet = RtpWrite::new(pt, SeqNo::from(track.seq), ts, at, payload).marker(marker).nackable(true);
+    track.seq += 1;
+    if let Some(stream) = rtc.direct_api().stream_tx(&track.ssrc) {
+        stream.write_rtp(packet);
     }
 }
 
@@ -207,24 +216,30 @@ impl Peer {
 
     /// One of FFmpeg's packets to this Viewer, unchanged but for its SSRC, payload type, sequence
     /// number and timestamp's base.
-    pub fn forward(&mut self, p: &Packet, codec: Codec) {
+    ///
+    /// `sets`: the stream's parameter sets when its keyframes don't carry them (`sets.rs`): the
+    /// keyframe this Viewer starts at is preceded by them, one packet each, at its own timestamp.
+    pub fn forward(&mut self, p: &Packet, codec: Codec, sets: &[Vec<u8>]) {
         if !self.open {
             return;
         }
+        let mut starting = false;
         if p.video && self.gated {
             if !p.key {
                 return;
             }
             self.gated = false;
+            starting = true;
         }
         let Some(track) = (if p.video { self.video.as_mut() } else { self.audio.as_mut() }) else { return };
         let Some(pt) = track.pt(if p.video { sdp::format(codec) } else { Format::Opus }) else { return };
         let ts = track.rebase.map(p.ts, p.at);
-        let write = RtpWrite::new(pt, SeqNo::from(track.seq), ts, p.at, p.payload.clone()).marker(p.marker).nackable(true);
-        track.seq += 1;
-        if let Some(stream) = self.rtc.direct_api().stream_tx(&track.ssrc) {
-            stream.write_rtp(write);
+        if starting && !sets.is_empty() && !carries_parameter_sets(codec, &p.payload) {
+            for set in sets {
+                write(&mut self.rtc, track, pt, ts, p.at, false, set.as_slice().into());
+            }
         }
+        write(&mut self.rtc, track, pt, ts, p.at, p.marker, p.payload.clone());
     }
 
     /// Whether it should go now: dead, never connected, or the Punched path's own reasons.

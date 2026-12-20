@@ -33,8 +33,11 @@ async fn the_pipes_bytes_reach_the_buffer_until_it_closes() {
     let feed = replay.start_stretch(lol());
     let mut bytes = head();
     bytes.extend(media(0, 6000));
-    read_into(&bytes[..], feed).await;
+    let mut header = Vec::new();
+    read_into(&bytes[..], feed, |h| header = h.to_vec()).await;
     assert!(replay.held() >= secs(5), "{:?}", replay.held());
+    // The header is what comes before the first Cluster: the Tracks are in it, the media is not.
+    assert!(!header.is_empty() && header.len() < bytes.len() / 2, "{}", header.len());
 }
 
 fn secs(n: u64) -> Duration {

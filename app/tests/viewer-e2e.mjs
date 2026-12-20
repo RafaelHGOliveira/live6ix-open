@@ -52,7 +52,7 @@ async function hostSocket(url) {
   const waiting = [];
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
-    if (process.env.E2E_DEBUG && ['count', 'viewers'].includes(m.type)) console.log(JSON.stringify(m).slice(0, 300));
+    if (process.env.E2E_DEBUG && ['count', 'viewers', 'state'].includes(m.type)) console.log(JSON.stringify(m).slice(0, 300));
     for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
   });
   await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
