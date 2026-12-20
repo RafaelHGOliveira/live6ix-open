@@ -57,11 +57,14 @@ struct Track {
     pts: Vec<(Format, Pt)>,
     seq: u64,
     rebase: Rebase,
+    /// The timestamp of the keyframe that last came through: its later packets that also start one
+    /// (an IDR after its SPS) are the same keyframe.
+    key_ts: Option<u32>,
 }
 
 impl Track {
     fn new(ssrc: Ssrc, pts: Vec<(Format, Pt)>, hz: u32) -> Track {
-        Track { ssrc, pts, seq: 1000, rebase: Rebase::new(hz) }
+        Track { ssrc, pts, seq: 1000, rebase: Rebase::new(hz), key_ts: None }
     }
 
     fn pt(&self, codec: Format) -> Option<Pt> {
@@ -217,24 +220,27 @@ impl Peer {
     /// One of FFmpeg's packets to this Viewer, unchanged but for its SSRC, payload type, sequence
     /// number and timestamp's base.
     ///
-    /// `sets`: the stream's parameter sets when its keyframes don't carry them (`sets.rs`): the
-    /// keyframe this Viewer starts at is preceded by them, one packet each, at its own timestamp.
+    /// `sets`: the stream's parameter sets when its keyframes don't carry them (`sets.rs`): each
+    /// keyframe is preceded by them, one packet each, at its own timestamp, as `dump_extra` would
+    /// (a Viewer that missed the first would never decode another).
     pub fn forward(&mut self, p: &Packet, codec: Codec, sets: &[Vec<u8>]) {
         if !self.open {
             return;
         }
-        let mut starting = false;
         if p.video && self.gated {
             if !p.key {
                 return;
             }
             self.gated = false;
-            starting = true;
         }
         let Some(track) = (if p.video { self.video.as_mut() } else { self.audio.as_mut() }) else { return };
         let Some(pt) = track.pt(if p.video { sdp::format(codec) } else { Format::Opus }) else { return };
         let ts = track.rebase.map(p.ts, p.at);
-        if starting && !sets.is_empty() && !carries_parameter_sets(codec, &p.payload) {
+        let first_of_keyframe = p.video && p.key && track.key_ts != Some(ts);
+        if p.video && p.key {
+            track.key_ts = Some(ts);
+        }
+        if first_of_keyframe && !sets.is_empty() && !carries_parameter_sets(codec, &p.payload) {
             for set in sets {
                 write(&mut self.rtc, track, pt, ts, p.at, false, set.as_slice().into());
             }

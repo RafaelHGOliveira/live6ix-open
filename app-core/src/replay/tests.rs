@@ -40,6 +40,25 @@ async fn the_pipes_bytes_reach_the_buffer_until_it_closes() {
     assert!(!header.is_empty() && header.len() < bytes.len() / 2, "{}", header.len());
 }
 
+#[tokio::test]
+async fn the_header_is_whole_even_when_the_pipe_gives_it_in_small_reads() {
+    use tokio::io::AsyncWriteExt;
+    let replay = Replay::new(secs(60));
+    let feed = replay.start_stretch(lol());
+    let mut bytes = head();
+    let header_len = bytes.len();
+    bytes.extend(media(0, 6000));
+    let (mut writer, reader) = tokio::io::duplex(37);
+    let sent = bytes.clone();
+    let task = tokio::spawn(async move {
+        writer.write_all(&sent).await.unwrap();
+    });
+    let mut header = None;
+    read_into(reader, feed, |h| header = Some(h.to_vec())).await;
+    task.await.unwrap();
+    assert_eq!(header.as_deref(), Some(&bytes[..header_len]), "everything before the first Cluster, once");
+}
+
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }

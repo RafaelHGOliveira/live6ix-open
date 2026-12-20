@@ -612,6 +612,10 @@ async fn a_keyframe_with_no_parameter_sets_gets_them_from_the_hub_and_one_with_t
     }
     let got: Vec<Vec<u8>> = client.packets_for(Duration::from_millis(500)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
     assert_eq!(got, [sets.clone(), vec![vec![0x65, 9, 9, 9]], delta_frame(Codec::H264)].concat(), "SPS and PPS right before the IDR, then the frames");
+    // And before each later IDR too: a Viewer that lost the first would never decode another.
+    video.send(100, true, &[0x65, 4, 4]);
+    let got: Vec<Vec<u8>> = client.packets_for(Duration::from_millis(300)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
+    assert_eq!(got, [sets.clone(), vec![vec![0x65, 4, 4]]].concat(), "every keyframe has them");
 
     // A keyframe that carries its own sets is forwarded as it came: nothing added.
     let (mut other, session) = hub.viewer(Wants::media()).await;

@@ -92,7 +92,7 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, ...(process.env.E2E_REPLAY ? { replay: true } : {}) };
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, replay: Boolean(process.env.E2E_REPLAY) };
   control.send({ type: 'configure', config });
   control.send({ type: 'start' });
   const air = await control.state('streaming', ON_AIR_MS);
@@ -111,7 +111,16 @@ try {
   await viewer.goto(link.href);
   await viewer.fill('#gate-name', 'Ana');
   await viewer.press('#gate-name', 'Enter');
-  await playing(viewer);
+  await playing(viewer).catch(async (e) => {
+    // What the Viewer received tells a transport fault from a decoder one.
+    const got = await viewer.evaluate(async () => {
+      const out = [];
+      for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp') out.push({ kind: s.kind, packets: s.packetsReceived, lost: s.packetsLost, received: s.framesReceived, frames: s.framesDecoded, keys: s.keyFramesDecoded, plis: s.pliCount, nacks: s.nackCount, drop: s.framesDropped, decoder: s.decoderImplementation });
+      return out;
+    });
+    console.log('inbound-rtp', JSON.stringify(got));
+    throw e;
+  });
   const delay = await viewer.evaluate(async () => {
     await new Promise((r) => setTimeout(r, 3000));
     for (const s of (await window.__pcs.at(-1).getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') return s.jitterBufferDelay / s.jitterBufferEmittedCount;

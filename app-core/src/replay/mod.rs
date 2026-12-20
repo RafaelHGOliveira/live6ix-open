@@ -540,7 +540,9 @@ pub async fn read_into(mut pipe: impl tokio::io::AsyncRead + Unpin, mut feed: Fe
         if on_header.is_some() {
             head.extend_from_slice(&bytes[..n]);
             let end = head.windows(CLUSTER.len()).position(|w| w == CLUSTER).or((head.len() >= 1 << 16).then_some(head.len()));
-            if let (Some(end), Some(call)) = (end, on_header.take()) {
+            if let Some(end) = end
+                && let Some(call) = on_header.take()
+            {
                 call(&head[..end]);
             }
         }
