@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PW || 'C:/Users/Rafael/Documents/live6ix/live6ix-open/node_modules/playwright');
+const { chromium } = require(process.env.PW || join(here, '..', '..', '..', 'node_modules', 'playwright'));
 
 const cfg = {
   name: 'run', mode: 'spike', codec: 'h264', gop: 2, fps: 60, kbps: 10000, duration: 30, bweKbps: null, viewers: [{ browser: 'chromium', joinAt: 2 }], loss: [],
