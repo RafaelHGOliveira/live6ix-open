@@ -373,6 +373,32 @@ pub(crate) fn file(name: &str, extra: &[(header::HeaderName, &'static str)]) -> 
     response
 }
 
+/// A page's file under `/static/` (issue #82, live6ix's #143): kept by the browser and asked about
+/// on every use (`no-cache`), answered 304 with no body to the tag it gave, so a page opened again
+/// downloads none of its unchanged modules. The tag is the file's SHA-256: a new App's files get new
+/// ones. Weak, as live6ix's, since the bytes are the same whatever encoding carries them. On the
+/// Viewers' listener the files' URLs carry the Link secret, which the browser's cache then keeps:
+/// accepted, as the secret is new on every launch and the page's URL is in the history anyway.
+pub(crate) fn static_file_response(name: &str, request: &HeaderMap, extra: &[(header::HeaderName, &'static str)]) -> Response {
+    use base64::Engine;
+    let Some((_, bytes)) = FILES.iter().find(|(n, _)| *n == name) else { return not_found() };
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let tag = format!("\"{}\"", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest.as_ref()[..20]));
+    let asked = request.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
+    let known = asked == "*" || asked.split(',').any(|t| t.trim().trim_start_matches("W/") == tag);
+    let mut response = if known { StatusCode::NOT_MODIFIED.into_response() } else { (*bytes).into_response() };
+    let headers = response.headers_mut();
+    if !known {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(name)));
+    }
+    headers.insert(header::ETAG, HeaderValue::from_str(&format!("W/{tag}")).expect("base64 is a valid header"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    for (name, value) in extra {
+        headers.insert(name.clone(), HeaderValue::from_static(value));
+    }
+    response
+}
+
 async fn host_page(State(shared): State<Arc<Shared>>, Path(page): Path<String>, headers: HeaderMap) -> Response {
     if !shared.addressed(&headers) || page != shared.page {
         return not_found();
@@ -384,7 +410,7 @@ async fn static_file(State(shared): State<Arc<Shared>>, Path(name): Path<String>
     if !shared.addressed(&headers) {
         return not_found();
     }
-    file(&name, &[])
+    static_file_response(&name, &headers, &[])
 }
 
 async fn socket(State(shared): State<Arc<Shared>>, Path(page): Path<String>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
@@ -558,6 +584,40 @@ mod tests {
         assert_eq!(get(local.addr(), "/abcdefghij", &host).await.0, 404, "another page's name");
         assert_eq!(get(local.addr(), "/static/nothing.js", &host).await.0, 404);
         assert_eq!(get(local.addr(), &format!("/{page}"), &format!("evil.example:{}", local.addr().port())).await.0, 404, "a rebound name");
+    }
+
+    #[test]
+    fn a_static_file_answers_304_to_its_own_tag_only() {
+        let header = |name: &str, value: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), HeaderValue::from_str(value).unwrap());
+            h
+        };
+        let first = static_file_response("page.js", &HeaderMap::new(), &[]);
+        assert_eq!(first.status(), 200);
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(first.headers()[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        let tag = first.headers()[header::ETAG].to_str().unwrap().to_string();
+        let bare = tag.trim_start_matches("W/").to_string();
+        for sent in [tag.as_str(), bare.as_str(), &format!("\"other\", {bare}"), "*"] {
+            let again = static_file_response("page.js", &header("if-none-match", sent), &[]);
+            assert_eq!(again.status(), 304, "{sent}");
+            assert_eq!(again.headers()[header::ETAG], tag.as_str());
+            assert!(again.headers().get(header::CONTENT_TYPE).is_none());
+        }
+        assert_eq!(static_file_response("page.js", &header("if-none-match", "\"other\""), &[]).status(), 200);
+        assert_ne!(static_file_response("form.js", &HeaderMap::new(), &[]).headers()[header::ETAG], tag.as_str(), "each file its own");
+        assert_eq!(static_file_response("nothing.js", &header("if-none-match", "*"), &[]).status(), 404);
+    }
+
+    #[tokio::test]
+    async fn the_host_page_itself_is_not_kept() {
+        let (local, _events, _commands) = started().await;
+        let (page, _) = parts(&local);
+        let (status, text) = get(local.addr(), &format!("/{page}"), &local.addr().to_string()).await;
+        assert!(status == 200 && text.to_ascii_lowercase().contains("cache-control: no-store"), "{}", &text[..300.min(text.len())]);
+        let (status, text) = get(local.addr(), "/static/page.js", &local.addr().to_string()).await;
+        assert!(status == 200 && text.to_ascii_lowercase().contains("cache-control: no-cache"));
     }
 
     #[test]

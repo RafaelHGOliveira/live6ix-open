@@ -129,14 +129,15 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
     a
 }
 
-/// Same chain as the stream (spec 3.1): 15 frames of the main monitor, 720p30, to nowhere.
+/// Same chain as the stream (spec 3.1): 5 frames of the main monitor, 720p60, to nowhere. A failing
+/// chain fails at its first frame (E1); 15 frames at 30 fps waited 0.4 s more per probe (#82).
 pub fn probe_args(encoder: &str, codec: Codec, latency: bool) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-init_hw_device", "d3d11va", "-filter_complex"]
         .map(String::from)
         .to_vec();
-    a.push(video_filter("monitor_idx=0", 1280, 720, 30, encoder, None));
-    a.extend(["-map", "[v]", "-frames:v", "15"].map(String::from));
-    a.extend(video_flags(encoder, codec, 30, 2500, latency, &Advanced::default()));
+    a.push(video_filter("monitor_idx=0", 1280, 720, 60, encoder, None));
+    a.extend(["-map", "[v]", "-frames:v", "5"].map(String::from));
+    a.extend(video_flags(encoder, codec, 60, 2500, latency, &Advanced::default()));
     a.extend(["-f", "null", "-"].map(String::from));
     a
 }
@@ -277,9 +278,9 @@ mod tests {
     fn probe_uses_the_real_path_to_null() {
         let a = probe_args("av1_nvenc", Codec::Av1, true).join(" ");
         assert!(a.contains("-init_hw_device d3d11va -filter_complex gfxcapture=monitor_idx=0:"), "{a}");
-        assert!(a.contains("-frames:v 15"), "{a}");
+        assert!(a.contains("-frames:v 5 "), "{a}");
         assert!(a.ends_with("-f null -"), "{a}");
-        assert!(a.contains(",fps=30[v]"), "{a}");
+        assert!(a.contains(":max_framerate=120:") && a.contains(",fps=60[v]") && a.contains(" -g 120"), "{a}");
         assert!(!probe_args("h264_qsv", Codec::H264, false).contains(&"-async_depth".to_string()));
     }
 

@@ -19,7 +19,7 @@
 //! chat, the same bans and rate limits.
 use crate::control::{Command, Event};
 use crate::direct::{self, Reader};
-use crate::local::{base32, close, file, not_found, random_bytes, same_secret, FILES};
+use crate::local::{base32, close, not_found, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
 use crate::reports::Report;
 use crate::room::{self, ChatEntry, Declared, PublicBan, RateLimit, ToRoom};
@@ -28,7 +28,7 @@ use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
@@ -644,11 +644,11 @@ async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<Strin
     (headers, html).into_response()
 }
 
-async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Path<(String, String)>) -> Response {
+async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
     if !shared.ours(&secret) {
         return not_found();
     }
-    file(&name, &[(header::REFERRER_POLICY, "no-referrer")])
+    static_file_response(&name, &headers, &[(header::REFERRER_POLICY, "no-referrer")])
 }
 
 /// A Viewer's WHEP offer, to MediaMTX (`Shared::whep`) with the `?token=` of its open Viewer socket;
@@ -880,6 +880,29 @@ mod tests {
         assert!(html.contains(&format!(r#"<script type="module" src="/{secret}/static/page.js">"#)) && !html.contains("\"/static/"), "the files under the secret");
         let script = http.get(format!("{base}/{secret}/static/page.js")).send().await.unwrap();
         assert_eq!(script.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn the_viewer_pages_files_are_revalidated_and_the_page_is_not_kept() {
+        let (network, _events, _commands) = started().await;
+        let (base, secret) = parts(&network);
+        let http = client();
+        let first = http.get(format!("{base}/{secret}/static/page.js")).send().await.unwrap();
+        let tag = first.headers()["etag"].to_str().unwrap().to_string();
+        assert!(tag.starts_with("W/\""), "{tag}");
+        assert_eq!(first.headers()["cache-control"], "no-cache");
+        assert!(!first.bytes().await.unwrap().is_empty());
+        for sent in [tag.clone(), tag.trim_start_matches("W/").to_string(), "*".to_string()] {
+            let again = http.get(format!("{base}/{secret}/static/page.js")).header("If-None-Match", &sent).send().await.unwrap();
+            assert_eq!(again.status(), 304, "{sent}");
+            assert_eq!((again.headers()["etag"].to_str().unwrap(), again.headers()["referrer-policy"].to_str().unwrap()), (tag.as_str(), "no-referrer"));
+            assert!(again.bytes().await.unwrap().is_empty());
+        }
+        let page = http.get(format!("{base}/{secret}")).header("If-None-Match", "*").send().await.unwrap();
+        assert_eq!((page.status().as_u16(), page.headers()["cache-control"].to_str().unwrap()), (200, "no-store"), "the page carries the secret");
+        let wrong: String = secret.chars().rev().collect();
+        let other = http.get(format!("{base}/{wrong}/static/page.js")).header("If-None-Match", "*").send().await.unwrap();
+        assert_eq!(other.status(), 404, "no 304 without the secret");
     }
 
     #[tokio::test]
