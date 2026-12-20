@@ -43,8 +43,9 @@ const COMMANDS = [
   { at: 6.0, line: 'nonsense', reply: 'error unknown command' },
   { at: 6.5, line: 'keyframe', reply: 'ok keyframe' },
 ];
-// From the command to its keyframe, in seconds of stream time (the progress lines are 0.1 s apart and
-// the muxer's clock is a frame or two behind the encoder's).
+// From the command to its keyframe, in seconds of stream time. A command's stream time is the progress
+// line's out_time, the end of the last packet the muxer wrote, so the frame right after it is 0 s
+// later; the progress lines are 0.1 s apart and the muxer is a frame or two behind the encoder.
 const WINDOW = [-0.15, 0.5];
 
 const cpu = (e) => e === 'libopenh264';
@@ -186,7 +187,9 @@ async function run(encoder, commands) {
   let socket = null;
   const server = createServer((s) => {
     socket = s;
-    createInterface({ input: s }).on('line', (line) => replies.push(line));
+    // ffmpeg's exit resets the connection.
+    s.on('error', () => {});
+    createInterface({ input: s }).on('error', () => {}).on('line', (line) => replies.push(line));
   });
   const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
   const child = spawn(ffmpeg, chain(encoder, { control: port, out }), { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -220,7 +223,7 @@ for (const encoder of encoders) {
       assert.equal(r.code, 0, `ffmpeg exited ${r.code}: ${r.errors}`);
       const mkv = readMatroska(r.file);
       const frames = mkv.blocks.map((b) => ({ time: b.time, ...classify(codec, mkv, b) }));
-      const keys = frames.filter((f) => f.start || f.mkvKey);
+      const keys = frames.filter((f) => f.start || f.mkvKey || f.what.startsWith('I (not IDR)'));
       console.log(`-- ${name}: ${frames.length} frames over ${frames.at(-1).time.toFixed(2)} s, ${keys.length} keyframes`);
       for (const k of keys) console.log(`   t=${k.time.toFixed(3)} s  ${k.what}  (muxer key flag: ${k.mkvKey}; SPS/PPS or sequence header in the stream: ${k.inBand})`);
       assert.ok(frames.length > FPS * (RUN_S - 2), 'frames are missing');
@@ -237,10 +240,10 @@ for (const encoder of encoders) {
       for (const c of r.sent) {
         const window = c.line === 'nonsense' ? null : keys.filter((k) => k.time - c.streamTime >= WINDOW[0] && k.time - c.streamTime <= WINDOW[1]);
         if (c.line === 'keyframe') {
-          assert.equal(window.length, 1, `one keyframe after "keyframe" at ${c.streamTime.toFixed(2)} s`);
-          console.log(`   "${c.line}" sent at stream time ${c.streamTime.toFixed(2)} s -> keyframe ${(window[0].time - c.streamTime).toFixed(3)} s later`);
+          assert.equal(window.length, 1, `one keyframe after "keyframe" at ${c.streamTime.toFixed(3)} s`);
+          console.log(`   "${c.line}" sent at stream time ${c.streamTime.toFixed(3)} s -> keyframe ${(window[0].time - c.streamTime).toFixed(3)} s later`);
         } else if (c.line.startsWith('bitrate')) {
-          console.log(`   "${c.line}" sent at stream time ${c.streamTime.toFixed(2)} s -> ${window.length} keyframe${window.length === 1 ? '' : 's'} with it${window.length ? ` (${(window[0].time - c.streamTime).toFixed(3)} s later)` : ''}`);
+          console.log(`   "${c.line}" sent at stream time ${c.streamTime.toFixed(3)} s -> ${window.length} keyframe${window.length === 1 ? '' : 's'} with it${window.length ? ` (${(window[0].time - c.streamTime).toFixed(3)} s later)` : ''}`);
         }
         for (const k of window ?? []) claimed.add(k);
       }
