@@ -1,0 +1,10 @@
+== r1-h264-1v  mode=spike codec=h264 gop=2s 60fps 10000k  wall 30.3s
+cpu over run: ffmpeg 9.7% of one core, str0m-media-spike 5.1% of one core
+ffmpeg tail: bitrate=10174.5kbits/s total_size=43767539 out_time_ms=34413500 dup_frames=0 drop_frames=0 speed=1.01x
+viewer0 chromium joinAt=2s opened@4062ms setup=1361ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f","size":"1920x1080","decoded":1468,"key":13,"dropped":0,"lastNsFps":"59.9","reportedFps":60,"lost":0,"pli":0,"fir":0,"nack":0,"freezes":0,"freezeS":"0.00","jbDelayMs":"19.5"}
+  audio: {"codec":"audio/opus","pkts":1261,"lost":0,"energy":"4.434","level":"0.315","concealed":1308,"total":1204320}
+  pixels: {"mean":74.62543402777759,"stddev":54.330273638080364} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":24.427046,"paused":false}
+  timings(ms): {"offered":"1283","answered":"1339","connected":"1418","firstFrame":"2116"}  firstDecodedAt(run ms): 4882
+server: ingest 10.16 Mbps video, 1244 pkt/s, key starts 34, max keyframe gap 2005 ms, key requests 1
+  peer {"audio_pkts":1261,"bwe_kbps":null,"connect_to_first_video_ms":650,"connected":true,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":102,"skipped_before_key":781,"spec":"CodecSpec { codec: H264, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: Some(true), packetization_mode: Some(1), profile_level_id: Some(4325407), profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":30391}

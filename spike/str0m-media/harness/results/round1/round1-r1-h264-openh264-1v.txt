@@ -1,0 +1,11 @@
+== r1-h264-openh264-1v  mode=spike codec=h264 gop=2s 60fps 10000k  wall 31.1s
+cpu over run: ffmpeg 69.4% of one core, str0m-media-spike 0.8% of one core
+ffmpeg tail: bitrate=2072.6kbits/s total_size=1718614 out_time_ms=6633500 dup_frames=0 drop_frames=0 speed=0.166x
+ffmpeg errs: [libopenh264 @ 00000131a8ebd040] [OpenH264] this = 0x0000013234687b60, Warning:layerId(0) doesn't support profile(578), change to UNSPECIFIC profile | [libopenh264 @ 00000131a8ebd040] [OpenH264] this = 0x0000013234687b60, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.
+viewer0 chromium joinAt=2s opened@9760ms setup=3817ms err=null state=connected
+  video: {"codec":"video/H264","fmtp":"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f","size":"1920x1080","decoded":103,"key":1,"dropped":0,"lastNsFps":"10.7","reportedFps":16,"lost":0,"pli":0,"fir":0,"nack":0,"freezes":5,"freezeS":"2.04","jbDelayMs":"209.9"}
+  audio: {"codec":"audio/opus","pkts":188,"lost":0,"energy":"0.410","level":"0.421","concealed":794024,"total":955200}
+  pixels: {"mean":72.03978587962891,"stddev":54.87038870948563} element: {"videoWidth":1920,"videoHeight":1080,"readyState":4,"currentTime":10.906845,"paused":false}
+  timings(ms): {"offered":"3194","answered":"3477","connected":"3696","firstFrame":"12843"}  firstDecodedAt(run ms): 19614
+server: ingest 0.22 Mbps video, 35 pkt/s, key starts 6, max keyframe gap 12284 ms, key requests 1
+  peer {"audio_pkts":188,"bwe_kbps":null,"connect_to_first_video_ms":9262,"connected":true,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":102,"skipped_before_key":262,"spec":"CodecSpec { codec: H264, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: Some(true), packetization_mode: Some(1), profile_level_id: Some(4325407), profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":252}

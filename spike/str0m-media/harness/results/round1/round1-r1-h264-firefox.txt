@@ -1,0 +1,6 @@
+== r1-h264-firefox  mode=spike codec=h264 gop=2s 60fps 10000k  wall 30.8s
+cpu over run: ffmpeg 12.8% of one core, str0m-media-spike 7.3% of one core
+ffmpeg tail: bitrate=10228.3kbits/s total_size=43896572 out_time_ms=34333500 dup_frames=0 drop_frames=0 speed=   1x
+viewer0 firefox no snapshots
+server: ingest 10.17 Mbps video, 1242 pkt/s, key starts 34, max keyframe gap 2026 ms, key requests 1
+  peer {"audio_pkts":1244,"bwe_kbps":null,"connect_to_first_video_ms":1688,"connected":true,"fir":0,"id":1,"lagged":0,"loss_dropped":0,"pli":0,"pt_video":105,"skipped_before_key":2053,"spec":"CodecSpec { codec: H264, clock_rate: Frequency(90000), channels: None, format: FormatParams { min_p_time: None, stereo: None, sprop_stereo: None, use_inband_fec: None, use_dtx: None, level_asymmetry_allowed: Some(true), packetization_mode: Some(1), profile_level_id: Some(4325407), profile_id: None, profile: None, level_idx: None, tier: None, h265_profile_tier_level: None, h266_profile_tier_level: None, sprop_max_don_diff: None, telephone_event_max: None, octet_align: None, mode_set: None } }","video_pkts":28675}

@@ -82,3 +82,27 @@ loopback with 5 viewers. With `enable_bwe(...)`, 10 Mbps source against a 10 Mbp
 all viewers to 8 fps. Run `r1-h264-5v-bwe20` (round 1) tests whether headroom fixes it.
 
 Not run by the previous session (configs exist, no output): `h264-loss-rtx`, `soak-h264-3v`, `spike-h264-5v-bwe20`.
+
+## Round 1 — the distributed LGPL `ffmpeg.exe` (2026-12-19, 17:15-18:29 local; written up 2026-12-20)
+
+FFmpeg: `ffmpeg.exe` of the `ffmpeg-exe` artifact of Actions run 50501553531, SHA-256
+`8e43e76f7ba37926de76ac7923d6f309eb7c01dd834eac81ea8f86bc6ccfd1eb` = the pin in `app/ffmpeg/ffmpeg.exe.sha256` on `origin/main`
+(8.6 MB, `n9.0.2-22-g46d8f462ee-screen-share`, `--enable-libopenh264`, no libx264/gpl). Spike binary built from commit `63e1cad`
+(the round-0 binary predates the last `main.rs` edit, so round-0 and round-1 server numbers are not strictly the same code).
+MediaMTX baseline: the same `mediamtx.exe` as round 0. Run by `harness/round1.sh` (cfgs `harness/cfg/r1-*.json`);
+digests in `harness/results/round1/`. Raw JSON stayed in `%TEMP%\i74\out\<name>.json` (not committed: 60-570 KB each).
+The batch was stopped by its 2 h background limit after the 8th of 11 configs; `r1-av1-firefox`, `r1-h264-5v-bwe10` and
+`r1-mtx-h264-5v` produced **no output** (not run) in this round.
+
+| Run (file `<name>.json`) | Viewers | Playback measured | Server CPU (of one core) | FFmpeg CPU | Notes |
+|---|---|---|---|---|---|
+| `r1-h264-1v` | Chromium | H.264 60.0 fps, 0 lost, 0 freezes, jb 19.5 ms; Opus level 0.32 | 5.1 % | 9.7 % | ingest 10.16 Mbps |
+| `r1-h265-1v` | Chromium | H.265 59.9 fps, 0 lost, 0 freezes, jb 18.8 ms, 2 frames dropped; Opus ok | 6.9 % | 14.8 % | the harness printed one `page.evaluate: Execution context was destroyed` while opening the page; the viewer still connected and played |
+| `r1-av1-1v` | Chromium | AV1 decoded 1266 frames, 0 lost, 0 freezes, but only **23 fps reported / 45 fps in the last window** | 5.3 % | 11.8 % | **FFmpeg itself ran at `speed=0.868x`, ingest 9.2 Mbps, max keyframe gap 2.8 s**: `av1_nvenc` did not hold 60 fps in this run (round 0 held 1.0x). The fps shortfall is the encoder side, not str0m (0 packets lost, the stream was delivered as it came). Re-run below |
+| `r1-h264-openh264-1v` | Chromium | H.264 (libopenh264, constrained baseline) decoded, but 10.7 fps, 5 freezes | 0.8 % | **69.4 %** | **`libopenh264` cannot encode 1080p60 here: FFmpeg `speed=0.166x`, 0.22 Mbps ingest, 35 pkt/s.** This is the CPU encoder, not str0m. What it shows for the spike: its RTP output is accepted by str0m and decodes in Chromium (PT 102, profile-level-id 42001f). OpenH264 warned `layerId(0) doesn't support profile(578), change to UNSPECIFIC profile` and `bEnableFrameSkip = 0, bitrate can't be controlled ...` |
+| `r1-h264-5v` | 5 Chromium, joining at 2-6 s | all 5: 60.2-60.4 fps, 0 lost, 0 freezes, jb 32-34 ms | **16.4 %** | 13.3 % | first frame after DTLS connected: 0.28, 0.27, 1.67, 0.67, 1.68 s (GOP 2 s) |
+| `r1-h264-5v-bwe20` (str0m BWE on, cap 20 Mbps) | 5 Chromium | **7.3-7.7 fps at every viewer**, jb 122-195 ms | 7.1 % | 12.5 % | str0m's `EgressBitrateEstimate` fell to 1.8-2.5 Mbps (`/stats` `bwe_kbps`), i.e. the estimate, not the cap, set the rate; raising the cap from 10 to 20 Mbps did not help (round 0: 8 fps) |
+| `r1-h264-loss` (2 % loss 6 s at t=12, 10 % 5 s at t=24, on the server's media sends) | 1 Chromium | 59.9 fps at the end, 705 lost, 712 NACK, 0 PLI, 3 freezes totalling **0.67 s** (round 0: 15.3 s, 11 PLI) | 6.6 % | 11.0 % | final code recovers far better than round 0; 0 PLI seen because NACK repair sufficed this time |
+| `r1-h264-firefox` | Firefox headless | H.264 1246 frames, 60 fps, 0 lost, 2 freezes, Opus 1346 pkts (from the page's own reports: `r1-h264-firefox.reports.jsonl`) | 7.3 % | 12.8 % | the harness has no snapshots for Firefox, only these reports |
+
+So with the distributed LGPL FFmpeg the H.264, H.265 and Opus results reproduce round 0's; AV1 reproduces only if the encoder keeps up (re-run below); the CPU encoder is not able to feed 1080p60 at all on this machine (a finding about #75, relevant to the budget of #76: a software-encoded stream will need a much lower resolution/fps).
