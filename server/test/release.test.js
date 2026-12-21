@@ -14,7 +14,7 @@ import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKe
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-// Dummy artifacts as the CI run and MediaMTX's release give them, and a throwaway key, in a fresh folder.
+// Dummy artifacts as the CI run gives them, and a throwaway key, in a fresh folder.
 function setup({ encrypted } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'release test '));
   const { privateKey } = generateKeyPairSync('ed25519');
@@ -31,17 +31,15 @@ function setup({ encrypted } = {}) {
   writeFileSync(join(dir, 'ffmpeg-exe', 'LICENSE.txt'), 'GNU GENERAL PUBLIC LICENSE\n');
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar'), source);
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
-  const mediamtxZip = zip([{ name: 'mediamtx.exe', bytes: Buffer.from('MZ mediamtx') }, { name: 'LICENSE', bytes: Buffer.from('MIT License') }, { name: 'mediamtx.yml', bytes: Buffer.from('logLevel: info') }]);
-  writeFileSync(join(dir, 'mediamtx.zip'), mediamtxZip);
   writeFileSync(join(dir, 'live6ix-open.exe'), `MZ the App ${publicHex(privateKey)} more of it`);
   const opts = {
     app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
-    mediamtxZip: join(dir, 'mediamtx.zip'), version: '1.2.3', work: join(dir, 'work'), upload: false,
+    version: '1.2.3', work: join(dir, 'work'), upload: false,
   };
   const calls = [];
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
-  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source), mediamtxZip: sha256(mediamtxZip) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
+  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
   return { dir, opts, env, calls, asked, source, privateKey, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -331,7 +329,6 @@ test('any hash that differs stops it before signing', async () => {
     ['ffmpeg.exe against its artifact .sha256', (o) => writeFileSync(join(o.ffmpegExe, 'ffmpeg.exe.sha256'), `${'0'.repeat(64)}  ffmpeg.exe\n`), /ffmpeg\.exe is .*ffmpeg\.exe\.sha256/],
     ['ffmpeg.exe against the repo pin', (o, env) => { env.pins.ffmpeg = '1'.repeat(64); }, /app\/ffmpeg\/ffmpeg\.exe\.sha256/],
     ['the source tar', (o) => writeFileSync(join(o.ffmpegSource, 'ffmpeg-source.tar'), 'another source'), /ffmpeg-source\.tar is/],
-    ["MediaMTX's zip", (o, env) => { env.pins.mediamtxZip = '2'.repeat(64); }, /app\/mediamtx\.json/],
   ];
   for (const [what, spoil, message] of cases) {
     const { opts, env, calls, done } = setup();

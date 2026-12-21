@@ -1,7 +1,7 @@
 //! What goes on air (GLOSSARY "On air"): the config, the Audience, the codec the running
 //! transmitter was started with and Auto's wait to switch up. Each event returns the one `Action`
-//! it takes; the session loop (`app.rs`) carries it out with the transmitter and the local
-//! MediaMTX, so nothing here waits, saves or sends.
+//! it takes; the session loop (`app.rs`) carries it out with the transmitter,
+//! so nothing here waits, saves or sends.
 //!
 //! ADR 0001: Auto picks the codec from the Audience, down at once and up only after
 //! `UPGRADE_WAIT`. ADR 0013: a bitrate change becomes a Reconfigure inside the running FFmpeg on an

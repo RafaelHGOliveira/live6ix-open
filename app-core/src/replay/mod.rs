@@ -527,11 +527,25 @@ impl Replay {
 
 /// Reads one FFmpeg run's pipe into its stretch until FFmpeg closes it. Never waits on the buffer for
 /// longer than a push: a reader that fell behind would only make the `fifo` drop packets (RB1).
-pub async fn read_into(mut pipe: impl tokio::io::AsyncRead + Unpin, mut feed: Feed) {
+/// `on_header` gets the Matroska header (everything before the first Cluster, 64 KiB at most) once,
+/// as soon as it is whole: the Tracks hold the video's parameter sets (issue #76).
+pub async fn read_into(mut pipe: impl tokio::io::AsyncRead + Unpin, mut feed: Feed, on_header: impl FnOnce(&[u8])) {
     use tokio::io::AsyncReadExt;
+    const CLUSTER: [u8; 4] = [0x1F, 0x43, 0xB6, 0x75];
+    let mut on_header = Some(on_header);
+    let mut head: Vec<u8> = Vec::new();
     let mut bytes = vec![0u8; 1 << 16];
     while let Ok(n @ 1..) = pipe.read(&mut bytes).await {
         feed.push(&bytes[..n]);
+        if on_header.is_some() {
+            head.extend_from_slice(&bytes[..n]);
+            let end = head.windows(CLUSTER.len()).position(|w| w == CLUSTER).or((head.len() >= 1 << 16).then_some(head.len()));
+            if let Some(end) = end
+                && let Some(call) = on_header.take()
+            {
+                call(&head[..end]);
+            }
+        }
     }
 }
 

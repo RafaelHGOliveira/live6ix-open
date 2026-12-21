@@ -17,7 +17,7 @@ A person watching a Live through its link in a browser, with no app and no accou
 _Avoid_: watcher, client
 
 **App**:
-The Broadcaster's program, `live6ix-open.exe`, with its sibling `ffmpeg.exe` and `mediamtx.exe` in the same folder: it captures, encodes, serves the Viewers and runs the Host page's server.
+The Broadcaster's program, `live6ix-open.exe`, with its sibling `ffmpeg.exe` in the same folder: it captures, encodes, serves the Viewers (the video too, with its own media server) and runs the Host page's server.
 _Avoid_: client, server (for the whole)
 
 **Card**:
@@ -120,7 +120,7 @@ _Avoid_: token, invite, password
 
 ### Releases
 
-**Release zip**: what a GitHub release ships: the App, `ffmpeg.exe`, `mediamtx.exe`, the license, third-party notices and FFmpeg's source pointer. Unsigned.
+**Release zip**: what a GitHub release ships: the App, `ffmpeg.exe`, the license, third-party notices and FFmpeg's source pointer. Unsigned.
 
 **Update manifest**: the Ed25519-signed file, an asset of each release, that names the version and the zip's SHA-256; the App updates only from a manifest that verifies against its embedded key.
 

@@ -8,8 +8,8 @@
 //! sealed with AES-256-GCM under the room key, with a fresh random nonce each time: a relay sees the
 //! tag, the ciphertext and the ephemeral public keys, never the room key, the Link secret, an SDP or
 //! a name. An offer that doesn't open, or names another Link secret, gets no reply. One that does
-//! goes to whoever serves the Punched path (`Asked`): its data-channel offer to the App's own peer
-//! (`crate::channel`), its media offer to MediaMTX's WHEP; both answers go back sealed.
+//! goes to whoever serves the Punched path (`Asked`): its one offer, with a data channel and the
+//! media, to the App's own peer (`crate::channel`, `crate::media`); the answer goes back sealed.
 use crate::local::{random_bytes, same_secret};
 use crate::room::RateLimit;
 use base64::Engine;
@@ -30,8 +30,9 @@ use tokio_tungstenite::tungstenite::Message;
 /// WebRTC signaling over Nostr uses.
 pub const KIND: u64 = 25050;
 /// What the payloads speak (`v`): one published page serves every App release, and a page that
-/// meets an App of another version says so in plain words.
-pub const VERSION: u64 = 1;
+/// meets an App of another version says so in plain words. 2: the one offer carries the data
+/// channel and the media (issue #76); version 1 had a second, media offer with a WHEP token.
+pub const VERSION: u64 = 2;
 /// The single-letter tag the offers carry the room's tag in, which the App subscribes to.
 pub const TAG: &str = "x";
 /// An event's sealed content (LIMITS.md, "The Punched path"): an offer's two SDPs and more fit well
@@ -41,7 +42,7 @@ pub const MAX_CONTENT: usize = 131_072;
 /// addresses, so there is no per-address count. A page's resent offer isn't counted again.
 pub const OFFERS: usize = 120;
 pub const OFFER_WINDOW: Duration = Duration::from_secs(60);
-/// How long an offer waits for the App's peer and MediaMTX before its (empty) answer goes.
+/// How long an offer waits for the App's peer before its (empty) answer goes.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 /// Offers remembered, with their answers, which go again when a page resends the offer.
 const REMEMBERED: usize = 256;
@@ -210,25 +211,18 @@ fn tag_of<'a>(event: &'a Value, name: &str) -> Option<&'a str> {
     event["tags"].as_array()?.iter().find(|t| t[0] == name).and_then(|t| t[1].as_str())
 }
 
-/// A Viewer's offer, opened and checked: its data-channel offer for the App's peer, its media offer
-/// for MediaMTX's WHEP with the WHEP token its data channel's `hello_ok` gave it.
+/// A Viewer's offer, opened and checked: the one offer of its connection, a data channel and the
+/// media in the same SDP, for the App's peer.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Offer {
     pub data: Option<String>,
-    pub media: Option<String>,
-    pub token: String,
 }
 
-/// What goes back: the data-channel answer, and the media answer or the status WHEP refused it with
-/// (the same as the network listener's WHEP route gives). An empty one: nothing could answer.
+/// What goes back: the peer's answer. An empty one: nothing could answer.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Answer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
 }
 
 /// An offer for whoever serves the Punched path; `reply` takes its answer.
@@ -461,8 +455,7 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
                     let _ = done_tx.send((offer_id.to_string(), answer_text(offer_id, &Answer::default())));
                     continue;
                 }
-                let text = |name: &str| payload[name].as_str().map(String::from);
-                let offer = Offer { data: text("data"), media: text("media"), token: text("token").unwrap_or_default() };
+                let offer = Offer { data: payload["data"].as_str().map(String::from) };
                 let (tx, rx) = oneshot::channel();
                 if offers.send(Asked { offer, reply: tx }).is_err() {
                     return;
@@ -524,11 +517,10 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap()
     }
 
-    const DATA_OFFER: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=sctp-port:5000\r\n";
-    const MEDIA_OFFER: &str = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
+    const DATA_OFFER: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=sctp-port:5000\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
 
     fn offer(id: &str, secret: &str) -> Value {
-        json!({ "v": VERSION, "type": "offer", "id": id, "secret": secret, "data": DATA_OFFER, "media": MEDIA_OFFER, "token": "tok" })
+        json!({ "v": VERSION, "type": "offer", "id": id, "secret": secret, "data": DATA_OFFER })
     }
 
     /// What serves the Punched path in these tests: each offer it gets, and an answer of its SDPs.
@@ -539,7 +531,7 @@ mod tests {
         tokio::spawn(async move {
             while let Some(asked) = rx.recv().await {
                 seen.lock().unwrap().push(asked.offer.clone());
-                let _ = asked.reply.send(Answer { data: Some("v=0\r\na=data-answer\r\n".into()), media: Some("v=0\r\na=media-answer\r\n".into()), status: Some(201) });
+                let _ = asked.reply.send(Answer { data: Some("v=0\r\na=data-answer\r\n".into()) });
             }
         });
         (tx, got)
@@ -602,12 +594,12 @@ mod tests {
         let (offers, got) = answering();
         let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.expect("the relay took the subscription");
         let answer = ask(std::slice::from_ref(&relay.url), &key, offer("o1", SECRET), RESEND, WAIT).await.expect("an answer");
-        assert_eq!(answer, json!({ "v": 1, "type": "answer", "id": "o1", "data": "v=0\r\na=data-answer\r\n", "media": "v=0\r\na=media-answer\r\n", "status": 201 }));
-        assert_eq!(got.lock().unwrap().as_slice(), [Offer { data: Some(DATA_OFFER.into()), media: Some(MEDIA_OFFER.into()), token: "tok".into() }]);
+        assert_eq!(answer, json!({ "v": 2, "type": "answer", "id": "o1", "data": "v=0\r\na=data-answer\r\n" }));
+        assert_eq!(got.lock().unwrap().as_slice(), [Offer { data: Some(DATA_OFFER.into()) }]);
         let seen = relay.seen();
         assert!(seen.len() >= 2, "an offer and an answer: {seen:?}");
         for event in &seen {
-            for secret in [key.text().as_str(), SECRET, "v=0", "a=", "sctp", "m=video", "IN IP4", "tok\"", "answer", "offer"] {
+            for secret in [key.text().as_str(), SECRET, "v=0", "a=", "sctp", "m=video", "IN IP4", "answer", "offer"] {
                 assert!(!event.contains(secret), "a relay saw {secret:?} in {event}");
             }
             let event: Value = serde_json::from_str(event).unwrap();
@@ -671,7 +663,7 @@ mod tests {
         let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
         for _ in 0..2 {
             let answer = ask(std::slice::from_ref(&relay.url), &key, offer("same", SECRET), RESEND, WAIT).await.expect("answered");
-            assert_eq!(answer["status"], 201);
+            assert_eq!(answer["data"], "v=0\r\na=data-answer\r\n");
         }
         assert_eq!(got.lock().unwrap().len(), 1);
     }
@@ -682,8 +674,10 @@ mod tests {
         let key = RoomKey::new();
         let (offers, got) = answering();
         let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
-        let newer = json!({ "v": 2, "type": "offer", "id": "o9", "secret": SECRET, "something": "else" });
-        assert_eq!(ask(std::slice::from_ref(&relay.url), &key, newer, RESEND, WAIT).await, Some(json!({ "v": 1, "type": "answer", "id": "o9" })));
+        for (id, v) in [("o9", 3), ("o8", 1)] {
+            let other = json!({ "v": v, "type": "offer", "id": id, "secret": SECRET, "something": "else" });
+            assert_eq!(ask(std::slice::from_ref(&relay.url), &key, other, RESEND, WAIT).await, Some(json!({ "v": 2, "type": "answer", "id": id })), "v{v}: this App's version, and nothing else");
+        }
         assert!(got.lock().unwrap().is_empty());
     }
 }

@@ -217,7 +217,7 @@ fn wire(event: &Event) -> Option<(Option<&'static str>, String)> {
         Event::Bans { .. } => Some("bans"),
         Event::Stats { .. } | Event::ReplayResult { .. } | Event::Chat(_) | Event::Kicked { .. } => None,
         Event::Thumbnail(still) => return preview::to_page(still).map(|m| (None, serde_json::to_string(&m).expect("messages serialize"))),
-        Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::Reader(_) | Event::ToRoom(_) => return None,
+        Event::ClipsFolder { .. } | Event::HostPage { .. } | Event::ToRoom(_) | Event::ParameterSets(_) => return None,
     };
     let mut value = serde_json::to_value(event).expect("events serialize");
     if let Event::State(_) = event {

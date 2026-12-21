@@ -4,7 +4,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only: the Ap
 
 `scripts/release.mjs` does steps 2 to 6, and its `announce` does step 7:
 
-2. fetch the CI-built `ffmpeg.exe` with its Corresponding Source, and the official MediaMTX release;
+2. fetch the CI-built `ffmpeg.exe` with its Corresponding Source;
 3. check every SHA-256;
 4. assemble the Release zip (`scripts/release-zip.mjs`);
 5. sign the Update manifest, `version-windows.json`, into the work folder;
@@ -19,7 +19,7 @@ The zip's `FFMPEG-SOURCE.txt` names the source release and the tar's SHA-256. `f
 
 The script refuses to sign when:
 
-- any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`); MediaMTX's zip against `app/mediamtx.json`;
+- any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`);
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - any file the zip carries differs from what was checked;
 - the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key).
@@ -80,7 +80,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs --app app\target\release\live6ix-open.exe --run <run id> --key <path>\live6ix-update-key.pem
    ```
 
-   It asks for the key's passphrase, downloads both FFmpeg artifacts and MediaMTX, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`. `--mediamtx-zip <zip>` takes MediaMTX's zip already downloaded.
+   It asks for the key's passphrase, downloads both FFmpeg artifacts, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet.
 7. **Announce** it from the repo's root:
@@ -126,6 +126,6 @@ Do this before the first real release, and again whenever this procedure changes
    node -e "const fs=require('fs'),p=require('path');require('http').createServer((q,s)=>fs.createReadStream(p.join(process.argv[1],p.basename(q.url))).on('error',()=>{s.statusCode=404;s.end()}).pipe(s)).listen(8000)" "$t\work"
    ```
 
-   Then open the old App with `$env:SCREEN_SHARE_UPDATES = "http://127.0.0.1:8000"`. The Card offers 0.0.1. **Update** swaps `live6ix-open.exe`, `ffmpeg.exe` and `mediamtx.exe` and restarts. Check that the three files have no Mark of the Web: `Get-Item <file> -Stream Zone.Identifier` finds nothing.
+   Then open the old App with `$env:SCREEN_SHARE_UPDATES = "http://127.0.0.1:8000"`. The Card offers 0.0.1. **Update** swaps `live6ix-open.exe` and `ffmpeg.exe` and restarts. Check that the two files have no Mark of the Web: `Get-Item <file> -Stream Zone.Identifier` finds nothing.
 6. **Delete the draft**: `gh release delete v0.0.1 -R RafaelHGOliveira/live6ix-open --yes`. A draft creates no tag, so no tag is left to delete.
 7. **Throw the test key away**: `Remove-Item -Recurse $t`, then `Remove-Item Env:LIVE6IX_UPDATE_KEY`, and put `app/Cargo.toml`'s version back (`git checkout app/Cargo.toml app/Cargo.lock`). Then rebuild before any real release: an App built with the test key must never ship.

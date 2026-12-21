@@ -9,7 +9,7 @@ export function initialDeclaration(supported) {
   return { supported: [...supported], failed: [], connected: [], slow: [], failedOn: null, failure: null, watching: false };
 }
 
-// Whether a connectWhep error says something about the codec: the offer refused (400, MediaMTX's
+// Whether a connectWhep error says something about the codec: the offer refused (400, the hub's
 // "codecs not supported by client", R3) or an answer this browser can't take (`answer`, tagged by
 // connectWhep). A 404 or 5xx is the path (not ready, restarting), a fetch TypeError the network, and
 // a failure before the offer left (RTCPeerConnection, createOffer) this browser: those are

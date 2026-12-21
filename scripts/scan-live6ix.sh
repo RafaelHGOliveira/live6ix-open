@@ -19,8 +19,8 @@ check() {
 
 # live6ix's VPS and its hosting provider, by host name and ssh alias (not the public donation links).
 check "live6ix host" '(?i)(?<!buymeacoffee\.com/)(?<!ko-fi\.com/)rafaelh9six|hstgr|hostinger|\bsrv1\b'
-# Paths of live6ix's VPS (units, Caddy, MediaMTX's certificate and key, the download folder).
-check "live6ix VPS path" '/(opt|etc|var/lib)/live-(control|discord|mediamtx)\b|/srv/www/live\b|/etc/caddy\b|/etc/virustotal\b|/root/(rollback|upload)-macos\b'
+# Paths of live6ix's VPS (units, Caddy, the media server's certificate and key, the download folder).
+check "live6ix VPS path" '/(opt|etc|var/lib)/live-[a-z]+\b|/srv/www/live\b|/etc/caddy\b|/etc/virustotal\b|/root/(rollback|upload)-macos\b'
 # Paths that point to Rafael's machines (the tests' fake users are ana and Ana).
 check "personal path" '(?i)(\bUsers|/home)(\\\\|\\|/)+(rafa|r(\\\\|\\|/|~|$))'
 # Any certificate or key in PEM: live6ix's pinned certificate, the update signing key, any other.

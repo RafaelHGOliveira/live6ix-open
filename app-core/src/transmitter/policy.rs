@@ -332,6 +332,20 @@ impl StderrTail {
     }
 }
 
+/// Reads `pipe` line by line into `tail` until it closes.
+pub fn drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, tail: std::sync::Arc<std::sync::Mutex<StderrTail>>) -> tokio::task::JoinHandle<()> {
+    use tokio::io::AsyncBufReadExt;
+    tokio::spawn(async move {
+        let Some(pipe) = pipe else { return };
+        let mut reader = tokio::io::BufReader::new(pipe);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+            tail.lock().unwrap().push(String::from_utf8_lossy(&line).trim_end().to_string());
+            line.clear();
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,7 +727,7 @@ mod tests {
 
     #[test]
     fn a_refused_publish_is_ffmpeg_s_failure() {
-        // FFmpeg failing to reach the local MediaMTX is its own error (spec 2026-10-08-direct-mode 3.1).
+        // FFmpeg failing to send to a port is its own error.
         assert_eq!(classify(Some(1), false, "Connection refused"), Ended::Failed("Connection refused".into()));
     }
 }

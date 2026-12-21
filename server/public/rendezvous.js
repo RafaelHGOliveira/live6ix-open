@@ -2,9 +2,10 @@
 // published on GitHub Pages, whose link carries the Link secret and the room key in its fragment.
 // The page signals to the App over several public Nostr relays at once, every payload sealed with
 // AES-256-GCM under the room key (the App's reach/punched.rs speaks the same), and then talks to
-// the App's own peer over a data channel in place of the Viewer socket, and to MediaMTX in place of
-// the WHEP POST. A relay sees the room's tag, the ciphertext and this page's ephemeral public key,
-// never the key, the Link secret, an SDP or a name.
+// the App's own peer, one WebRTC connection that carries both the data channel, in place of the
+// Viewer socket, and the media, in place of the WHEP POST (issue #76). A relay sees the room's tag,
+// the ciphertext and this page's ephemeral public key, never the key, the Link secret, an SDP or a
+// name.
 //
 // Nostr's Schnorr signatures come from noble-secp256k1.js: @noble/secp256k1 3.2.0 (npm), its
 // index.js unchanged, MIT License, Paul Miller (its first line). Its SHA-256 is pinned in
@@ -13,15 +14,16 @@ import { schnorr, utils } from './noble-secp256k1.js';
 
 // Ephemeral events, which relays pass on and never store (reach/punched.rs KIND).
 export const KIND = 25050;
-// What the payloads speak: one published page serves every App release.
-export const VERSION = 1;
+// What the payloads speak: one published page serves every App release. 2: the one offer carries
+// the data channel and the media (issue #76); version 1 sent the media in a second offer.
+export const VERSION = 2;
 // The tag the offers carry the room's tag in.
 export const TAG = 'x';
 // An offer goes again this often until its answer comes (LIMITS.md, "The Punched path"): ephemeral
 // events aren't kept, so a relay that missed it, or an answer sent before this page subscribed, is
 // made up for.
 export const RESEND_MS = 3000;
-// How long the data channel's offer waits for its answer, and then for the channel to open.
+// How long the connection's offer waits for its answer, and then for the channel to open.
 export const ANSWER_MS = 15000;
 export const OPEN_MS = 15000;
 // A relay that dropped is connected again after this.
@@ -29,6 +31,9 @@ export const RECONNECT_MS = 3000;
 // What the page says when the App speaks another version of the payloads: the close code it
 // gives page.js, which shows VIEWER_FINAL's line for it.
 export const VERSION_CODE = 4426;
+// The same, when the App's version is newer than this page's (a page kept in the browser's cache): the
+// Viewer is the one to reload, not the broadcaster to update.
+export const VERSION_NEWER_CODE = 4427;
 const TAG_DOMAIN = 'live6ix rendezvous tag:';
 
 const enc = new TextEncoder();
@@ -219,21 +224,35 @@ const gathered = (pc) => new Promise((ready) => {
 // The Viewer socket's stand-in (page.js `control`): a data channel to the App's peer, the same
 // messages one per data-channel message. The App's final `close` message stands for the socket's
 // close code; a channel that fails or drops is code 1006. onClose(code) returns false when the
-// close is final; otherwise it connects again after `retryDelay(failures)`.
+// close is final; otherwise it connects again after `retryDelay(failures)`. The same connection
+// carries the media: its audio and video m-lines are in the one offer, and `pc()` gives the
+// connection (see `attachMedia`); `onDown(fn)` calls `fn` once when this connection ends, before
+// `onClose`, and gives back what takes `fn` out again.
 export function channelControl(connected, hello, onMessage, onClose, { ice, retryDelay }) {
   let channel = null;
+  let peer = null;
   let failures = 0;
+  const down = new Set();
   async function start() {
     const pc = new RTCPeerConnection({ iceServers: ice });
     const mine = pc.createDataChannel('room');
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.addTransceiver('video', { direction: 'recvonly' });
     channel = mine;
+    peer = pc;
     let over = false;
+    let openTimer = null;
     const end = (code) => {
       if (over) return;
       over = true;
+      clearTimeout(openTimer);
       mine.close();
       pc.close();
       if (channel === mine) channel = null;
+      if (peer === pc) peer = null;
+      // The media went with the connection: the page lets go of it before it hears of the close.
+      for (const fn of [...down]) fn();
+      down.clear();
       if (onClose(code)) setTimeout(start, retryDelay(failures++));
     };
     mine.addEventListener('open', () => mine.send(JSON.stringify({ type: 'hello', ...hello })));
@@ -251,10 +270,10 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
       await pc.setLocalDescription(await pc.createOffer());
       await gathered(pc);
       const answer = await rv.ask({ data: pc.localDescription.sdp });
-      if (answer.v !== VERSION) return end(VERSION_CODE);
+      if (answer.v !== VERSION) return end(answer.v > VERSION ? VERSION_NEWER_CODE : VERSION_CODE);
       if (!answer.data) throw new Error('no data channel');
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.data });
-      setTimeout(() => { if (mine.readyState !== 'open') end(1006); }, OPEN_MS);
+      openTimer = setTimeout(() => { if (mine.readyState !== 'open') end(1006); }, OPEN_MS);
     } catch {
       end(1006);
     }
@@ -263,15 +282,28 @@ export function channelControl(connected, hello, onMessage, onClose, { ice, retr
   return {
     send: (m) => { if (channel?.readyState === 'open') channel.send(JSON.stringify(m)); },
     isOpen: () => channel?.readyState === 'open',
+    pc: () => peer,
+    onDown: (fn) => {
+      down.add(fn);
+      return () => down.delete(fn);
+    },
   };
 }
 
-// The WHEP POST's stand-in (page.js `connectWhep`): the media offer with this socket's WHEP token,
-// over the relays to MediaMTX. The answer, or the status WHEP refused it with, as the POST's.
-export function mediaPost(connected, token) {
-  return async (sdp, signal) => {
-    const answer = await (await connected).ask({ media: sdp, token }, { signal, ms: Infinity });
-    if (answer.v !== VERSION) return { status: 426 };
-    return { status: answer.status ?? 502, sdp: answer.media ?? null, session: null };
-  };
+// The WHEP connection's stand-in (page.js `connectWhep`): the media is on the data channel's own
+// connection, which the App sends it on once this Viewer is in its room past the Name gate (no
+// second connection, no WHEP token). The connection's tracks go into `stream`; close() takes them
+// out and leaves the connection to the data channel. Refused as WHEP's 403 while the connection
+// isn't up (the control's reconnecting), which the page tries again. `onEnd` is called once if the
+// connection ends while attached (a pc's own `close()` fires no event, and the data channel's drop
+// ends it before the page's `failed` listener could see it): the media ends with it, so the page
+// drops it and attaches the next connection's once it is up.
+export function attachMedia(control, stream, onTrack, onEnd = () => {}) {
+  const pc = control.pc();
+  if (!pc || pc.connectionState !== 'connected') throw Object.assign(new Error('the connection is not up'), { status: 403 });
+  const tracks = pc.getReceivers().map((receiver) => receiver.track);
+  for (const track of tracks) stream.addTrack(track);
+  onTrack();
+  const off = control.onDown(onEnd);
+  return { pc, close: () => { off(); for (const track of tracks) stream.removeTrack(track); } };
 }

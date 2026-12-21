@@ -18,7 +18,8 @@ import { foldCard, foldDetails } from './fold.js';
 const $ = (id) => document.getElementById(id);
 // The Rendezvous page (issue #33): the same page built static for GitHub Pages
 // (scripts/build-rendezvous.mjs marks <html data-rendezvous>). Its link carries the Link secret and
-// the room key in the fragment, and rendezvous.js stands in for the Viewer socket and the WHEP POST.
+// the room key in the fragment, and rendezvous.js stands in for the Viewer socket and the WHEP POST:
+// one WebRTC connection to the App carries the data channel and the media.
 const punched = document.documentElement.hasAttribute('data-rendezvous') ? await import('./rendezvous.js') : null;
 const room = punched?.takeFragment() ?? null;
 const id = punched ? room?.secret ?? '' : location.pathname.slice(1);
@@ -153,6 +154,8 @@ const VIEWER_FINAL = {
   4429: 'This live is full: 15 viewers at most. Reload the page later to try again.',
   // The Rendezvous page met an App that speaks another version (rendezvous.js VERSION_CODE).
   4426: 'This live runs another version of Live6ix, which this page can\'t join. Ask the broadcaster to update the app.',
+  // The App's version is newer than this page's (rendezvous.js VERSION_NEWER_CODE): this page is the old one.
+  4427: 'This page is out of date for this live. Reload it (Ctrl+F5) to join.',
 };
 
 // A random id kept in this browser (kick-ban spec 5.1): a ban catches it again after a reload or a
@@ -461,9 +464,13 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
     show(cantReach ? UNREACHABLE_TEXT : 'Connecting…');
     let current = null;
     let error = null;
-    const post = punched ? punched.mediaPost(connected, token) : httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`);
     attempt = new AbortController();
-    try { current = await connectWhep(post, stream, play, ICE_SERVERS, attempt); } catch (e) { error = e; }
+    try {
+      // On the Rendezvous page the media already rides the data channel's connection: nothing to negotiate.
+      // The data channel dropping takes the connection, and so the media, with it: `whep` is let go, or the
+      // next `streaming` would find it set and never attach the new connection's tracks.
+      current = punched ? punched.attachMedia(ctl, stream, play, () => { if (whep === current) stopWhep(); }) : await connectWhep(httpPost(`${whepPath(id)}?token=${encodeURIComponent(token)}`), stream, play, ICE_SERVERS, attempt);
+    } catch (e) { error = e; }
     attempt = null;
     connecting = false;
     if (mine !== epoch || !wanted()) { // the state changed meanwhile: start over for the current one

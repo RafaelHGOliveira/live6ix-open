@@ -1,9 +1,9 @@
-//! The Mapped path (issue #31): the network listener's TCP port and MediaMTX's UDP port mapped on
-//! the router, over UPnP IGD (`AddPortMapping`), then NAT-PMP (RFC 6886), then PCP (RFC 6887, MAP).
+//! The Mapped path (issue #31): the network listener's TCP port and the media hub's UDP port mapped
+//! on the router, over UPnP IGD (`AddPortMapping`), then NAT-PMP (RFC 6886), then PCP (RFC 6887, MAP).
 //! One protocol holds both; a protocol that grants only one has it removed, and the next is tried.
 //!
 //! A mapping counts only when the address the router maps on is the one STUN sees: anything else
-//! is a NAT further out, and the mapping is removed. UDP must keep its port, as MediaMTX advertises
+//! is a NAT further out, and the mapping is removed. UDP must keep its port, as the hub advertises
 //! it; TCP may get another, which the link then carries. Leases are `Settings::lease` and renewed
 //! at half; a router that grants only permanent leases (UPnP's 725) gets one, removed all the same.
 //!
@@ -89,7 +89,7 @@ struct Grant {
     id: String,
 }
 
-/// The mappings (or pinholes) held: TCP for the whole Live, UDP while MediaMTX runs.
+/// The mappings (or pinholes) held: TCP and UDP, for the whole Live.
 pub(super) struct Held {
     way: Way,
     tcp: Grant,
@@ -127,7 +127,7 @@ pub(super) async fn pinhole(g: &Gateways, ports: Ports, ipv6: Ipv6Addr) -> Optio
 async fn try_way(g: &Gateways, way: Way, ports: Ports, public: IpAddr) -> Option<Held> {
     let (tcp, address) = way.add(g, Transport::Tcp, ports.network, None).await?;
     let mut held = Held { way, tcp, udp: None, public, renew_at: None };
-    if address != Some(public) || !held.media(g, true, ports.media_udp).await {
+    if address != Some(public) || !held.map_udp(g, ports.udp).await {
         held.remove(g).await;
         return None;
     }
@@ -169,31 +169,18 @@ impl Held {
         true
     }
 
-    /// MediaMTX's UDP port mapped (`on`) or removed; false when the router refused it.
-    pub async fn media(&mut self, g: &Gateways, on: bool, port: u16) -> bool {
-        match (on, self.udp.take()) {
-            (true, None) => {
-                let Some((grant, _)) = self.way.add(g, Transport::Udp, port, None).await else { return false };
-                let kept = grant.external == port;
-                if kept {
-                    self.udp = Some(grant);
-                } else {
-                    self.way.delete(g, &grant).await;
-                }
-                self.schedule();
-                kept
-            }
-            (true, udp) => {
-                self.udp = udp;
-                true
-            }
-            (false, Some(udp)) => {
-                self.way.delete(g, &udp).await;
-                self.schedule();
-                true
-            }
-            (false, None) => true,
+    /// The media hub's UDP port mapped, on the same port; false when the router refused it or gave
+    /// another (the hub advertises its own).
+    async fn map_udp(&mut self, g: &Gateways, port: u16) -> bool {
+        let Some((grant, _)) = self.way.add(g, Transport::Udp, port, None).await else { return false };
+        let kept = grant.external == port;
+        if kept {
+            self.udp = Some(grant);
+        } else {
+            self.way.delete(g, &grant).await;
         }
+        self.schedule();
+        kept
     }
 
     /// Removes every mapping held.

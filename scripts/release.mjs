@@ -3,19 +3,17 @@
 //
 //   node scripts/release.mjs --app <live6ix-open.exe> --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
-//                            [--mediamtx-zip <zip>] [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish]
-//                            [--attach-manifest]
+//                            [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish] [--attach-manifest]
 //   node scripts/release.mjs announce --version <x.y.z> [--manifest <version-windows.json>]
 //   node scripts/release.mjs public-key --key <update key .pem>
 //
 //  2. Fetches FFmpeg: the `ffmpeg-exe` and `ffmpeg-source` artifacts of a run of
 //     .github/workflows/ffmpeg-windows.yml (`gh run download`), or the folders --ffmpeg-exe and
-//     --ffmpeg-source already hold them. Fetches MediaMTX: app/mediamtx.json's official zip (or
-//     --mediamtx-zip), and takes its mediamtx.exe.
+//     --ffmpeg-source already hold them.
 //  3. Checks every SHA-256: ffmpeg.exe against its artifact's ffmpeg.exe.sha256 and the repo's pin
 //     app/ffmpeg/ffmpeg.exe.sha256, ffmpeg-source.tar against its .sha256 and the repo's pin
-//     app/ffmpeg/ffmpeg-source.tar.sha256 (a placeholder until one is set, which it refuses),
-//     MediaMTX's zip against app/mediamtx.json. Any difference stops here.
+//     app/ffmpeg/ffmpeg-source.tar.sha256 (a placeholder until one is set, which it refuses). Any
+//     difference stops here.
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless every file in it has the hash it was checked
 //     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
@@ -220,7 +218,7 @@ function putManifest(manifest, version, parent, { query }) {
 
 const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-${version}`));
 
-// Steps 2 to 6. `opts`: app, key (path), run or ffmpegExe + ffmpegSource (dirs), mediamtxZip,
+// Steps 2 to 6. `opts`: app, key (path), run or ffmpegExe + ffmpegSource (dirs),
 // version, work, upload (default true), publish, attachManifest. `pins`, `appPublicKey` (the key
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
 // runs gh, `query` runs it for its output (null: not found); `build` assembles the zip.
@@ -230,9 +228,8 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const tag = `v${version}`;
   const work = workDir(version, opts.work);
   mkdirSync(work, { recursive: true });
-  const mediamtxPin = JSON.parse(readFileSync(join(ROOT, 'app', 'mediamtx.json'), 'utf8'));
   const pin = (name) => pinned(readFileSync(join(ROOT, 'app', 'ffmpeg', name), 'utf8'));
-  pins = pins ?? { ffmpeg: pin('ffmpeg.exe.sha256'), source: pin('ffmpeg-source.tar.sha256'), mediamtxZip: mediamtxPin.sha256 };
+  pins = pins ?? { ffmpeg: pin('ffmpeg.exe.sha256'), source: pin('ffmpeg-source.tar.sha256') };
   if (!/^[0-9a-f]{64}$/.test(pins.source)) throw new Error(`app/ffmpeg/ffmpeg-source.tar.sha256 is the ${pins.source === SOURCE_PIN_PLACEHOLDER ? 'placeholder' : `"${pins.source}", not a SHA-256`}: pin the tar of the FFmpeg run first (docs/release.md, step 2)`);
 
   // The key first: no download is worth making with a key the App would refuse.
@@ -258,15 +255,6 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
     [ffmpegExe, ffmpegSource] = [join(ci, 'ffmpeg-exe'), join(ci, 'ffmpeg-source')];
   }
   if (!ffmpegExe || !ffmpegSource) throw new Error('give --run <ffmpeg-windows run id>, or --ffmpeg-exe <dir> and --ffmpeg-source <dir>');
-  let mediamtxZip;
-  if (opts.mediamtxZip) {
-    mediamtxZip = read(opts.mediamtxZip, '--mediamtx-zip');
-  } else {
-    log(`Downloading ${mediamtxPin.url}`);
-    const response = await fetch(mediamtxPin.url);
-    if (!response.ok) throw new Error(`MediaMTX: HTTP ${response.status} from ${mediamtxPin.url}`);
-    mediamtxZip = Buffer.from(await response.arrayBuffer());
-  }
 
   // 3. Check every SHA-256.
   const ffmpeg = read(join(ffmpegExe, 'ffmpeg.exe'), 'ffmpeg.exe');
@@ -276,22 +264,16 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const source = read(sourcePath, 'ffmpeg-source.tar');
   same('ffmpeg-source.tar', sha256(source), pinned(read(`${sourcePath}.sha256`, 'ffmpeg-source.tar.sha256').toString()), 'ffmpeg-source.tar.sha256');
   same('ffmpeg-source.tar', sha256(source), pins.source, 'app/ffmpeg/ffmpeg-source.tar.sha256');
-  same(`MediaMTX's zip`, sha256(mediamtxZip), pins.mediamtxZip, 'app/mediamtx.json');
-  const mediamtx = readZip(mediamtxZip).get('mediamtx.exe');
-  if (!mediamtx) throw new Error("MediaMTX's zip has no mediamtx.exe");
-  const mediamtxPath = join(work, 'mediamtx.exe');
-  writeFileSync(mediamtxPath, mediamtx);
 
   // 4. Assemble.
   const sourceRef = { tag: sourceTag(sha256(source)), sha256: sha256(source) };
-  const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), mediamtx: mediamtxPath, source: sourceRef, version, out: work });
+  const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), source: sourceRef, version, out: work });
 
   // 5. Check what the zip carries, then sign.
   const zip = readFileSync(zipPath);
   const expected = {
     'live6ix-open.exe': sha256(app),
     'ffmpeg.exe': sha256(ffmpeg),
-    'mediamtx.exe': sha256(mediamtx),
     'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
     'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(sourceRef))),
   };
@@ -379,7 +361,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     await release({
       app: arg('--app'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
-      mediamtxZip: arg('--mediamtx-zip'), version: arg('--version'), work: arg('--work'),
+      version: arg('--version'), work: arg('--work'),
       upload: !args.includes('--no-upload'), publish: args.includes('--publish'), attachManifest: args.includes('--attach-manifest'),
     });
   } catch (e) {

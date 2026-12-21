@@ -170,7 +170,7 @@ pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mp
 }
 
 fn printed(event: &Event) -> Option<String> {
-    (!matches!(event, Event::Thumbnail(_) | Event::Reader(_) | Event::ToRoom(_))).then(|| event_line(event))
+    (!matches!(event, Event::Thumbnail(_) | Event::ToRoom(_) | Event::ParameterSets(_))).then(|| event_line(event))
 }
 
 #[cfg(test)]

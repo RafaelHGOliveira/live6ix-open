@@ -1,19 +1,22 @@
 // The Windows e2e of issue #26: the real App, headless, driven over its local control WebSocket the
-// way the Host page drives it. Windows only (real capture, FFmpeg and MediaMTX): it does not run in
+// way the Host page drives it. Windows only (real capture and FFmpeg): it does not run in
 // the Linux suite.
 //
 //   node app/tests/host-page-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later (its WebSocket), a built App (`cargo build` in app/; default
-// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
-// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG, and one monitor. It checks that:
 // - the App prints the Host page's address, on 127.0.0.1, and serves the page there;
 // - the listener refuses the same port on every other address of this PC;
 // - it is a first launch (issue #38): no config.json yet (SCREEN_SHARE_CONFIG names one in a fresh
 //   folder), and Start alone, with nothing configured or answered first, goes on air with the
 //   defaults (the main monitor, Transmit on);
-// - Start goes on air (FFmpeg publishing RTSP to the App's MediaMTX), Pause stops, Resume goes
+// - Start goes on air (FFmpeg sending RTP to the App's media hub), Pause stops, Resume goes
 //   on air again, and End stream tells the page `ended` and quits the App with code 0.
+//
+// E2E_CODEC=h264|h265|av1 puts that codec on air instead of the defaults' (Auto), and checks the
+// state names it.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -27,7 +30,7 @@ const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-op
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 
-// A first launch: an empty folder for config.json (and MediaMTX's config beside it) and the Clips.
+// A first launch: an empty folder for config.json and the Clips.
 const fresh = mkdtempSync(join(tmpdir(), 'live6ix-first-run-'));
 const config = join(fresh, 'config.json');
 const app = spawn(exe, [], {
@@ -88,9 +91,13 @@ try {
   // `transmit` is left out of the state while on (protocol.rs), and the page reads it missing as on.
   assert.deepEqual([first.config.source, first.config.transmit !== false], [{ type: 'monitor', index: 0 }, true], 'the defaults of an empty config');
 
+  // A codec asked for (E2E_CODEC) is configured first; with none, Start alone is the first-launch check.
+  const wanted = process.env.E2E_CODEC;
+  if (wanted) send({ type: 'configure', config: { ...first.config, codec: wanted } });
   send({ type: 'start' });
-  await state('streaming', ON_AIR_MS);
-  console.log('Start: on air, on a first launch, with nothing configured or answered first');
+  const air = await state('streaming', ON_AIR_MS);
+  if (wanted) assert.equal(air.codec, wanted, `${wanted} on air`);
+  console.log(`Start: on air${wanted ? ` as ${wanted}` : ', on a first launch, with nothing configured or answered first'}`);
   send({ type: 'stop' });
   await state('stopped', STEP_MS);
   console.log('Pause: stopped');

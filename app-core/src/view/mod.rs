@@ -383,8 +383,8 @@ mod tests {
     fn a_status_clears_the_warning() {
         let mut v = View::default();
         live(&mut v);
-        v.apply(Event::Warn("21:04 The local MediaMTX stopped: x".into()));
-        assert_eq!(v.warning.as_deref(), Some("21:04 The local MediaMTX stopped: x"));
+        v.apply(Event::Warn("21:04 The bitrate didn't change on the air (x)".into()));
+        assert_eq!(v.warning.as_deref(), Some("21:04 The bitrate didn't change on the air (x)"));
         v.apply(Event::Status { state: StreamState::Stopped, text: "⏸ Paused".into() });
         assert_eq!(v.warning, None);
     }
@@ -393,7 +393,7 @@ mod tests {
     fn an_ok_clears_the_warning() {
         let mut v = View::default();
         live(&mut v);
-        v.apply(Event::Warn("21:04 The local MediaMTX stopped: x".into()));
+        v.apply(Event::Warn("21:04 The bitrate didn't change on the air (x)".into()));
         v.apply(Event::Ok("Viewers changed: switching to H.264".into()));
         assert_eq!(v.warning, None);
         assert_eq!(v.status, "Live", "the status line is untouched");

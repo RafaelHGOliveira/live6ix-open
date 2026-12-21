@@ -7,11 +7,10 @@
 //! and global IPv6. Comparing the WAN address with STUN's tells a public IPv4 from CGNAT or a
 //! double NAT. With a public IPv4 (or a router that wouldn't tell its WAN address while STUN saw
 //! one), the Mapped path (`mapped`, issue #31) maps the App's ports and its link reaches Friends
-//! anywhere; its mappings go on a network change, on `stop` and when the module is dropped, and
-//! MediaMTX's goes while MediaMTX doesn't run (`follow`). Only when the Mapped path failed, a
-//! global IPv6 address gives the IPv6 path (issue #32): the network listener and MediaMTX serve
-//! on IPv6 too, and inbound pinholes for both ports, over UPnP IGDv2 or PCP, go and come back as
-//! the mappings do. Only when neither holds, at least one STUN server answered and at least one
+//! anywhere; its mappings go on a network change, on `stop` and when the module is dropped. Only
+//! when the Mapped path failed, a global IPv6 address gives the IPv6 path (issue #32): the network
+//! listener and the media hub serve on IPv6 too, and inbound pinholes for both ports, over UPnP
+//! IGDv2 or PCP, go and come back as the mappings do. Only when neither holds, at least one STUN server answered and at least one
 //! public Nostr relay took the App's subscription, the Punched path (`punched`, issue #33) gives a
 //! link to the Rendezvous page, the Link secret and this Live's room key in its fragment: the
 //! Viewers signal over the relays and get through by hole punching, which some networks don't
@@ -21,7 +20,7 @@ use crate::control::Event;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -54,16 +53,14 @@ pub const TRY_STEP: &str = "Send the link. If a friend can't connect, ask them t
 /// itself, unless the router grants only permanent ones.
 pub const LEASE: Duration = Duration::from_secs(3600);
 
-/// The App's local ports the Paths open to the internet: the network listener (TCP), MediaMTX's
-/// WebRTC UDP port and the Punched path's data channel (UDP, `channel::Channel`: the second hole it
-/// punches; 0 when none runs, and then the Punched path isn't tried). `ipv6`: whether the network
-/// listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path isn't tried, as its
-/// link would lead nowhere.
+/// The App's local ports the Paths open to the internet: the network listener (TCP) and the media
+/// hub's UDP port (`media::Media::port`), which also carries the Punched path's peers. `ipv6`:
+/// whether the network listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path
+/// isn't tried, as its link would lead nowhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ports {
     pub network: u16,
-    pub media_udp: u16,
-    pub channel: u16,
+    pub udp: u16,
     pub ipv6: bool,
 }
 
@@ -273,9 +270,9 @@ impl State {
     }
 }
 
-/// The address MediaMTX advertises for its UDP port (`webrtcAdditionalHosts`) while a Path holds:
-/// the Mapped path's public IPv4 or the IPv6 path's global address. The MediaMTX started next
-/// reads it (`direct`).
+/// The address the media hub advertises for its UDP port while a Path holds: the Mapped path's
+/// public IPv4 or the IPv6 path's global address. The hub reads it for each new peer
+/// (`media::Settings::public`).
 static ADVERTISED: Mutex<Option<IpAddr>> = Mutex::new(None);
 
 pub fn advertised() -> Option<IpAddr> {
@@ -344,8 +341,6 @@ async fn check(settings: &Settings, lan: Ipv4Addr) -> Checks {
 /// The running module. Drop it or `stop` it: its checks end and its mappings are removed.
 pub struct Reach {
     state: watch::Receiver<State>,
-    /// Whether MediaMTX runs (`follow`): its UDP mapping is held only then.
-    media: Arc<watch::Sender<bool>>,
     quit: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -357,38 +352,23 @@ impl Reach {
         let key = RoomKey::new();
         let mut lan = (settings.lan)();
         let (tx, state) = watch::channel(State::checking());
-        let (media, media_on) = watch::channel(false);
         let (quit, quitting) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut quitting = quitting;
-            let mut media_on = media_on;
             loop {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
                 // `hold` leaves the Reach Checking when it returns for a new network.
-                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting, &mut media_on).await {
+                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting).await {
                     return;
                 }
             }
         });
-        Reach { state, media: Arc::new(media), quit, task }
+        Reach { state, quit, task }
     }
 
     /// The Reach now and each change.
     pub fn state(&self) -> watch::Receiver<State> {
         self.state.clone()
-    }
-
-    /// Follows the session's events: MediaMTX's UDP mapping (or pinhole) goes when MediaMTX stops
-    /// (Pause, End stream: `Event::Reader(None)`) and comes back when one starts. Ends with `events`.
-    pub fn follow(&self, mut events: mpsc::UnboundedReceiver<Event>) -> impl Future<Output = ()> + Send + 'static {
-        let media = self.media.clone();
-        async move {
-            while let Some(event) = events.recv().await {
-                if let Event::Reader(reader) = event {
-                    media.send_replace(reader.is_some());
-                }
-            }
-        }
     }
 
     /// Releases everything: the checks end and the mappings and pinholes are removed.
@@ -417,11 +397,9 @@ fn punched_link(rendezvous: &str, secret: &str, key: &RoomKey) -> String {
 }
 
 /// One network's turn: the checks, the Mapped path, then the IPv6 path when it failed, then the
-/// Punched path when both did; then the mappings or pinholes held (renewed, MediaMTX's following
-/// `media_on`), or the Rendezvous's subscription, until the LAN address moves or the module quits,
-/// and removed. True: quit.
-#[allow(clippy::too_many_arguments)]
-async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>, media_on: &mut watch::Receiver<bool>) -> bool {
+/// Punched path when both did; then the mappings or pinholes held (renewed), or the Rendezvous's
+/// subscription, until the LAN address moves or the module quits, and removed. True: quit.
+async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
@@ -439,22 +417,11 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
         tried.push(Path::Ipv6);
         held = mapped::pinhole(g, ports, ipv6).await;
     }
-    // `map` proved the router grants the UDP port; it stays only while MediaMTX runs, which a new
-    // network's turn (or the launch, before any Start) has already been told.
-    let on = *media_on.borrow_and_update();
-    if let Some(mut h) = held.take() {
-        if h.media(g, on, ports.media_udp).await {
-            held = Some(h);
-        } else {
-            h.remove(g).await;
-        }
-    }
     // Neither holds: the Rendezvous, when STUN saw this PC from outside (the media's hole needs it)
     // and a relay takes the subscription. Hole punching may still fail, which the Reach text says.
     let mut punched = None;
     if held.is_none()
         && checks.stun.is_some()
-        && ports.channel != 0
         && !settings.relays.is_empty()
         && let Some(offers) = &settings.offers
     {
@@ -512,17 +479,6 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
                     }
                 }
             }
-            Ok(()) = media_on.changed() => {
-                let on = *media_on.borrow_and_update();
-                if let Some(mut h) = held.take() {
-                    if h.media(g, on, ports.media_udp).await {
-                        held = Some(h);
-                    } else {
-                        h.remove(g).await;
-                        publish(&held);
-                    }
-                }
-            }
         }
     };
     if let Some(h) = held {
@@ -558,7 +514,7 @@ mod tests {
 
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
     const SECRET: &str = "abcdefghijklmnopqrstuvwxyz";
-    const PORTS: Ports = Ports { network: 8190, media_udp: 8189, channel: 8191, ipv6: true };
+    const PORTS: Ports = Ports { network: 8190, udp: 8189, ipv6: true };
 
     fn lan() -> Ipv4Addr {
         Ipv4Addr::new(192, 168, 1, 20)
@@ -759,7 +715,7 @@ mod tests {
         assert_eq!(state.checks.as_ref().map(|c| c.verdict), Some(Verdict::PublicIpv4));
         mapped(&state);
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "UDP proved then removed (nothing runs MediaMTX), TCP removed on stop");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "UDP mapped with the TCP, both removed on stop");
     }
 
     #[tokio::test]
@@ -851,57 +807,36 @@ mod tests {
         reach.stop().await;
     }
 
-    fn reader(on: bool) -> Event {
-        Event::Reader(on.then(|| crate::direct::Reader { endpoint: crate::direct::Endpoint::new(1, 1, "x"), path: "live".into() }))
-    }
-
     const ADD: &str = "upnp AddPortMapping UDP 8189 3600";
     const DELETE: &str = "upnp DeletePortMapping UDP 8189";
     const TCP_ADD: &str = "upnp AddPortMapping TCP 8190 3600";
     const TCP_DELETE: &str = "upnp DeletePortMapping TCP 8190";
 
     #[tokio::test]
-    async fn pause_removes_mediamtx_s_mapping_a_start_maps_it_again_and_end_stream_removes_both() {
+    async fn the_udp_port_stays_mapped_for_the_whole_run_and_goes_with_the_module() {
         let router = stand_ins::router(PUBLIC, speaks(Some(Grants::All), None, None)).await;
         let reach = on(&router).await;
-        let (events, follow) = mpsc::unbounded_channel();
-        tokio::spawn(reach.follow(follow));
         mapped(&checked(&reach).await);
-        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE], "before any Start, UDP is only proved, then removed");
-        events.send(reader(true)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD]).await;
-        events.send(reader(false)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD, DELETE]).await;
-        mapped(&reach.state().borrow());
-        events.send(reader(true)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD, DELETE, ADD]).await;
-        // End stream: MediaMTX stops, then the App stops the module.
-        events.send(reader(false)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD, DELETE, ADD, DELETE]).await;
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD], "the media hub runs as long as the App: no Start needed");
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, ADD, DELETE, ADD, DELETE, TCP_DELETE], "nothing removed twice");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, ADD, DELETE, TCP_DELETE], "nothing removed twice");
     }
 
-    static PAUSED_MOVE: AtomicU32 = AtomicU32::new(0xc0a8_0114);
+    static MOVED: AtomicU32 = AtomicU32::new(0xc0a8_0114);
 
     #[tokio::test]
-    async fn a_network_change_during_pause_keeps_mediamtx_s_port_closed() {
+    async fn a_network_change_removes_both_mappings_and_the_new_turn_maps_them_again() {
         let router = stand_ins::router(PUBLIC, speaks(Some(Grants::All), None, None)).await;
-        let s = Settings { lan: || Ipv4Addr::from(PAUSED_MOVE.load(Ordering::Relaxed)), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
+        let s = Settings { lan: || Ipv4Addr::from(MOVED.load(Ordering::Relaxed)), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
         let reach = Reach::start(PORTS, SECRET.into(), s);
-        let (events, follow) = mpsc::unbounded_channel();
-        tokio::spawn(reach.follow(follow));
         mapped(&checked(&reach).await);
-        events.send(reader(true)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD]).await;
-        events.send(reader(false)).unwrap();
-        logged(&router, &[ADD, DELETE, ADD, DELETE]).await;
-        PAUSED_MOVE.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
+        MOVED.store(u32::from(Ipv4Addr::new(10, 0, 0, 5)), Ordering::Relaxed);
         let mut state = reach.state();
         tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| s.lan_link() == Some(&format!("http://10.0.0.5:8190/{SECRET}")) && s.checks.is_some())).await.expect("checked again").unwrap();
         reach.stop().await;
-        let turn = [TCP_ADD, ADD, DELETE];
-        assert_eq!(mapping_requests(&router), [&turn[..], &[ADD, DELETE, TCP_DELETE], &turn[..], &[TCP_DELETE]].concat(), "the new turn proves UDP and removes it: MediaMTX is paused");
+        let turn = [TCP_ADD, ADD];
+        let gone = [DELETE, TCP_DELETE];
+        assert_eq!(mapping_requests(&router), [&turn[..], &gone[..], &turn[..], &gone[..]].concat());
     }
 
     static MOVING: AtomicU32 = AtomicU32::new(0xc0a8_0114);
@@ -936,7 +871,7 @@ mod tests {
         let s = Settings { lease: Duration::from_secs(1), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
         let reach = Reach::start(PORTS, SECRET.into(), s);
         mapped(&checked(&reach).await);
-        logged(&router, &["nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1", "nat-pmp map UDP 8189 0", "nat-pmp map TCP 8190 1", "nat-pmp map TCP 8190 1"]).await;
+        logged(&router, &["nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1", "nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1"]).await;
         reach.stop().await;
     }
 
@@ -1088,7 +1023,7 @@ mod tests {
         let state = checked(&reach).await;
         ipv6(&state, &[Path::Mapped, Path::Ipv6]);
         reach.stop().await;
-        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP], "UDP proved then closed (nothing runs MediaMTX), TCP closed on stop");
+        assert_eq!(mapping_requests(&router), [TCP_ADD, PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP], "both pinholes opened, both closed on stop");
     }
 
     #[tokio::test]
@@ -1159,21 +1094,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pause_closes_mediamtx_s_pinhole_a_start_opens_it_again_and_dropping_the_module_closes_both() {
+    async fn both_pinholes_stay_open_for_the_whole_run_and_dropping_the_module_closes_them() {
         let router = stand_ins::router(PUBLIC, Speaks { pinhole: Some(Grants::All), ..Speaks::default() }).await;
         let reach = on6(&router, LEASE).await;
-        let (events, follow) = mpsc::unbounded_channel();
-        tokio::spawn(reach.follow(follow));
         ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
-        events.send(reader(true)).unwrap();
-        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP]).await;
-        events.send(reader(false)).unwrap();
-        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP]).await;
-        events.send(reader(true)).unwrap();
-        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP]).await;
+        assert_eq!(mapping_requests(&router), [PIN_TCP, PIN_UDP]);
         drop(reach);
-        logged(&router, &[PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]).await;
-        assert_eq!(mapping_requests(&router), [PIN_TCP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]);
+        logged(&router, &[PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]).await;
+        assert_eq!(mapping_requests(&router), [PIN_TCP, PIN_UDP, UNPIN_UDP, UNPIN_TCP]);
     }
 
     #[tokio::test]
@@ -1181,7 +1109,7 @@ mod tests {
         let router = stand_ins::router(PUBLIC, Speaks { pinhole: Some(Grants::All), ..Speaks::default() }).await;
         let reach = on6(&router, Duration::from_secs(1)).await;
         ipv6(&checked(&reach).await, &[Path::Mapped, Path::Ipv6]);
-        logged(&router, &["upnp AddPinhole TCP 8190 1", "upnp AddPinhole UDP 8189 1", UNPIN_UDP, "upnp UpdatePinhole TCP 8190 1", "upnp UpdatePinhole TCP 8190 1"]).await;
+        logged(&router, &["upnp AddPinhole TCP 8190 1", "upnp AddPinhole UDP 8189 1", "upnp UpdatePinhole TCP 8190 1", "upnp UpdatePinhole UDP 8189 1"]).await;
         reach.stop().await;
     }
 
@@ -1277,7 +1205,7 @@ mod tests {
         only_lan(&state);
         assert_eq!(state.tried, [Path::Punched], "tried, but no relay took the subscription");
         reach.stop().await;
-        let reach = Reach::start(Ports { channel: 0, ..PORTS }, SECRET.into(), punching(&router, true, vec![stand_ins::relay().await.url]).await);
-        assert!(checked(&reach).await.tried.is_empty(), "no data channel: the Punched path isn't tried");
+        let reach = Reach::start(PORTS, SECRET.into(), Settings { offers: None, ..punching(&router, true, vec![stand_ins::relay().await.url]).await });
+        assert!(checked(&reach).await.tried.is_empty(), "nobody to answer the offers: the Punched path isn't tried");
     }
 }

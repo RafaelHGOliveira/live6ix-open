@@ -2,16 +2,14 @@
 // SHA-256 and the zip's, as sha256sum does.
 //
 //   node scripts/release-zip.mjs --app <live6ix-open.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt>
-//                                --ffmpeg-source <ffmpeg-source.tar> --mediamtx <mediamtx.exe>
-//                                [--version <x.y.z>] [--out <dir>]
+//                                --ffmpeg-source <ffmpeg-source.tar> [--version <x.y.z>] [--out <dir>]
 //
 // --ffmpeg and --ffmpeg-license are the ffmpeg-exe artifact of .github/workflows/ffmpeg-windows.yml,
-// --ffmpeg-source its ffmpeg-source artifact's tar; --mediamtx is the exe of the official release
-// app/mediamtx.json pins. The zip, <dir>/Live6ix-<version>.zip (default build/release, version from
-// app/Cargo.toml), holds exactly ZIP_FILES at its root: the App and its two siblings, the license
-// with its additional permission, the third-party notices, FFmpeg's own LICENSE.txt (its LGPL and
-// the notices of what it links), and a pointer to FFmpeg's Corresponding Source: `ffmpeg-source.tar`
-// on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
+// --ffmpeg-source its ffmpeg-source artifact's tar. The zip, <dir>/Live6ix-<version>.zip (default
+// build/release, version from app/Cargo.toml), holds exactly ZIP_FILES at its root: the App and its
+// sibling, the license with its additional permission, the third-party notices, FFmpeg's own
+// LICENSE.txt (its LGPL and the notices of what it links), and a pointer to FFmpeg's Corresponding
+// Source: `ffmpeg-source.tar` on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
 // artifacts give the same zip, byte for byte (fixed dates). Checking the artifacts' hashes is the
 // release script's (#39).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,7 +21,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const REPO = 'https://github.com/RafaelHGOliveira/live6ix-open';
 
-export const ZIP_FILES = ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
+export const ZIP_FILES = ['live6ix-open.exe', 'ffmpeg.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
 
 export const zipName = (version) => `Live6ix-${version}.zip`;
 
@@ -106,7 +104,7 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
 
 // The zip at <out>/Live6ix-<version>.zip, and each of its files' SHA-256 then its own. `source` is
 // FFmpeg's source release, { tag, sha256 }, for FFMPEG-SOURCE.txt.
-export function assemble({ app, ffmpeg, ffmpegLicense, mediamtx, source, version, out }) {
+export function assemble({ app, ffmpeg, ffmpegLicense, source, version, out }) {
   const read = (path, what) => {
     if (!path) throw new Error(`no ${what}`);
     if (!existsSync(path)) throw new Error(`${what}: ${path} does not exist`);
@@ -115,7 +113,6 @@ export function assemble({ app, ffmpeg, ffmpegLicense, mediamtx, source, version
   const files = {
     'live6ix-open.exe': read(app, '--app (live6ix-open.exe)'),
     'ffmpeg.exe': read(ffmpeg, '--ffmpeg (ffmpeg.exe)'),
-    'mediamtx.exe': read(mediamtx, '--mediamtx (mediamtx.exe)'),
     'LICENSE.md': read(join(ROOT, 'LICENSE.md'), 'LICENSE.md'),
     'ADDITIONAL-PERMISSION.md': read(join(ROOT, 'ADDITIONAL-PERMISSION.md'), 'ADDITIONAL-PERMISSION.md'),
     'THIRD-PARTY-NOTICES.md': read(join(ROOT, 'THIRD-PARTY-NOTICES.md'), 'THIRD-PARTY-NOTICES.md'),
@@ -148,7 +145,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!tar || !existsSync(tar)) throw new Error(`--ffmpeg-source (ffmpeg-source.tar): ${tar ?? 'no ffmpeg-source.tar'} does not exist`);
     const hash = sha256(readFileSync(tar));
     const { path, sums } = assemble({
-      app: arg('--app'), ffmpeg: arg('--ffmpeg'), ffmpegLicense: arg('--ffmpeg-license'), mediamtx: arg('--mediamtx'), version,
+      app: arg('--app'), ffmpeg: arg('--ffmpeg'), ffmpegLicense: arg('--ffmpeg-license'), version,
       source: { tag: sourceTag(hash), sha256: hash },
       out: resolve(arg('--out') ?? join(ROOT, 'build', 'release')),
     });
@@ -156,7 +153,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(`Release zip: ${path}`);
   } catch (e) {
     console.error(`release-zip: ${e.message}`);
-    console.error('usage: node scripts/release-zip.mjs --app <live6ix-open.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt> --ffmpeg-source <ffmpeg-source.tar> --mediamtx <mediamtx.exe> [--version <x.y.z>] [--out <dir>]');
+    console.error('usage: node scripts/release-zip.mjs --app <live6ix-open.exe> --ffmpeg <ffmpeg.exe> --ffmpeg-license <LICENSE.txt> --ffmpeg-source <ffmpeg-source.tar> [--version <x.y.z>] [--out <dir>]');
     process.exit(1);
   }
 }

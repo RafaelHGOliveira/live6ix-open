@@ -1,6 +1,6 @@
 //! The App's network listener (spec "The App's HTTP server", issue #27): on every interface, IPv4
-//! and IPv6 (the IPv6 path, issue #32), it serves the Viewers the Viewer page, WHEP (proxied to
-//! MediaMTX on loopback) and the Viewer socket.
+//! and IPv6 (the IPv6 path, issue #32), it serves the Viewers the Viewer page, WHEP (answered by
+//! the in-process media hub, `media`) and the Viewer socket.
 //!
 //! The link is `http://<address>:<port>/<secret>`. The Link secret is 26 characters of `[a-z2-7]`
 //! (130 bits from the OS's CSPRNG), new for each Live, compared in constant time. Every route sits
@@ -18,7 +18,7 @@
 //! data channel (`channel`, issue #33), which carries the same messages. One room, one limit, one
 //! chat, the same bans and rate limits.
 use crate::control::{Command, Event};
-use crate::direct::{self, Reader};
+use crate::media::{self, Handle};
 use crate::local::{base32, close, not_found, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
 use crate::reports::Report;
@@ -97,8 +97,8 @@ struct Hub {
     sockets: Vec<Socket>,
     /// The Viewers' `state` (`viewer_state`), as last sent.
     state: String,
-    /// Where WHEP goes now; none while no MediaMTX runs.
-    reader: Option<Reader>,
+    /// The media hub WHEP goes to, once it runs (`Network::set_media`).
+    media: Option<Handle>,
     /// What the session was last told (`Command::Room`).
     room: Vec<Declared>,
     /// This Live's bans, oldest first.
@@ -151,7 +151,7 @@ pub(crate) enum Refused {
 impl Network {
     /// Binds every IPv4 interface on `port` (taken: any free port; 0: any), and every IPv6 one on
     /// the same port when it can, and serves until dropped or `end`ed. The session's `events` give
-    /// the Viewers their `state`, WHEP its MediaMTX and the room the Host page's requests; the
+    /// the Viewers their `state`, WHEP its media hub and the room the Host page's requests; the
     /// Viewers' declarations go to the session as `Command::Room`, and what the Host pages hear of
     /// the room as `Command::Chat`, `Bans` and `Kicked`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {
@@ -164,7 +164,7 @@ impl Network {
             next: 0,
             sockets: Vec::new(),
             state: waiting(),
-            reader: None,
+            media: None,
             room: Vec::new(),
             bans: Vec::new(),
             chat: VecDeque::new(),
@@ -212,6 +212,12 @@ impl Network {
     /// The room, for the Punched path's data channel.
     pub fn room(&self) -> Room {
         Room(self.shared.clone())
+    }
+
+    /// The media hub the Viewers' WHEP goes to, and which hears what is on air from the session's
+    /// `state` events. Until it is set, WHEP is 404.
+    pub fn set_media(&self, media: Handle) {
+        self.shared.hub.lock().unwrap().media = Some(media);
     }
 
     /// The link on `ip`.
@@ -294,13 +300,14 @@ impl Room {
         self.0.leave(id);
     }
 
-    /// A media offer with its WHEP token, as the WHEP route takes it.
-    pub async fn whep(&self, token: &str, sdp: String) -> Whep {
-        self.0.whep(token, sdp.into_bytes()).await
+    /// Whether the Viewer is in the room past the Name gate and not removed: what lets the media
+    /// reach its peer (the Punched path's, whose one connection has no WHEP token to prove it).
+    pub(crate) fn admitted(&self, id: u64) -> bool {
+        self.0.hub.lock().unwrap().sockets.iter().any(|socket| socket.id == id && !socket.removed && socket.declared.is_some())
     }
 }
 
-/// What WHEP gave: 201 with MediaMTX's answer and its session, or the status that refused it.
+/// What WHEP gave: 201 with the hub's answer and its session, or the status that refused it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Whep {
     pub status: u16,
@@ -338,6 +345,11 @@ fn viewer_state(state: &protocol::State) -> String {
         (StreamState::Streaming | StreamState::Restarting, _) => r#"{"type":"state","state":"restarting"}"#.into(),
         _ => waiting(),
     }
+}
+
+/// The codec the Viewers' media is: what is streaming now (`viewer_state`'s `streaming`), none otherwise.
+fn on_air(state: &protocol::State) -> Option<protocol::Codec> {
+    state.codec.filter(|_| state.state == StreamState::Streaming)
 }
 
 /// A viewer `hello` (hello-viewer.json): its Browser mark, when it carries one of 1 to 64 characters.
@@ -382,6 +394,11 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
         match event {
             Event::State(state) => {
                 let text = viewer_state(&state);
+                // The hub learns what is on air before any Viewer hears it, so the WHEP offer that
+                // follows a `streaming` finds it (the hub's inbox is in order).
+                if let Some(media) = &hub.media {
+                    media.on_air(on_air(&state));
+                }
                 if text != hub.state {
                     for socket in &hub.sockets {
                         let _ = socket.out.send(Out::Text(text.clone()));
@@ -389,8 +406,12 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
                     hub.state = text;
                 }
             }
-            Event::Reader(reader) => hub.reader = reader,
             Event::ToRoom(request) => shared.to_room(&mut hub, request),
+            Event::ParameterSets(sets) => {
+                if let Some(media) = &hub.media {
+                    media.parameter_sets(sets);
+                }
+            }
             _ => {}
         }
     }
@@ -555,32 +576,31 @@ impl Shared {
             let _ = hub.sockets[i].out.send(Out::Removed(ban));
         }
         let cut: Vec<String> = tabs.iter().flat_map(|t| take_sessions(&mut hub.sessions, t)).collect();
-        cut_sessions(hub.reader.clone(), cut);
+        cut_sessions(hub.media.as_ref(), cut);
         let _ = self.commands.send(Command::Kicked { ids: tabs, name, ban });
         self.changed(hub);
     }
 
-    /// A media offer to MediaMTX's WHEP on loopback with its read secret. No MediaMTX running: 404, as
-    /// a path not ready. Only with the token of an open Viewer past the Name gate, else 403 (the
-    /// page tries again). A Viewer kicked while MediaMTX answered gets its session cut.
+    /// A media offer to the hub. No hub, or nothing on air: 404, as a path not ready. Only with the
+    /// token of an open Viewer past the Name gate, else 403 (the page tries again). A Viewer kicked
+    /// while the hub answered gets its session cut.
     async fn whep(&self, token: &str, sdp: Vec<u8>) -> Whep {
-        let reader = self.hub.lock().unwrap().reader.clone();
-        let Some(reader) = reader else { return Whep::refused(StatusCode::NOT_FOUND) };
+        let media = self.hub.lock().unwrap().media.clone();
+        let Some(media) = media else { return Whep::refused(StatusCode::NOT_FOUND) };
         if self.tab_of(token).is_none() {
             return Whep::refused(StatusCode::FORBIDDEN);
         }
         let Ok(sdp) = String::from_utf8(sdp) else { return Whep::refused(StatusCode::BAD_REQUEST) };
-        let answer = reader.endpoint.offer(&reader.path, sdp).await;
-        match (answer.sdp, answer.session) {
-            (Some(sdp), Some(session)) if answer.status == 201 => {
+        match media.offer(sdp).await {
+            Ok(session) => {
                 let Some(tab) = self.tab_of(token) else {
-                    cut_sessions(Some(reader), vec![session]);
+                    cut_sessions(Some(&media), vec![session.id]);
                     return Whep::refused(StatusCode::FORBIDDEN);
                 };
-                self.record_session(tab, session.clone());
-                Whep { status: 201, sdp: Some(sdp), session: Some(session) }
+                self.record_session(tab, session.id.clone());
+                Whep { status: 201, sdp: Some(session.sdp), session: Some(session.id) }
             }
-            _ => Whep::refused(StatusCode::from_u16(answer.status).ok().filter(|s| s.is_client_error() || s.is_server_error()).unwrap_or(StatusCode::BAD_GATEWAY)),
+            Err(status) => Whep::refused(StatusCode::from_u16(status).ok().filter(|s| s.is_client_error() || s.is_server_error()).unwrap_or(StatusCode::BAD_GATEWAY)),
         }
     }
 
@@ -602,7 +622,7 @@ impl Shared {
         if hub.sessions.len() > MAX_TABS {
             hub.sessions.remove(0);
         }
-        cut_sessions(hub.reader.clone(), cut);
+        cut_sessions(hub.media.as_ref(), cut);
     }
 
     /// A session the page hung up on: nothing left to cut.
@@ -620,14 +640,13 @@ fn take_sessions(by_tab: &mut Vec<(String, Vec<String>)>, tab: &str) -> Vec<Stri
     }
 }
 
-/// Ends these WHEP sessions in MediaMTX, in the background; one it no longer knows is done already.
-fn cut_sessions(reader: Option<Reader>, sessions: Vec<String>) {
-    let Some(reader) = reader.filter(|_| !sessions.is_empty()) else { return };
-    tokio::spawn(async move {
+/// Ends these WHEP sessions in the hub; one it no longer knows is done already.
+fn cut_sessions(media: Option<&Handle>, sessions: Vec<String>) {
+    if let Some(media) = media {
         for session in sessions {
-            reader.endpoint.delete(&reader.path, &session).await;
+            media.close(&session);
         }
-    });
+    }
 }
 
 async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<String>) -> Response {
@@ -651,7 +670,7 @@ async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Pa
     static_file_response(&name, &headers, &[(header::REFERRER_POLICY, "no-referrer")])
 }
 
-/// A Viewer's WHEP offer, to MediaMTX (`Shared::whep`) with the `?token=` of its open Viewer socket;
+/// A Viewer's WHEP offer, to the media hub (`Shared::whep`) with the `?token=` of its open Viewer socket;
 /// the answer comes back with a `Location` under the Link secret. Past the address's signaling
 /// rate, 429.
 async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, uri: Uri, body: Bytes) -> Response {
@@ -670,18 +689,18 @@ async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
     }
 }
 
-/// A Viewer leaving: its WHEP session ends in MediaMTX.
+/// A Viewer leaving: its WHEP session ends in the hub.
 async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path((secret, session)): Path<(String, String)>) -> Response {
-    if !shared.ours(&secret) || !direct::valid_session(&session) {
+    if !shared.ours(&secret) || !media::valid_session(&session) {
         return not_found();
     }
     if !shared.signal(peer.ip()) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let reader = shared.hub.lock().unwrap().reader.clone();
-    let Some(reader) = reader else { return not_found() };
+    let media = shared.hub.lock().unwrap().media.clone();
+    let Some(media) = media else { return not_found() };
     shared.forget_session(&session);
-    reader.endpoint.delete(&reader.path, &session).await;
+    media.close(&session);
     StatusCode::OK.into_response()
 }
 
@@ -962,54 +981,72 @@ mod tests {
         assert!(commands.try_recv().is_err());
     }
 
-    /// WHEP takes only an open Viewer socket's token past the Name gate (issue #28), so a Kick cuts
-    /// the media too: the kicked tab's sessions end in MediaMTX, and its token admits nothing more.
+    /// WHEP takes only an open Viewer socket's token past the Name gate (issue #28), and only while
+    /// the hub has a Stream on air; what the hub refuses comes back as its status.
     #[tokio::test]
-    async fn whep_goes_to_mediamtx_only_while_one_runs_and_with_a_viewers_token() {
-        use crate::platform::testing::{FAKE_WHEP, FAKE_WHEP_SECRET, WHEP_REQUESTS};
+    async fn whep_goes_to_the_hub_only_while_a_stream_is_on_air_and_with_a_viewers_token() {
+        use crate::media::tests::{Offer as ViewerOffer, Wants};
+        use crate::media::{Ingest, Media, Settings};
+        use crate::protocol::Codec;
         let (network, events, mut commands) = started().await;
         let (base, secret) = parts(&network);
         let http = client();
         let (mut ws, token) = viewer_with_token(&network).await;
-        let post = |query: String, body: &'static str| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 404, "no MediaMTX yet");
-        let path = "network-whep-test";
-        events.send(Event::Reader(Some(Reader { endpoint: direct::Endpoint::new(0, *FAKE_WHEP, FAKE_WHEP_SECRET), path: path.into() }))).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "before the Name gate");
+        let post = |query: String, body: String| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
+        assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 404, "no hub yet");
+        let (hub_commands, _heard) = mpsc::unbounded_channel();
+        let ingest = Ingest::bind().unwrap();
+        let ports = ingest.ports();
+        let media = Media::start(Settings::loopback(), ingest, None, hub_commands).unwrap();
+        network.set_media(media.handle());
+        assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 403, "before the Name gate");
         send(&mut ws, &fixture("capabilities")).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(_))));
+        let offer = ViewerOffer::new(Wants::media()).await.sdp;
         for query in ["".to_string(), "?token=".into(), format!("?token={}", &token[1..]), format!("?token=x{}", &token[1..])] {
-            assert_eq!(post(query.clone(), "v=0").await.unwrap().status(), 403, "{query}");
+            assert_eq!(post(query.clone(), offer.clone()).await.unwrap().status(), 403, "{query}");
         }
-        let answer = post(format!("?token={token}"), "v=0 offer").await.unwrap();
+        assert_eq!(post(format!("?token={token}"), offer.clone()).await.unwrap().status(), 404, "nothing on air");
+        media.handle().on_air(Some(Codec::H264));
+        assert_eq!(post(format!("?token={token}"), "not an sdp".into()).await.unwrap().status(), 400, "an offer the hub can't take");
+        let answer = post(format!("?token={token}"), offer.clone()).await.unwrap();
         assert_eq!(answer.status(), 201);
         let location = answer.headers()["location"].to_str().unwrap().to_string();
-        assert!(location.starts_with(&format!("/{secret}/direct/0b1c2d3e-")), "{location}");
-        assert_eq!(answer.text().await.unwrap(), "v=0\r\no=- answer\r\n");
-        assert_eq!(post(format!("?token={token}"), "refuse").await.unwrap().status(), 400, "MediaMTX's refusal, as it is: the codec");
+        assert!(location.starts_with(&format!("/{secret}/direct/")) && crate::media::valid_session(location.rsplit('/').next().unwrap()), "{location}");
+        let sdp = answer.text().await.unwrap();
+        assert!(sdp.contains("m=video") && sdp.contains("H264/90000"), "{sdp}");
         assert_eq!(http.delete(format!("{base}{location}")).send().await.unwrap().status(), 200);
-        let kept = post(format!("?token={token}"), "v=0 kept").await.unwrap();
-        let kept = kept.headers()["location"].to_str().unwrap().rsplit('/').next().unwrap().to_string();
-        let seen = || -> Vec<crate::platform::testing::WhepRequest> { WHEP_REQUESTS.lock().unwrap().iter().filter(|r| r.path.starts_with(&format!("/{path}/"))).cloned().collect() };
-        assert_eq!(seen().iter().map(|r| (r.method.as_str(), r.path.split('/').nth(2).unwrap())).collect::<Vec<_>>(), [("POST", "whep"), ("POST", "whep"), ("DELETE", "whep"), ("POST", "whep")]);
-        assert_eq!(seen()[0].body, "v=0 offer");
-        assert!(seen().iter().all(|r| r.authorization.starts_with("Basic ")), "with MediaMTX's read secret");
-        assert_eq!(seen()[2].path, format!("/{path}/whep/{}", location.rsplit('/').next().unwrap()));
+        assert_eq!(http.delete(format!("{base}/{secret}/direct/../x")).send().await.unwrap().status(), 404, "only a plain session reaches the hub");
 
-        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
-        assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
-        for _ in 0..100 {
-            if seen().len() == 5 {
-                break;
+        // A session left up gets the media, until the Kick cuts it in the hub.
+        use crate::media::tests::{Ffmpeg, key_frame};
+        let live = ViewerOffer::new(Wants::media()).await;
+        let answer = post(format!("?token={token}"), live.sdp.clone()).await.unwrap();
+        assert_eq!(answer.status(), 201);
+        let mut live = live.answered(&answer.text().await.unwrap());
+        live.connected().await;
+        let (mut video, mut audio) = (Ffmpeg::video(ports, 1), Ffmpeg::audio(ports, 2));
+        let mut send_frames = |from_ms: u64| {
+            for (n, payload) in key_frame(Codec::H264).iter().enumerate() {
+                video.send(from_ms, n == 2, payload);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(seen().last().map(|r| (r.method.clone(), r.path.clone())), Some(("DELETE".into(), format!("/{path}/whep/{kept}"))), "the Kick cut the session the page kept");
-        assert_eq!(post(format!("?token={token}"), "v=0").await.unwrap().status(), 403, "and its token admits nothing more");
-        events.send(Event::Reader(None)).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(post(String::new(), "v=0").await.unwrap().status(), 404, "MediaMTX stopped");
+            audio.send(from_ms, false, &[0xfc, 0xff, 0xfe]);
+        };
+        send_frames(0);
+        assert!(!live.packets_for(Duration::from_millis(400)).await.is_empty(), "the media reaches the session before the Kick");
+
+        // A Kick takes the token with it, and its media session in the hub.
+        events_kick(&events);
+        assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
+        assert_eq!(post(format!("?token={token}"), offer).await.unwrap().status(), 403, "and its token admits nothing more");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send_frames(33);
+        send_frames(66);
+        assert!(live.packets_for(Duration::from_millis(400)).await.is_empty(), "nothing reaches the kicked Viewer's session any more");
+    }
+
+    fn events_kick(events: &mpsc::UnboundedSender<Event>) {
+        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
     }
 
     /// Signaling is rate-limited per address (issue #28): WHEP offers and hang-ups and Viewer
@@ -1020,7 +1057,7 @@ mod tests {
         let (base, secret) = parts(&network);
         let http = client();
         for _ in 0..SIGNALING - 1 {
-            assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no MediaMTX: counted all the same");
+            assert_eq!(http.post(format!("{base}/{secret}/direct")).body("v=0").send().await.unwrap().status(), 404, "no hub: counted all the same");
         }
         let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
         send(&mut ws, &fixture("hello-viewer")).await;

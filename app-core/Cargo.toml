@@ -17,8 +17,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "zstd", "rustls-tls-webpki-roots-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# SHA-256 and Ed25519 for the update (auto-update spec 4.4, security-hardening spec 3), the MediaMTX
-# secret (direct) and the Live's names (app); already in the tree through rustls.
+# SHA-256 and Ed25519 for the update (auto-update spec 4.4, security-hardening spec 3) and the
+# random numbers of the Live's names and STUN's request ids; already in the tree through rustls.
 ring = "0.17"
 # The Release zip's deflated entries, for the update (unzip.rs); already in the tree through reqwest.
 flate2 = "1"

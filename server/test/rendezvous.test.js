@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { schnorr } from '../public/noble-secp256k1.js';
-import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, mediaPost, hex } from '../public/rendezvous.js';
+import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, VERSION_NEWER_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
 import { build, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
 import { fixture } from './helpers.js';
 
@@ -124,7 +124,7 @@ test('an offer goes sealed to every relay, and its answer comes back; one relay 
   const rv = rendezvous({ relays: ['wss://down.invalid', 'wss://one.invalid', 'wss://two.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await new Promise((r) => setTimeout(r, 10));
   const answer = await rv.ask({ data: 'v=0 offer' });
-  assert.deepEqual({ ...answer, id: undefined }, { v: 1, type: 'answer', id: undefined, data: 'answer to v=0 offer' });
+  assert.deepEqual({ ...answer, id: undefined }, { v: 2, type: 'answer', id: undefined, data: 'answer to v=0 offer' });
   assert.equal(asked.length, 2, 'both relays up carried it');
   assert.deepEqual(new Set(relays.seen.map((s) => s.url)), new Set(['wss://one.invalid', 'wss://two.invalid']));
   for (const { text } of relays.seen) {
@@ -146,37 +146,141 @@ test('an unanswered offer is sent again until its time runs out, then ends as an
   rv.close();
 });
 
-test('the media offer carries the WHEP token; the answer or the refusal comes back as WHEP\'s', async () => {
+// A fake RTCPeerConnection: what the page builds on it, and what it is given back.
+function fakePeers() {
+  const made = [];
+  class Peer extends EventTarget {
+    constructor(config) {
+      super();
+      Object.assign(this, { config, transceivers: [], iceGatheringState: 'complete', connectionState: 'new', closed: false });
+      made.push(this);
+    }
+    createDataChannel(label) {
+      this.channel = Object.assign(new EventTarget(), { label, readyState: 'connecting', sent: [], send(text) { this.sent.push(text); }, close() { this.readyState = 'closed'; } });
+      return this.channel;
+    }
+    addTransceiver(kind, init) { this.transceivers.push({ kind, ...init }); }
+    async createOffer() { return { type: 'offer', sdp: `v=0 offer ${this.transceivers.map((t) => t.kind).join('+')}` }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription(description) { this.remote = description; }
+    getReceivers() { return this.transceivers.map((t) => ({ track: { kind: t.kind } })); }
+    close() { this.closed = true; }
+  }
+  return { Peer, made };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Waits, up to 2 s, until `done()`: the offers are signed and sealed on the crypto's own time.
+const until = async (done) => { for (let i = 0; i < 400 && !done(); i++) await sleep(5); };
+
+test('one connection carries the data channel and the media: one offer, no second one, no token (issue #76)', async (t) => {
+  const { Peer, made } = fakePeers();
+  globalThis.RTCPeerConnection = Peer;
+  t.after(() => { delete globalThis.RTCPeerConnection; });
   const key = unb64url(KEY);
-  const relays = fakeRelays(app(key, (offer) => (offer.token === 'tok' ? { media: 'v=0 media answer', status: 201 } : { status: 403 })));
+  const asked = [];
+  const relays = fakeRelays(app(key, (offer) => ({ data: `v=0 answer to ${offer.data}` }), asked));
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
-  await new Promise((r) => setTimeout(r, 10));
-  const connected = Promise.resolve(rv);
-  assert.deepEqual(await mediaPost(connected, 'tok')('v=0 media'), { status: 201, sdp: 'v=0 media answer', session: null });
-  assert.deepEqual(await mediaPost(connected, 'other')('v=0 media'), { status: 403, sdp: null, session: null });
-  const controller = new AbortController();
-  const silent = fakeRelays(() => null);
-  const quiet = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, silent.Socket);
-  const pending = mediaPost(Promise.resolve(quiet), 'tok')('v=0', controller.signal).catch((e) => e.name);
-  await new Promise((r) => setTimeout(r, 10));
-  controller.abort();
-  assert.equal(await pending, 'AbortError', 'WHEP\'s deadline ends it');
+  await sleep(10);
+  const closes = [];
+  const control = channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { closes.push(code); return false; }, { ice: [], retryDelay: () => 1000 });
+  await until(() => made[0]?.remote);
+  const [pc] = made;
+  assert.deepEqual(pc.transceivers, [{ kind: 'audio', direction: 'recvonly' }, { kind: 'video', direction: 'recvonly' }], 'the media\'s m-lines are in the data channel\'s offer');
+  assert.equal(pc.channel.label, 'room');
+  assert.deepEqual(asked.map((offer) => ({ v: offer.v, type: offer.type, data: offer.data, media: offer.media, token: offer.token })), [{ v: 2, type: 'offer', data: 'v=0 offer audio+video', media: undefined, token: undefined }], 'one offer, with no WHEP token');
+  assert.deepEqual(pc.remote, { type: 'answer', sdp: 'v=0 answer to v=0 offer audio+video' });
+  assert.equal(control.pc(), pc, 'the media attaches to this connection');
+
+  // The page attaches its media to it, once it is up, as `connectWhep` would have connected.
+  const stream = { tracks: [], addTrack(track) { this.tracks.push(track); }, removeTrack(track) { this.tracks = this.tracks.filter((x) => x !== track); } };
+  let played = 0;
+  assert.throws(() => attachMedia(control, stream, () => played++), { status: 403 }, 'refused as WHEP does while the connection isn\'t up');
+  pc.connectionState = 'connected';
+  const media = attachMedia(control, stream, () => played++);
+  assert.deepEqual(stream.tracks.map((track) => track.kind), ['audio', 'video']);
+  assert.equal(played, 1);
+  assert.equal(media.pc, pc);
+  media.close();
+  assert.deepEqual(stream.tracks, [], 'its tracks go out of the stream');
+  assert.equal(pc.closed, false, 'and the connection stays: it is the data channel\'s');
+
+  // The channel closing ends the connection and tells the page.
+  pc.channel.dispatchEvent(new Event('close'));
+  assert.deepEqual(closes, [1006]);
+  assert.equal(pc.closed, true);
+  assert.equal(control.pc(), null);
+  assert.throws(() => attachMedia(control, stream, () => {}), { status: 403 });
   rv.close();
-  quiet.close();
 });
 
-test('an App of another version: the page says so in plain words', async () => {
+test('the media is let go when its connection ends, and the next connection\'s is attached (issue #76)', async (t) => {
+  const { Peer, made } = fakePeers();
+  globalThis.RTCPeerConnection = Peer;
+  t.after(() => { delete globalThis.RTCPeerConnection; });
   const key = unb64url(KEY);
+  const relays = fakeRelays(app(key, (offer) => ({ data: `v=0 answer to ${offer.data}` }), []));
+  const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
+  await sleep(10);
+  const order = [];
+  const control = channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { order.push(`closed ${code}`); return code !== 4404; }, { ice: [], retryDelay: () => 1 });
+  const stream = { tracks: [], addTrack(track) { this.tracks.push(track); }, removeTrack(track) { this.tracks = this.tracks.filter((x) => x !== track); } };
+
+  // 1. The data channel drops (a failed connection, or the App closing the channel): the page hears of
+  // it before the close, so what it holds of the media is gone when the next `streaming` comes.
+  await until(() => made[0]?.remote);
+  made[0].connectionState = 'connected';
+  attachMedia(control, stream, () => {}, () => order.push('media 1 ended'));
+  made[0].channel.dispatchEvent(new Event('close'));
+  assert.deepEqual(order, ['media 1 ended', 'closed 1006'], 'told once, before the close');
+  made[0].channel.dispatchEvent(new Event('close'));
+  assert.equal(order.length, 2, 'not told again');
+
+  // 2. The page connects again and attaches the new connection's tracks.
+  await until(() => made[1]?.remote);
+  assert.notEqual(made[1], made[0]);
+  made[1].connectionState = 'connected';
+  const second = attachMedia(control, stream, () => {}, () => order.push('media 2 ended'));
+  assert.equal(second.pc, made[1], 'the next connection, not the one that dropped');
+  assert.equal(stream.tracks.length, 4, 'the first connection\'s tracks stay until the page takes them out, the second\'s are in');
+
+  // 3. A close message from the App ends it the same way.
+  made[1].channel.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'close', code: 1000 }) }));
+  assert.deepEqual(order.slice(2), ['media 2 ended', 'closed 1000']);
+
+  // 4. Media the page let go of on purpose isn't told of the end.
+  await until(() => made[2]?.remote);
+  made[2].connectionState = 'connected';
+  const third = attachMedia(control, stream, () => {}, () => order.push('media 3 ended'));
+  third.close();
+  made[2].channel.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'close', code: 4404 }) }));
+  assert.deepEqual(order.slice(4), ['closed 4404'], 'no `media 3 ended`');
+  rv.close();
+});
+
+test('an App of another version: the page says so in plain words', async (t) => {
+  const { Peer, made } = fakePeers();
+  globalThis.RTCPeerConnection = Peer;
+  t.after(() => { delete globalThis.RTCPeerConnection; });
+  const key = unb64url(KEY);
+  // The App's version, as the next offer is answered: an older App first, then a newer one.
+  const apps = [VERSION - 1, VERSION + 1];
   const relays = fakeRelays(async (event) => {
     const offer = await open(key, event.content);
-    return nostrEvent(newSecretKey(), [['p', event.pubkey]], await seal(key, { v: VERSION + 1, type: 'answer', id: offer.id }));
+    return nostrEvent(newSecretKey(), [['p', event.pubkey]], await seal(key, { v: apps.shift(), type: 'answer', id: offer.id }));
   });
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal((await mediaPost(Promise.resolve(rv), 'tok')('v=0')).status, 426);
+  await sleep(10);
+  const closes = [];
+  channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { closes.push(code); return closes.length < 2; }, { ice: [], retryDelay: () => 1 });
+  await until(() => closes.length === 2);
+  assert.deepEqual(closes, [VERSION_CODE, VERSION_NEWER_CODE], 'closed with the codes page.js has a line for: an older App, a newer one');
+  assert.equal(made[0].closed, true);
   const page = readFileSync(new URL('../public/page.js', import.meta.url), 'utf8');
   assert.equal(VERSION_CODE, 4426);
+  assert.equal(VERSION_NEWER_CODE, 4427);
   assert.ok(page.includes("4426: 'This live runs another version of Live6ix, which this page can\\'t join. Ask the broadcaster to update the app.'"), 'page.js has no line for it');
+  assert.ok(page.includes("4427: 'This page is out of date for this live. Reload it (Ctrl+F5) to join.'"), 'page.js has no line for the newer App: it is the page that is old');
   rv.close();
 });
 

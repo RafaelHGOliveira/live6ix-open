@@ -3,10 +3,9 @@
 //! Generic over the OS: everything OS-side comes through `P: Platform` (shared-core spec 4).
 use crate::config;
 use crate::control::{self, Command, Control};
-use crate::direct;
 use crate::hotkey;
 use crate::on_air::{Action, OnAir};
-use crate::platform::{Media, Platform, Slot, Thumbnails, Transmitter};
+use crate::platform::{Platform, Slot, Thumbnails, Transmitter};
 use crate::preview::Still;
 use crate::replay::{self, ClipSource, FfmpegRemux, Folder, Replay};
 use crate::protocol::{HostCount, Inventory, Source, State, StreamConfig, StreamState, Viewer};
@@ -28,58 +27,12 @@ use tokio::time::Instant;
 pub struct Env {
     pub ffmpeg: PathBuf,
     pub config_path: PathBuf,
-    /// The local MediaMTX the Stream is published to (spec 2026-10-08-direct-mode 3.1); none: a
-    /// Start with Transmit on ends in `NO_MEDIAMTX`.
-    pub mediamtx: Option<PathBuf>,
-    /// SCREEN_SHARE_DIRECT_LOOPBACK: UDP on 127.0.0.1 and no STUN (P1, the e2e).
-    pub direct_loopback: bool,
+    /// The media hub's UDP ports on loopback (`media::Ingest::ports`): where a Stream's FFmpeg sends
+    /// its RTP.
+    pub ingest: Publish,
     /// Where Clips go by default, created on the first save: `Videos/Live6ix`. `clips_dir` in
     /// `config.json` replaces it (issue #51).
     pub clips_dir: PathBuf,
-}
-
-/// This run's names for the local MediaMTX: the path FFmpeg publishes to and the token it publishes
-/// with. Fresh for every run of the App, never shown.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Live {
-    pub id: String,
-    pub publish_token: String,
-}
-
-impl Live {
-    /// Random hex from the OS: what `direct::local_config` puts in MediaMTX's YAML needs nothing else.
-    pub fn generate() -> Live {
-        Live { id: random_hex(10), publish_token: random_hex(32) }
-    }
-}
-
-fn random_hex(bytes: usize) -> String {
-    use ring::rand::SecureRandom;
-    let mut b = vec![0u8; bytes];
-    ring::rand::SystemRandom::new().fill(&mut b).expect("random numbers from the OS");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-pub const NO_MEDIAMTX: &str = "MediaMTX is missing next to the App: nothing can go on air.";
-
-/// MediaMTX exits within `DIRECT_EXIT_WINDOW` that end a Stream in an error instead of starting it
-/// over (each restart makes a new transmitter, so its own restart limit never trips).
-const DIRECT_EXITS: usize = 3;
-const DIRECT_EXIT_WINDOW: Duration = Duration::from_secs(60);
-
-/// Records a MediaMTX exit at `now`; true when it is the `DIRECT_EXITS`th within the window.
-fn too_many_exits(exits: &mut Vec<Instant>, now: Instant) -> bool {
-    exits.retain(|t| now.duration_since(*t) < DIRECT_EXIT_WINDOW);
-    exits.push(now);
-    exits.len() >= DIRECT_EXITS
-}
-
-/// MediaMTX's exit with its last output; never, without one.
-async fn direct_exit<P: Platform>(direct: &mut Option<P::Media>) -> String {
-    match direct {
-        Some(d) => d.exited().await,
-        None => std::future::pending().await,
-    }
 }
 
 /// A folder as the headless stdout prints it; `None` past `replay::MAX_FOLDER`, the app's own guard.
@@ -106,10 +59,23 @@ fn keep_clips_folder(config_path: &Path, picked: &Path) -> Result<String, String
     Ok(path)
 }
 
+/// Stops of the media hub within `MEDIA_EXIT_WINDOW` that end a Stream in an error instead of starting it
+/// over (each restart makes a new transmitter, so its own restart limit never trips).
+const MEDIA_EXITS: usize = 3;
+const MEDIA_EXIT_WINDOW: Duration = Duration::from_secs(60);
+
+/// Records a stop of the media hub at `now`; true when it is the `MEDIA_EXITS`th within the window.
+fn too_many_stops(stops: &mut Vec<Instant>, now: Instant) -> bool {
+    stops.retain(|t| now.duration_since(*t) < MEDIA_EXIT_WINDOW);
+    stops.push(now);
+    stops.len() >= MEDIA_EXITS
+}
+
 struct App<'a, P: Platform> {
     env: &'a Env,
     job: Arc<P::Job>,
-    live: Live,
+    /// Recent stops of the media hub (`too_many_stops`).
+    media_stops: Vec<Instant>,
     inventory: Inventory,
     /// The config and what goes on air with it: the decisions this loop carries out.
     on_air: OnAir,
@@ -121,10 +87,6 @@ struct App<'a, P: Platform> {
     transmitter: Option<P::Transmitter>,
     status_tx: mpsc::UnboundedSender<Status>,
     status_rx: mpsc::UnboundedReceiver<Status>,
-    /// The local MediaMTX while a Stream goes to it (spec 2026-10-08-direct-mode 3.1).
-    direct: Option<P::Media>,
-    /// Recent MediaMTX exits while streaming (`too_many_exits`).
-    direct_exits: Vec<Instant>,
     /// The preview's capture (spec 2026-10-09-host-thumbnail 5) and the slot it fills.
     thumbnails: P::Thumbnails,
     thumbs_rx: Slot,
@@ -241,48 +203,6 @@ impl<P: Platform> App<'_, P> {
         }
     }
 
-    /// The local MediaMTX's RTSP port, starting it when needed.
-    async fn ensure_direct(&mut self) -> Result<u16, String> {
-        if let Some(d) = &self.direct {
-            return Ok(d.rtsp_port());
-        }
-        let Some(binary) = self.env.mediamtx.clone() else { return Err(NO_MEDIAMTX.into()) };
-        let dir = self.env.config_path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-        let d = <P::Media as Media<P>>::start(&binary, &dir, &self.live.publish_token, self.env.direct_loopback, &self.job).await?;
-        let port = d.rtsp_port();
-        // The Viewers' WHEP goes to this one now (`network`).
-        let _ = self.events.send(control::Event::Reader(Some(direct::Reader { endpoint: d.endpoint(), path: self.live.id.clone() })));
-        self.direct = Some(d);
-        Ok(port)
-    }
-
-    async fn stop_direct(&mut self) {
-        if let Some(d) = self.direct.take() {
-            let _ = self.events.send(control::Event::Reader(None));
-            d.stop().await;
-        }
-    }
-
-    /// MediaMTX ended by itself: a stream that was on starts over on a new one (spec 6); viewers
-    /// reconnect by themselves.
-    async fn on_direct_exit(&mut self, lines: String) {
-        self.direct = None;
-        let _ = self.events.send(control::Event::Reader(None));
-        let last = lines.lines().last().unwrap_or("no output").to_string();
-        P::ui().warn(&crate::ui_text::mediamtx_stopped(&last));
-        if self.transmitter.is_none() || self.stream.off_air() {
-            return;
-        }
-        if too_many_exits(&mut self.direct_exits, Instant::now()) {
-            self.direct_exits.clear();
-            self.stop_transmitter().await;
-            self.stream.failed(direct::failed(&last));
-            self.report();
-            return;
-        }
-        self.start_stream().await;
-    }
-
     fn running(&self) -> bool {
         self.transmitter.is_some() && !self.stream.off_air()
     }
@@ -310,8 +230,7 @@ impl<P: Platform> App<'_, P> {
         }
     }
 
-    /// Carries out what `on_air` decided; true when it started the stream over (a MediaMTX that
-    /// can't start ends it in an error instead).
+    /// Carries out what `on_air` decided; true when it started the stream over.
     async fn act(&mut self, action: Action) -> bool {
         match action {
             Action::Keep => return false,
@@ -354,29 +273,15 @@ impl<P: Platform> App<'_, P> {
     async fn start_stream(&mut self) {
         self.stop_transmitter().await;
         let mut config = self.on_air.config().clone();
-        // MediaMTX first, FFmpeg publishes to it; Replay only publishes nowhere and needs none.
+        // FFmpeg sends the Stream to the media hub's ports; Replay only sends it nowhere.
         let outputs = Outputs::of(&config);
-        let publish = if outputs.stream {
-            match self.ensure_direct().await {
-                Ok(port) => Some(Publish { rtsp: port }),
-                Err(m) => {
-                    self.stream.failed(m);
-                    self.report();
-                    return;
-                }
-            }
-        } else {
-            self.stop_direct().await;
-            None
-        };
+        let publish = outputs.stream.then_some(self.env.ingest);
         let encoder = self.on_air.start(&self.inventory);
         // `start` follows the table for the codec it picked (an Auto switch): FFmpeg gets that bitrate.
         config.bitrate_kbps = self.on_air.config().bitrate_kbps;
         let settings = Arc::new(Settings {
             ffmpeg: self.env.ffmpeg.clone(),
             stream: publish,
-            id: self.live.id.clone(),
-            token: self.live.publish_token.clone(),
             process_loopback: self.inventory.process_loopback,
             replay: outputs.replay.then(|| ReplayOutput { buffer: self.replay.clone(), source: clip_source(&config.source, &self.inventory) }),
         });
@@ -386,10 +291,26 @@ impl<P: Platform> App<'_, P> {
         self.report();
     }
 
+    /// The media hub stopped by itself and started again (`media::supervise`): warns, and starts a
+    /// Stream that was on over, as the separate media server's exit did (ADR 0006). Too many stops in
+    /// a row end it in an error.
+    async fn on_media_stopped(&mut self, why: &str) {
+        P::ui().warn(&crate::ui_text::media_stopped(why));
+        if self.transmitter.is_none() || self.stream.off_air() {
+            return;
+        }
+        if too_many_stops(&mut self.media_stops, Instant::now()) {
+            self.media_stops.clear();
+            self.stop_transmitter().await;
+            self.stream.status(Status::Error(crate::ui_text::MEDIA_UNSTABLE.into()));
+            self.report();
+            return;
+        }
+        self.start_stream().await;
+    }
+
     async fn stop_stream(&mut self) {
         self.stop_transmitter().await;
-        self.stop_direct().await;
-        self.direct_exits.clear(); // a new stream starts with a clean count
         self.stream.stop();
         self.on_air.stop();
         self.replay.clear();
@@ -496,10 +417,7 @@ impl<P: Platform> App<'_, P> {
         if !self.on_air.config().replay {
             self.replay.clear();
         }
-        if !self.act(action).await && !self.on_air.config().transmit {
-            // MediaMTX runs only while something goes on air (spec 3.1), e.g. after an error.
-            self.stop_direct().await;
-        }
+        self.act(action).await;
         self.follow_hotkey();
     }
 
@@ -558,6 +476,16 @@ impl<P: Platform> App<'_, P> {
             Command::Kicked { ids, name, ban } => {
                 let _ = self.events.send(control::Event::Kicked { ids, name, ban });
             }
+            // A Viewer joined or lost packets (the media hub, coalesced to one a second): the
+            // running FFmpeg makes a keyframe, when it knows how.
+            Command::Keyframe => {
+                if let Some(transmitter) = &self.transmitter {
+                    transmitter.request_keyframe();
+                }
+            }
+            // The hub started again without what was on air: a Stream that was on starts over (its
+            // FFmpeg and the on-air codec tell the new hub); the pages connect again by themselves.
+            Command::MediaStopped(why) => self.on_media_stopped(&why).await,
             // `run_session` ends for it before it gets here.
             Command::Quit => {}
         }
@@ -570,6 +498,11 @@ impl<P: Platform> App<'_, P> {
                 self.follow_air();
                 self.causes.stats(stats.fps, stats.send_wait, Instant::now());
                 let _ = self.events.send(stats_event(encoder, &stats, self.on_air.bitrate_on_air()));
+                return;
+            }
+            // For the media hub, not for the window: the Viewers' keyframes start after these.
+            Status::ParameterSets(sets) => {
+                let _ = self.events.send(control::Event::ParameterSets(sets));
                 return;
             }
             Status::Warnings(w) => self.warnings = w,
@@ -634,7 +567,7 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
     let mut s: App<'_, P> = App {
         env,
         job,
-        live: Live::generate(),
+        media_stops: Vec::new(),
         // This App takes the page's `quit`.
         inventory: Inventory { quit: Some(true), ..inventory },
         on_air: OnAir::new(config),
@@ -644,8 +577,6 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
         transmitter: None,
         status_tx,
         status_rx,
-        direct: None,
-        direct_exits: Vec::new(),
         thumbnails,
         thumbs_rx,
         visible: false,
@@ -683,7 +614,6 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
             Some(()) = s.hotkey_rx.recv() => s.save_replay(),
             Some(st) = s.status_rx.recv() => s.transmitter_status(st).await,
             Ok(()) = s.thumbs_rx.changed() => s.forward_still(),
-            lines = direct_exit::<P>(&mut s.direct) => s.on_direct_exit(lines).await,
             _ = until(s.on_air.upgrade_at()) => s.upgrade().await,
             _ = shutdown.recv() => {
                 // Closed first: lines pushed while the stream stops wait for the next prompt.
@@ -702,7 +632,7 @@ mod tests {
     use super::*;
     use crate::protocol::Codec;
     use crate::on_air::{Heard, Sound};
-    use crate::platform::testing::{FAILING_MEDIAMTX, TEST_UI, TestJob, TestPlatform, TestThumbnails};
+    use crate::platform::testing::{TEST_UI, TestJob, TestPlatform, TestThumbnails};
     use crate::stream::{BOTH_OFF, SOURCE_GONE};
 
     fn fixture(name: &str) -> String {
@@ -713,27 +643,14 @@ mod tests {
         serde_json::from_str(&fixture("inventory")).unwrap()
     }
 
-    /// An env whose MediaMTX is the test platform's (`TestMedia`: it runs nothing).
+    /// An env whose ingest ports are made up: the test platform's transmitter sends nothing to them.
     fn env(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("ss-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        Env {
-            ffmpeg: PathBuf::from("missing-ffmpeg.exe"),
-            config_path: dir.join("config.json"),
-            mediamtx: Some(PathBuf::from("test-mediamtx")),
-            direct_loopback: true,
-            clips_dir: dir.join("clips"),
-        }
+        Env { ffmpeg: PathBuf::from("missing-ffmpeg.exe"), config_path: dir.join("config.json"), ingest: INGEST, clips_dir: dir.join("clips") }
     }
 
-    #[test]
-    fn a_live_s_names_are_fresh_and_fit_mediamtx_s_config() {
-        let (a, b) = (Live::generate(), Live::generate());
-        assert_ne!(a, b);
-        for name in [&a.id, &a.publish_token] {
-            assert!(!name.is_empty() && name.len() <= 64 && name.bytes().all(|c| c.is_ascii_hexdigit()), "{name}");
-        }
-    }
+    const INGEST: Publish = Publish { video: 40_001, audio: 40_002 };
 
     #[tokio::test]
     async fn replay_at_start_reaches_the_transmitter_and_off_gives_todays_chain() {
@@ -791,16 +708,14 @@ mod tests {
 
     #[tokio::test]
     async fn replay_only_reports_replay_and_publishes_nothing() {
-        let mut env = env("replay-only");
-        // No MediaMTX in this env: a Stream would end in an error, Replay only needs none.
-        env.mediamtx = None;
+        let env = env("replay-only");
         let mut s = session(&env);
         let only = StreamConfig { replay: true, transmit: false, ..s.on_air.config().clone() };
         s.command(Command::Configure(only.clone())).await;
         s.command(Command::Start).await;
         assert_eq!(s.stream.message(), None);
         assert!(s.transmitter.as_ref().unwrap().replay, "the buffer's pipe");
-        assert_eq!((s.transmitter.as_ref().unwrap().stream, s.direct.is_none()), (None, true), "no MediaMTX, nothing published");
+        assert_eq!(s.transmitter.as_ref().unwrap().stream, None, "nothing is sent to the media hub");
         assert_eq!(s.snapshot().state, StreamState::Replay, "not `restarting` for the Viewers while it starts");
         s.on_status(Status::Streaming(Codec::Av1));
         assert_eq!(s.snapshot().state, StreamState::Replay, "nor `streaming`");
@@ -821,9 +736,8 @@ mod tests {
         s.command(Command::Start).await;
         s.on_status(Status::Streaming(Codec::Av1));
         s.command(Command::Configure(StreamConfig { transmit: true, ..only })).await;
-        assert_eq!(s.job.stops.load(Ordering::Relaxed), 1, "a new FFmpeg, with the RTSP destination");
-        let rtsp = s.direct.as_ref().expect("MediaMTX started for it").rtsp;
-        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(Publish { rtsp }));
+        assert_eq!(s.job.stops.load(Ordering::Relaxed), 1, "a new FFmpeg, with the hub's ports");
+        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(INGEST));
         assert!(s.transmitter.as_ref().unwrap().replay, "and the buffer's pipe still");
         assert_eq!(s.snapshot().state, StreamState::Restarting);
         s.on_status(Status::Streaming(Codec::Av1));
@@ -1187,7 +1101,6 @@ mod tests {
     /// (the clock faked); "N watching" and the End reach the Viewer that stays.
     #[tokio::test]
     async fn viewers_on_the_lan_watch_behind_the_link_secret_and_auto_follows_their_codecs() {
-        use crate::platform::testing::WHEP_REQUESTS;
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1198,6 +1111,9 @@ mod tests {
         tokio::spawn(control::fan_out(session_events, vec![to_local, to_network, to_test]));
         let _local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
         let network = crate::network::Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+        // The media hub, on loopback: the App answers a Viewer's WHEP with it once a Stream is on air.
+        let media = crate::media::Media::start(crate::media::Settings::loopback(), crate::media::Ingest::bind().unwrap(), Some(network.room()), commands_tx.clone()).unwrap();
+        network.set_media(media.handle());
         let link = network.link_on(std::net::Ipv4Addr::LOCALHOST.into());
         let (base, secret) = link.rsplit_once('/').unwrap();
         let wrong: String = secret.chars().rev().collect();
@@ -1242,24 +1158,22 @@ mod tests {
             for url in [format!("{ws_base}/api/ws/{wrong}"), format!("{ws_base}/api/ws/"), format!("{ws_base}/api/ws/{}", &secret[..20])] {
                 assert!(tokio_tungstenite::connect_async(url.clone()).await.is_err(), "{url}: no socket");
             }
-            assert_eq!(offer(format!("/{secret}/direct")).await.unwrap().status(), 404, "nothing on air yet");
+            assert_eq!(offer(format!("/{secret}/direct")).await.unwrap().status(), 403, "no Viewer's token");
             commands_tx.send(Command::Start).unwrap();
             state_event(&mut seen, StreamState::Restarting).await;
             assert_eq!(*job.codecs.lock().unwrap(), [Codec::Av1], "Auto, nobody watching: the best the GPU passed");
             for path in [format!("/{wrong}/direct"), "/direct".into(), "//direct".into()] {
                 assert_eq!(offer(path.clone()).await.unwrap().status(), 404, "{path}");
             }
-            let whep = |r: &&crate::platform::testing::WhepRequest| r.body == "v=0 app-boundary-offer";
-            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 0, "no offer without the secret reached MediaMTX");
             assert_eq!(offer(format!("/{secret}/direct?token=")).await.unwrap().status(), 403, "the right secret, but no Viewer's token");
 
             let mut stays = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["av1","h265","h264"]"#, "Bia").await;
             let token = until(&mut stays, |m| m["type"] == "hello_ok").await["token"].as_str().unwrap().to_string();
             until(&mut stays, |m| m["type"] == "count" && m["watching"] == 1).await;
+            // Past the secret and the token the hub answers: with nothing on air yet (this FFmpeg
+            // reports nothing), 404, the same as before the Start. The 201 is `media`'s own test.
             let answer = offer(format!("/{secret}/direct?token={token}")).await.unwrap();
-            assert_eq!(answer.status(), 201, "the right secret and a Viewer's token: MediaMTX's answer");
-            assert!(answer.headers()["location"].to_str().unwrap().starts_with(&format!("/{secret}/direct/")));
-            assert_eq!(WHEP_REQUESTS.lock().unwrap().iter().filter(whep).count(), 1);
+            assert_eq!(answer.status(), 404, "the right secret and a Viewer's token: the hub's answer, no stream yet");
             assert_eq!(host_count(&mut seen, 1).await.advice.best_common, Some(Codec::Av1));
             assert_eq!(job.codecs.lock().unwrap().len(), 1, "a Viewer that decodes everything changes nothing");
             let mut leaves = viewer(format!("{ws_base}/api/ws/{secret}"), r#"["h264"]"#, "Ana").await;
@@ -1624,7 +1538,7 @@ mod tests {
         let s = App {
             env,
             job,
-            live: Live { id: "abcdefghij".into(), publish_token: "t".into() },
+            media_stops: Vec::new(),
             inventory,
             on_air: OnAir::new(config),
             stream: Stream::default(),
@@ -1633,8 +1547,6 @@ mod tests {
             transmitter: None,
             status_tx,
             status_rx,
-            direct: None,
-            direct_exits: Vec::new(),
             thumbnails,
             thumbs_rx,
             visible: false,
@@ -1655,112 +1567,38 @@ mod tests {
         (s, seen)
     }
 
-    #[test]
-    fn three_mediamtx_exits_within_a_minute_are_too_many() {
-        let t0 = Instant::now();
-        let mut exits = Vec::new();
-        assert!(!too_many_exits(&mut exits, t0));
-        assert!(!too_many_exits(&mut exits, t0 + Duration::from_secs(61)), "the first one is out of the window");
-        assert!(!too_many_exits(&mut exits, t0 + Duration::from_secs(70)));
-        assert!(too_many_exits(&mut exits, t0 + Duration::from_secs(80)));
-    }
-
     #[tokio::test]
-    async fn a_start_publishes_to_the_local_mediamtx_with_the_live_s_token() {
-        let env = env("direct-start");
+    async fn a_start_sends_the_stream_to_the_media_hubs_ports() {
+        let env = env("ingest-start");
         let mut s = session(&env);
         s.command(Command::Start).await;
-        let media = s.direct.as_ref().expect("MediaMTX before FFmpeg");
-        assert_eq!(media.token, "t");
-        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(Publish { rtsp: media.rtsp }));
-        s.stop_stream().await;
-        assert!(s.direct.is_none(), "Stop stops it");
-    }
-
-    #[tokio::test]
-    async fn a_mediamtx_that_keeps_dying_ends_the_stream_in_an_error() {
-        let env = env("direct-dying");
-        let mut s = session(&env);
-        s.command(Command::Start).await;
-        s.on_direct_exit("starting\nfirst".into()).await;
-        s.on_direct_exit("starting\nsecond".into()).await;
-        assert_eq!(s.stream.state(), StreamState::Restarting, "the first two start the stream over");
-        assert!(s.transmitter.is_some() && s.direct.is_some(), "on a new MediaMTX");
-        s.on_direct_exit("starting\nlast line".into()).await;
-        assert_eq!((s.stream.state(), s.stream.message()), (StreamState::Error, Some("MediaMTX failed: last line")));
-        assert!(s.transmitter.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_stop_starts_the_mediamtx_exit_count_over() {
-        let env = env("direct-exits-reset");
-        let mut s = session(&env);
-        s.command(Command::Start).await;
-        s.on_direct_exit("first".into()).await;
-        s.on_direct_exit("second".into()).await;
-        s.command(Command::Stop).await;
-        s.command(Command::Start).await;
-        s.on_direct_exit("third".into()).await;
-        assert_eq!(s.stream.state(), StreamState::Restarting, "the exits before the Stop don't count");
+        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(INGEST));
         s.stop_stream().await;
     }
 
     #[tokio::test]
-    async fn replay_only_chosen_while_not_streaming_stops_the_local_mediamtx() {
-        let env = env("direct-error");
+    async fn a_restart_goes_to_the_same_ports() {
+        let env = env("ingest-restart");
         let mut s = session(&env);
         s.command(Command::Start).await;
-        s.on_status(Status::Error("boom".into()));
-        assert!(s.direct.is_some(), "an error keeps it");
-        s.command(Command::Configure(StreamConfig { transmit: false, replay: true, ..s.on_air.config().clone() })).await;
-        assert!(s.direct.is_none(), "MediaMTX runs only while something goes on air");
-        assert_eq!(s.stream.state(), StreamState::Error, "nothing restarted");
-        s.stop_stream().await;
-    }
-
-    #[tokio::test]
-    async fn without_mediamtx_or_when_it_fails_a_start_is_an_error() {
-        let mut env = env("direct-missing");
-        env.mediamtx = None;
-        let mut s = session(&env);
-        s.command(Command::Start).await;
-        assert_eq!((s.stream.state(), s.stream.message()), (StreamState::Error, Some(NO_MEDIAMTX)));
-        assert!(s.transmitter.is_none());
-        let mut env = self::env("direct-failing");
-        env.mediamtx = Some(PathBuf::from(FAILING_MEDIAMTX));
-        let mut s = session(&env);
-        s.command(Command::Start).await;
-        assert_eq!((s.stream.state(), s.stream.message()), (StreamState::Error, Some("MediaMTX failed: test")));
-        assert!(s.transmitter.is_none() && s.direct.is_none());
-    }
-
-    #[tokio::test]
-    async fn transmit_off_on_the_air_stops_the_local_mediamtx_and_on_starts_one() {
-        let env = env("direct-switch");
-        let mut s = session(&env);
-        let on = StreamConfig { replay: true, ..s.on_air.config().clone() };
-        s.command(Command::Configure(on.clone())).await;
-        s.command(Command::Start).await;
-        assert!(s.direct.is_some());
-        s.command(Command::Configure(StreamConfig { transmit: false, ..on.clone() })).await;
-        assert!(s.direct.is_none(), "Replay only stops it with the old FFmpeg");
-        s.command(Command::Configure(on)).await;
-        assert!(s.direct.is_some(), "Transmit on again starts one");
-        s.stop_stream().await;
-    }
-
-    #[tokio::test]
-    async fn a_restart_keeps_the_same_mediamtx() {
-        let env = env("direct-restart");
-        let mut s = session(&env);
-        s.command(Command::Start).await;
-        let rtsp = s.direct.as_ref().unwrap().rtsp;
         s.on_status(Status::Streaming(Codec::Av1));
         assert!(s.act(Action::Switch(Codec::H264)).await);
         assert_eq!(s.stream.state(), StreamState::Restarting, "the transmitter was started over");
-        assert_eq!(s.direct.as_ref().expect("kept").rtsp, rtsp, "the same MediaMTX, not a new one");
-        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(Publish { rtsp }));
+        assert_eq!(s.transmitter.as_ref().unwrap().stream, Some(INGEST), "the hub's ports don't change");
         assert_eq!(s.transmitter.as_ref().unwrap().bitrate_kbps, s.on_air.config().bitrate_kbps, "at the bitrate on the page");
+        s.stop_stream().await;
+    }
+
+    #[tokio::test]
+    async fn the_hubs_keyframe_requests_reach_the_running_transmitter_and_only_it() {
+        let env = env("keyframe");
+        let mut s = session(&env);
+        s.command(Command::Keyframe).await;
+        s.command(Command::Start).await;
+        assert_eq!(s.transmitter.as_ref().unwrap().keyframes.load(Ordering::Relaxed), 0, "none was running for the first one");
+        s.command(Command::Keyframe).await;
+        s.command(Command::Keyframe).await;
+        assert_eq!(s.transmitter.as_ref().unwrap().keyframes.load(Ordering::Relaxed), 2);
         s.stop_stream().await;
     }
 
@@ -2002,6 +1840,41 @@ mod tests {
         assert_eq!(s.stream.state(), StreamState::Restarting, "the encoder is off the set for the rest of the session");
         assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "and never asked again");
         s.stop_stream().await;
+    }
+
+    #[test]
+    fn three_stops_of_the_media_hub_within_a_minute_are_too_many() {
+        let t0 = Instant::now();
+        let mut stops = Vec::new();
+        assert!(!too_many_stops(&mut stops, t0));
+        assert!(!too_many_stops(&mut stops, t0 + Duration::from_secs(61)), "the first one is out of the window");
+        assert!(!too_many_stops(&mut stops, t0 + Duration::from_secs(70)));
+        assert!(too_many_stops(&mut stops, t0 + Duration::from_secs(80)));
+    }
+
+    #[tokio::test]
+    async fn a_stop_of_the_media_hub_warns_starts_the_stream_over_and_three_in_a_minute_end_it() {
+        let env = env("media-stopped");
+        let mut s = session(&env);
+        let warned = |why: &str| TEST_UI.lines.lock().unwrap().iter().any(|l| l.contains(&crate::ui_text::media_stopped(why)));
+        // Off air: the warning, and nothing to start over.
+        s.command(Command::MediaStopped("idle".into())).await;
+        assert!(warned("idle") && s.transmitter.is_none());
+
+        s.command(Command::Start).await;
+        s.on_status(Status::Streaming(Codec::Av1));
+        assert_eq!(s.stream.state(), StreamState::Streaming);
+        s.command(Command::MediaStopped("first".into())).await;
+        assert!(warned("first"), "one line says what stopped");
+        assert_eq!(s.stream.state(), StreamState::Restarting, "the Stream started over, so the new hub hears what is on air");
+        s.on_status(Status::Streaming(Codec::Av1));
+        s.command(Command::MediaStopped("second".into())).await;
+        assert_eq!(s.stream.state(), StreamState::Restarting);
+        s.on_status(Status::Streaming(Codec::Av1));
+        s.command(Command::MediaStopped("third".into())).await;
+        assert_eq!(s.stream.state(), StreamState::Error, "again and again: an error, not a restart loop");
+        assert_eq!(s.stream.message(), Some(crate::ui_text::MEDIA_UNSTABLE));
+        assert!(s.transmitter.is_none());
     }
 
     #[tokio::test]

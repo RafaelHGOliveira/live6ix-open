@@ -1,12 +1,12 @@
 // The Windows e2e of issue #27: the real App, headless, and headless Chromium Viewers on its network
-// listener. Windows only (real capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
+// listener. Windows only (real capture and FFmpeg): it does not run in the Linux suite.
 //
 //   npm install --no-save playwright && npx playwright install chromium
 //   node app/tests/viewer-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
-// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
-// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. It checks that:
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG, and one monitor. It checks that:
 // - the App's checked Reach holds the viewer link on this PC's LAN address, and nothing answers without the
 //   Link secret or with a wrong one;
 // - a Viewer watches with under a second of delay in its jitter buffer, a proxy for sub-second
@@ -16,7 +16,15 @@
 // - the Host page's count says 2 watching;
 // - a Restart (720p) reconnects the player by itself;
 // - End stream shows the End screen.
+//
+// E2E_CODEC=h264|h265|av1 asks for that codec instead of Auto's, and checks it is what plays.
+// E2E_REPLAY=1 turns Replay on. E2E_GOP=<1-10> sets the keyframe interval (Advanced), so the time
+// Viewer 2 takes to play once it joins mid-stream shows whether FFmpeg made it a keyframe on request
+// (the `keyframe` command) or it waited for the GOP's.
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -26,8 +34,10 @@ const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-op
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
 
+// The App's config and its Clips in a folder of this run's: the Broadcaster's own are never touched.
+const dir = mkdtempSync(join(tmpdir(), 'viewer-e2e-'));
 const app = spawn(exe, [], {
-  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1' },
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: join(dir, 'config.json'), SCREEN_SHARE_CLIPS: join(dir, 'clips') },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));
@@ -48,13 +58,18 @@ const within = (ms, promise, what) => Promise.race([promise, new Promise((_, rej
 async function hostSocket(url) {
   const ws = new WebSocket(`ws://${url.host}/api/ws/${url.pathname.slice(1)}`);
   const waiting = [];
+  const latest = {};
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
+    latest[m.type] = m;
+    if (process.env.E2E_DEBUG && ['count', 'viewers', 'state'].includes(m.type)) console.log(JSON.stringify(m).slice(0, 300));
     for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
   });
   await within(STEP_MS, new Promise((resolve) => ws.addEventListener('open', resolve)), 'socket open');
   const next = (test, ms, what) => within(ms, new Promise((resolve) => waiting.push({ test, resolve })), what);
-  return { next, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
+  // The message may have come before the wait began (a Viewer's count goes up while another is still starting to play): the latest of its type counts too.
+  const now = (type, test, ms, what) => (latest[type] && test(latest[type]) ? Promise.resolve(latest[type]) : next(test, ms, what));
+  return { next, now, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
 }
 
 // Plays: frames decoded and time moving.
@@ -63,7 +78,8 @@ const playing = (page) => page.waitForFunction(() => {
   return v && v.readyState >= 2 && v.currentTime > 0 && !v.paused;
 }, null, { timeout: ON_AIR_MS });
 
-const browser = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
+// H.265 only decodes in the full Chromium (its hardware decoder), not in Playwright's headless shell.
+const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined, args: ['--autoplay-policy=document-user-activation-required'] });
 try {
   const host = new URL(await within(STEP_MS * 6, line('host_page'), 'host_page line'));
   // The LAN link, among the checked Reach's links: the `link` line is the internet one when a Path
@@ -88,11 +104,12 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, transmit: true };
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, replay: Boolean(process.env.E2E_REPLAY), ...(process.env.E2E_GOP ? { advanced: { preset: 'p4', tune: 'll', spatialAq: false, multipass: 'off', keyframeSec: Number(process.env.E2E_GOP) } } : {}) };
   control.send({ type: 'configure', config });
   control.send({ type: 'start' });
-  await control.state('streaming', ON_AIR_MS);
-  console.log('on air');
+  const air = await control.state('streaming', ON_AIR_MS);
+  if (process.env.E2E_CODEC) assert.equal(air.codec, process.env.E2E_CODEC, `${process.env.E2E_CODEC} on air`);
+  console.log(`on air${air.codec ? ` as ${air.codec}` : ''}`);
 
   // A Viewer through the gate with a real key press: the gesture lets it play with sound.
   const viewer = await browser.newPage();
@@ -106,7 +123,16 @@ try {
   await viewer.goto(link.href);
   await viewer.fill('#gate-name', 'Ana');
   await viewer.press('#gate-name', 'Enter');
-  await playing(viewer);
+  await playing(viewer).catch(async (e) => {
+    // What the Viewer received tells a transport fault from a decoder one.
+    const got = await viewer.evaluate(async () => {
+      const out = [];
+      for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp') out.push({ kind: s.kind, packets: s.packetsReceived, lost: s.packetsLost, received: s.framesReceived, frames: s.framesDecoded, keys: s.keyFramesDecoded, plis: s.pliCount, nacks: s.nackCount, drop: s.framesDropped, decoder: s.decoderImplementation });
+      return out;
+    });
+    console.log('inbound-rtp', JSON.stringify(got));
+    throw e;
+  });
   const delay = await viewer.evaluate(async () => {
     await new Promise((r) => setTimeout(r, 3000));
     for (const s of (await window.__pcs.at(-1).getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') return s.jitterBufferDelay / s.jitterBufferEmittedCount;
@@ -137,17 +163,19 @@ try {
   });
   await muted.goto(link.href);
   // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
+  const joined = Date.now();
   await muted.evaluate(() => {
     document.getElementById('gate-name').value = 'Bia';
     document.getElementById('gate-form').requestSubmit();
   });
   await playing(muted);
+  console.log(`Viewer 2 joined mid-stream and played ${Date.now() - joined} ms later`);
   assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), true, 'plays muted');
   await muted.click('#unmute');
   assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), false, 'the tap turned the sound on');
   console.log('Viewer 2: muted autoplay, tap for sound');
 
-  await control.next((m) => m.type === 'count' && m.watching === 2, STEP_MS, 'count 2');
+  await control.now('count', (m) => m.watching === 2, STEP_MS, 'count 2');
   await viewer.waitForFunction(() => document.getElementById('count').textContent === '2', null, { timeout: STEP_MS });
   console.log('2 watching');
 
@@ -170,4 +198,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
+  rmSync(dir, { recursive: true, force: true });
 }

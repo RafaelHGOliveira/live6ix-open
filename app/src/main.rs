@@ -2,12 +2,14 @@
 use screen_share::app::{self, Env};
 use screen_share::control::{self, Control, Event};
 use screen_share::local::Local;
-use screen_share::channel::{self, Channel};
+use screen_share::channel;
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
-use screen_share::{config, direct, console, headless, inventory, job::Job, paths, restart, siblings, ui, ui_text, update, window};
+use screen_share::transmitter::Publish;
+use screen_share::{config, console, headless, inventory, job::Job, media, paths, restart, siblings, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -47,13 +49,19 @@ fn updates() -> (String, String) {
     }
 }
 
-/// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg and
-/// MediaMTX are the sibling `ffmpeg.exe` and `mediamtx.exe` in the App's own folder (ADR 0002), or
-/// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX; a missing one is the error the Card shows.
-fn env() -> Result<Env, siblings::Missing> {
+/// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg is the
+/// sibling `ffmpeg.exe` in the App's own folder (ADR 0002), or SCREEN_SHARE_FFMPEG; a missing one is
+/// the error the Card shows. `ingest` is where the media hub reads what FFmpeg sends.
+fn env(ingest: Publish) -> Result<Env, siblings::Missing> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let found = siblings::find(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from), std::env::var_os("SCREEN_SHARE_MEDIAMTX").map(PathBuf::from))?;
-    Ok(Env { ffmpeg: found.ffmpeg, config_path: paths::config_path(), mediamtx: Some(found.mediamtx), direct_loopback: std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some(), clips_dir: paths::clips_dir() })
+    let ffmpeg = siblings::find(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from))?;
+    Ok(Env { ffmpeg, config_path: paths::config_path(), ingest, clips_dir: paths::clips_dir() })
+}
+
+/// The addresses the media hub offers Viewers: those of the PC's real adapters, else the one its
+/// default route leaves from.
+fn local_addresses() -> Vec<IpAddr> {
+    Windows::lan_addresses().filter(|all| !all.is_empty()).unwrap_or_else(|| vec![IpAddr::V4(network::lan_ip())])
 }
 
 async fn run() -> ExitCode {
@@ -67,7 +75,15 @@ async fn run() -> ExitCode {
     if let Some(renamed) = &renamed {
         ui::step(&format!("The app is now {}", renamed.display()));
     }
-    let env = match env() {
+    // The media hub's ports FFmpeg sends the Stream to, bound before anything else needs them.
+    let ingest = match media::Ingest::bind() {
+        Ok(ingest) => ingest,
+        Err(e) => {
+            ui::fatal(&format!("{}: {e}", ui_text::MEDIA_FAILED));
+            return ExitCode::FAILURE;
+        }
+    };
+    let env = match env(ingest.ports()) {
         Ok(env) => env,
         Err(missing) => {
             ui::fatal(&missing.to_string());
@@ -105,12 +121,10 @@ async fn run() -> ExitCode {
         });
         page_events
     };
-    // Every event to both listeners, the Host pages' and the Viewers' (issue #27), and to the Reach
-    // module, whose MediaMTX mapping follows MediaMTX (issue #31).
+    // Every event to both listeners, the Host pages' and the Viewers' (issue #27).
     let (to_local, local_events) = tokio::sync::mpsc::unbounded_channel();
     let (to_network, network_events) = tokio::sync::mpsc::unbounded_channel();
-    let (to_reach, reach_events) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network, to_reach]));
+    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network]));
     let local = match Local::start(0, local_events, commands_tx.clone()).await {
         Ok(local) => local,
         Err(e) => {
@@ -119,7 +133,7 @@ async fn run() -> ExitCode {
         }
     };
     // The Viewers' listener, on every interface (IPv6 too, issue #32), behind this Live's Link secret.
-    let network = match Network::start(network::PORT, network_events, commands_tx).await {
+    let network = match Network::start(network::PORT, network_events, commands_tx.clone()).await {
         Ok(network) => network,
         Err(e) => {
             ui::fatal(&format!("{}: {e}", ui_text::LINK_FAILED));
@@ -145,18 +159,25 @@ async fn run() -> ExitCode {
     if std::env::var_os("SCREEN_SHARE_PUNCHED").is_some() {
         settings = settings.punched_only();
     }
-    // The Punched path's data channel (issue #33): the App's own peer next to MediaMTX, which
-    // answers the Rendezvous's offers into the Viewers' room. Without its UDP port, no Punched path.
-    let channel = Channel::start(channel::PORT, channel::Settings::new(settings.stun.clone()), network.room()).await.ok();
-    if let Some(channel) = &channel {
-        let (offers, asked) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(channel.serve(network.room(), asked));
-        settings.offers = Some(offers);
-    }
-    let ports = reach::Ports { network: network.port(), media_udp: direct::WEBRTC_UDP, channel: channel.as_ref().map_or(0, Channel::port), ipv6: network.on_ipv6() };
+    // The media hub (issue #76): the one process that opens the App's UDP port, which every Path
+    // and the Punched path's peers share. FFmpeg sends it the Stream (`ingest`); it answers the
+    // Viewers' WHEP through the network listener and the Rendezvous's offers into the Viewers' room.
+    // SCREEN_SHARE_DIRECT_LOOPBACK (the Windows e2e) keeps it on 127.0.0.1 with no STUN.
+    let loopback = std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some();
+    let media = match media::Media::start(media::Settings::new(settings.stun.clone(), loopback, local_addresses), ingest, Some(network.room()), commands_tx.clone()) {
+        Ok(media) => media,
+        Err(e) => {
+            ui::fatal(&format!("{}: {e}", ui_text::MEDIA_FAILED));
+            return ExitCode::FAILURE;
+        }
+    };
+    network.set_media(media.handle());
+    let (offers, asked) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(channel::serve(media.handle(), asked));
+    settings.offers = Some(offers);
+    let ports = reach::Ports { network: network.port(), udp: media.port(), ipv6: network.on_ipv6() };
     let reach = Reach::start(ports, network.secret().into(), settings);
     tokio::spawn(reach::forward(reach.state(), events.clone(), ui::reach));
-    tokio::spawn(reach.follow(reach_events));
     ui::step("Checking monitors, windows, audio and encoders…");
     let mut inventory = inventory::collect(&env.ffmpeg, &job).await;
     inventory.replay = Some(true);
@@ -167,14 +188,14 @@ async fn run() -> ExitCode {
     // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
     // The data channel's Viewers hear `ended` through the room, within `network.end()`'s wait.
     tokio::join!(local.end(), network.end(), reach.stop());
-    drop(channel);
+    drop(media);
     let _ = done.send(());
     ExitCode::SUCCESS
 }
 
 async fn print_inventory() -> ExitCode {
     let started = std::time::Instant::now();
-    let env = match env() {
+    let env = match env(Publish { video: 0, audio: 0 }) {
         Ok(env) => env,
         Err(missing) => {
             eprintln!("{missing}");

@@ -1,14 +1,14 @@
 // The Windows e2e of issue #33, the Punched path: the real App, headless, made to leave only the
 // Punched path (SCREEN_SHARE_PUNCHED), with a local Nostr relay, a local STUN responder and the
 // locally built Rendezvous page, and a headless Chromium Viewer on its link. Windows only (real
-// capture, FFmpeg and MediaMTX): it does not run in the Linux suite.
+// capture and FFmpeg): it does not run in the Linux suite.
 //
 //   npm install --no-save playwright ws && npx playwright install chromium
 //   node app/tests/rendezvous-e2e.mjs [path\to\live6ix-open.exe]
 //
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
-// app/target/debug/live6ix-open.exe), `ffmpeg.exe` and `mediamtx.exe` next to it or named by
-// SCREEN_SHARE_FFMPEG and SCREEN_SHARE_MEDIAMTX, and one monitor. Nothing leaves the PC: the relay,
+// app/target/debug/live6ix-open.exe), `ffmpeg.exe` next to it or named by
+// SCREEN_SHARE_FFMPEG, and one monitor. Nothing leaves the PC: the relay,
 // the STUN server and the page are on 127.0.0.1, and the App's config (a temporary one,
 // SCREEN_SHARE_CONFIG) names them. It checks that:
 // - the Reach reads "Friends anywhere can try; some networks may not connect" and the link is the
@@ -18,6 +18,10 @@
 //   count says 1 watching) and watches;
 // - chat goes both ways between the Viewer and the Host page;
 // - End stream shows the End screen.
+//
+// One connection carries the data channel and the media (issue #76): the relay sees one offer and
+// its answer, and no second one for the media. E2E_CODEC=h264|h265|av1 asks for that codec instead
+// of Auto's, and checks it is what plays.
 import { spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -135,7 +139,8 @@ async function hostSocket(url) {
   return { next, send: (m) => ws.send(JSON.stringify(m)), state: (s, ms) => next((m) => m.type === 'state' && m.state === s, ms, `state ${s}`) };
 }
 
-const browser = await chromium.launch();
+// H.265 only decodes in the full Chromium (its hardware decoder), not in Playwright's headless shell.
+const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined });
 try {
   const host = new URL((await printed((e) => e.type === 'host_page', STEP_MS * 6, 'host_page line')).url);
   const reach = await printed((e) => e.type === 'reach' && e.reach === 'try', STEP_MS * 6, 'the Punched reach');
@@ -153,12 +158,20 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  control.send({ type: 'configure', config: { ...first.config, source: { type: 'monitor', index: 0 }, codec: 'auto', resolution: 1080, transmit: true } });
+  control.send({ type: 'configure', config: { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true } });
   control.send({ type: 'start' });
-  await control.state('streaming', ON_AIR_MS);
-  console.log('on air');
+  const air = await control.state('streaming', ON_AIR_MS);
+  if (process.env.E2E_CODEC) assert.equal(air.codec, process.env.E2E_CODEC, `${process.env.E2E_CODEC} on air`);
+  console.log(`on air${air.codec ? ` as ${air.codec}` : ''}`);
 
   const viewer = await browser.newPage();
+  // The page's peer connections, to drop the data channel's in the middle of the Stream.
+  await viewer.addInitScript(() => {
+    const Native = window.RTCPeerConnection;
+    window.__pcs = [];
+    window.RTCPeerConnection = function (...args) { const pc = new Native(...args); window.__pcs.push(pc); return pc; };
+    window.RTCPeerConnection.prototype = Native.prototype;
+  });
   await viewer.goto(link);
   await viewer.waitForFunction(() => location.hash === '', null, { timeout: STEP_MS });
   assert.equal(new URL(viewer.url()).hash, '', 'the secret and the key left the address bar');
@@ -170,6 +183,27 @@ try {
     return v && v.readyState >= 2 && v.currentTime > 0 && !v.paused;
   }, null, { timeout: ON_AIR_MS });
   console.log('the Viewer joined through the data channel and watches');
+
+  // The media rides the data channel's connection: when that drops in the middle of the Stream, the page
+  // connects again and the video must come back on the new connection (issue #76).
+  await viewer.evaluate(() => window.__pcs.at(-1).close());
+  // (waitForFunction doesn't wait for an async predicate: this polls from here.) The new connection's
+  // tracks are the stream's, and its video decodes.
+  const comeBack = () => viewer.evaluate(async () => {
+    const pc = window.__pcs.at(-1);
+    if (window.__pcs.length < 2 || pc.connectionState !== 'connected') return false;
+    const tracks = document.querySelector('#stage video').srcObject.getTracks();
+    if (!pc.getReceivers().some((r) => tracks.includes(r.track))) return false;
+    for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video' && s.framesDecoded > 30) return true;
+    return false;
+  });
+  let back = false;
+  for (const end = Date.now() + ON_AIR_MS; !back && Date.now() < end; ) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    back = await comeBack();
+  }
+  assert.ok(back, 'the video came back on the new connection after the data channel dropped');
+  console.log('the data channel dropped and the video came back on the new connection');
 
   const heard = control.next((m) => m.type === 'chat' && m.text === 'oi from the punched path', STEP_MS, 'the Viewer\'s chat');
   await viewer.fill('#chat-body input', 'oi from the punched path');
@@ -185,7 +219,8 @@ try {
     for (const what of [key, secret, 'v=0', 'Ana', 'oi from']) assert.ok(!JSON.stringify(rest).includes(what), `the relay saw ${what}`);
     for (const what of [key, secret]) assert.ok(!content.includes(what), `the relay saw ${what}`);
   }
-  assert.ok(seen.length >= 4, 'two offers and their answers went through the relay');
+  // The one offer of the connection and its answer: the media has no offer of its own.
+  assert.ok(seen.length >= 2, 'the offer and its answer went through the relay');
   console.log(`the relay saw ${seen.length} events, none with the key, the secret, an SDP or a name`);
 
   control.send({ type: 'quit' });
