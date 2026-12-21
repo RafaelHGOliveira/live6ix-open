@@ -34,7 +34,7 @@ const STEP_MS = 10000;
 const fresh = mkdtempSync(join(tmpdir(), 'live6ix-first-run-'));
 const config = join(fresh, 'config.json');
 const app = spawn(exe, [], {
-  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: config, SCREEN_SHARE_CLIPS: join(fresh, 'clips') },
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: config, SCREEN_SHARE_CLIPS: join(fresh, 'clips'), SCREEN_SHARE_LOCAL: join(fresh, 'local') },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));

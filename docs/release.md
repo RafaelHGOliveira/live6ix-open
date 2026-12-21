@@ -75,7 +75,15 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
 2. **FFmpeg.** Run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
-3. **Build the App**, from a clean checkout of `main`: `cargo build --release` in `app/`. The App is `app\target\release\live6ix-open.exe`.
+3. **Build the App**, from a clean checkout of `main`, with step 2's `ffmpeg.exe` inside it (issue #77). Download the run's artifacts, name the exe in `LIVE6IX_EMBED_FFMPEG` (a full path; its `LICENSE.txt` stays beside it), and build:
+
+   ```powershell
+   gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D build\ffmpeg-ci
+   $env:LIVE6IX_EMBED_FFMPEG = "$PWD\build\ffmpeg-ci\ffmpeg-exe\ffmpeg.exe"
+   cargo build --release --locked     # in app\
+   ```
+
+   The build refuses an `ffmpeg.exe` that isn't the one pinned in `app/ffmpeg/ffmpeg.exe.sha256`. The App is `app\target\release\live6ix-open.exe`. Without the variable nothing is embedded, and the App runs only with an `ffmpeg.exe` beside it. Step 4 then takes the same artifacts with `--ffmpeg-exe build\ffmpeg-ci\ffmpeg-exe --ffmpeg-source build\ffmpeg-ci\ffmpeg-source` in place of `--run`.
 4. **Run the script** from the repo's root:
 
    ```powershell
