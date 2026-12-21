@@ -89,15 +89,15 @@ pub const MEDIA_UNSTABLE: &str = "The video server keeps stopping";
 pub fn documented() -> Vec<String> {
     use crate::reach::Scope;
     use crate::replay::Saved;
-    use crate::siblings::{FFMPEG, Missing};
-    let missing = |files: Vec<&'static str>| Missing { dir: "…".into(), files }.to_string();
+    use crate::siblings::Missing;
     let mut all: Vec<String> = [Scope::Checking, Scope::Anywhere, Scope::Try, Scope::Lan].into_iter().flat_map(|s| [s.text(), s.step()]).filter(|t| !t.is_empty()).map(String::from).collect();
     all.extend([
         crate::update::ready_text("…", "…"),
         crate::update::failed_text("…"),
         crate::update::no_restart_text("…", "…"),
-        missing(vec![FFMPEG]),
         crate::siblings::unpack_failed("…", "…"),
+        Missing::Named("…".into()).to_string(),
+        Missing::Sibling("…".into()).to_string(),
         format!("{HOST_PAGE_FAILED}: …"),
         format!("{LINK_FAILED}: …"),
         format!("{MEDIA_FAILED}: …"),

@@ -50,9 +50,9 @@ fn updates() -> (String, String) {
 }
 
 /// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg is
-/// SCREEN_SHARE_FFMPEG, else the sibling `ffmpeg.exe` in the App's own folder (ADR 0002), else the
-/// one a release build embeds, unpacked into %LOCALAPPDATA%\Live6ix\bin (issue #77); a missing one
-/// is the error the Card shows. `ingest` is where the media hub reads what FFmpeg sends.
+/// SCREEN_SHARE_FFMPEG, else the one a release build embeds, unpacked into
+/// %LOCALAPPDATA%\Live6ix\bin (issue #77), else, in a build that embeds none, the sibling
+/// `ffmpeg.exe` in the App's own folder (ADR 0007); a missing one is the error the Card shows. `ingest` is where the media hub reads what FFmpeg sends.
 fn env(ingest: Publish) -> Result<Env, String> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let ffmpeg = bundled::ffmpeg(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from), &paths::local_dir(), bundled::BUNDLE.as_ref())?;

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
+import { ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
 import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -31,7 +31,8 @@ function setup({ encrypted } = {}) {
   writeFileSync(join(dir, 'ffmpeg-exe', 'LICENSE.txt'), 'GNU GENERAL PUBLIC LICENSE\n');
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar'), source);
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
-  writeFileSync(join(dir, 'live6ix-open.exe'), `MZ the App ${publicHex(privateKey)} more of it`);
+  // The App as a release build leaves it: the update key and the hash of the ffmpeg.exe it carries, as text.
+  writeFileSync(join(dir, 'live6ix-open.exe'), `MZ the App ${publicHex(privateKey)} more of it ${sha256(ffmpeg)} and the rest`);
   const opts = {
     app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
     version: '1.2.3', work: join(dir, 'work'), upload: false,
@@ -72,7 +73,7 @@ test('--no-upload assembles the zip, signs a manifest the App verifies, and uplo
     assert.deepEqual(calls, [], 'gh never ran');
     const zipBytes = readFileSync(out.zip);
     assert.deepEqual([...readZip(zipBytes).keys()], ZIP_FILES);
-    assert.equal(readZip(zipBytes).get('mediamtx.exe').toString(), MEDIAMTX_PLACEHOLDER, 'checked, then signed (#78)');
+    assert.deepEqual([...readZip(zipBytes).keys()].filter((name) => name.endsWith('.exe')), ['live6ix-open.exe'], 'the App is its only program (ADR 0007)');
     assert.equal(out.manifest, join(opts.work, MANIFEST));
     const manifest = JSON.parse(readFileSync(out.manifest, 'utf8'));
     assert.deepEqual({ ...manifest, signature: undefined }, { version: '1.2.3', sha256: sha256(zipBytes), file: 'Live6ix-1.2.3.zip', size: zipBytes.length, signature: undefined });
@@ -362,10 +363,24 @@ test('it refuses to sign a zip whose files differ from the hashes they were chec
   const files = ZIP_FILES.map((name) => ({ name, bytes: Buffer.from(`${name} bytes`) }));
   const expected = Object.fromEntries(files.map(({ name, bytes }) => [name, sha256(bytes)]));
   checkZip(zip(files), expected);
-  assert.throws(() => checkZip(zip(files), { ...expected, 'ffmpeg.exe': sha256(Buffer.from('the checked ffmpeg.exe')) }), /ffmpeg\.exe in the zip is .*not signing/);
-  assert.throws(() => checkZip(zip([...files, { name: 'extra.exe', bytes: Buffer.from('x') }]), expected), /not signing/);
-  assert.throws(() => checkZip(zip(files.filter(({ name }) => name !== 'mediamtx.exe')), expected), /not signing/, 'no placeholder, no 0.6.x update (#78)');
+  assert.throws(() => checkZip(zip(files), { ...expected, 'live6ix-open.exe': sha256(Buffer.from('the checked App')) }), /live6ix-open\.exe in the zip is .*not signing/);
+  assert.throws(() => checkZip(zip([...files, { name: 'ffmpeg.exe', bytes: Buffer.from('x') }]), expected), /not signing/, 'no second program');
   assert.throws(() => checkZip(zip(files.slice(1)), expected), /not signing/);
+});
+
+test('an App that does not carry the pinned ffmpeg.exe is refused: the zip holds no other', async () => {
+  const { opts, env, calls, privateKey, done } = setup();
+  try {
+    // A release build made without LIVE6IX_EMBED_FFMPEG, or with the FFmpeg of another pin.
+    for (const carried of ['', '1'.repeat(64)]) {
+      writeFileSync(opts.app, `MZ the App ${publicHex(privateKey)} more of it ${carried}`);
+      await assert.rejects(release({ ...opts, upload: true }, env), /doesn't carry the ffmpeg\.exe .*LIVE6IX_EMBED_FFMPEG.*not signing/, carried);
+      assert.equal(existsSync(join(opts.work, MANIFEST)), false);
+      assert.deepEqual(calls, []);
+    }
+  } finally {
+    done();
+  }
 });
 
 test('a key whose public half is not the App\'s is refused before anything is fetched', async () => {

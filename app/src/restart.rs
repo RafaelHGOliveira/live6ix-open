@@ -1,6 +1,6 @@
 //! Restart on Windows (spec 2026-10-07-auto-update-design.md, 4.4). The OS-neutral part, the swap
-//! of the App and its two siblings included, is `update.rs`.
-use crate::update::{Failed, Swap, UPDATED_FROM, old_path};
+//! of the App included, is `update.rs`.
+use crate::update::{Failed, UPDATED_FROM, old_path};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Win32::System::Console::{GetConsoleWindow, SetConsoleCtrlHandler};
@@ -30,10 +30,10 @@ pub fn rename_legacy(exe: &Path) -> Option<PathBuf> {
     Some(renamed)
 }
 
-/// Swaps the App and its siblings (`update::swap`) and restarts into the new App. Returns only on
-/// failure; otherwise the process exits.
-pub fn apply(exe: &Path, files: &[Swap]) -> Failed {
-    if let Err(e) = crate::update::swap(files) {
+/// Swaps the App (`update::swap`) and restarts into the new one. Returns only on failure;
+/// otherwise the process exits.
+pub fn apply(exe: &Path, new: &Path) -> Failed {
+    if let Err(e) = crate::update::swap(exe, new) {
         return e;
     }
     restart(exe)
@@ -70,14 +70,10 @@ pub fn restart(exe: &Path) -> Failed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::{Failed, old_path};
+    // The core's swap, on Windows's own renames.
+    use crate::update::{Failed, old_path, swap};
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
-
-    /// One file through the core's swap, on Windows's own renames.
-    fn swap(exe: &Path, new: &Path) -> Result<(), Failed> {
-        crate::update::swap(&[Swap { target: exe.into(), new: new.into() }])
-    }
 
     /// `a.exe` with "old" and `a.exe.1.new` with "new" in a fresh folder.
     fn setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {
