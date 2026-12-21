@@ -3,9 +3,9 @@
 //! same across updates, `%LOCALAPPDATA%\Live6ix\bin\ffmpeg.exe` (so the Firewall's and an
 //! antivirus's rules keep holding), with its SHA-256 beside it in `ffmpeg.exe.sha256`. The notices
 //! that go with it (the App's license, the third-party notices, FFmpeg's LGPL and its source
-//! pointer) are unpacked to `%LOCALAPPDATA%\Live6ix\notices\`. SCREEN_SHARE_FFMPEG and a sibling
-//! `ffmpeg.exe` come first (main.rs's `env`): the Broadcaster can always swap FFmpeg for their own
-//! build, as the LGPL asks.
+//! pointer) are unpacked to `%LOCALAPPDATA%\Live6ix\notices\`. SCREEN_SHARE_FFMPEG comes first
+//! (main.rs's `env`): the Broadcaster can always swap FFmpeg for their own build, as the LGPL asks.
+//! An `ffmpeg.exe` beside the App is run only by a build that carries none (ADR 0007).
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,15 +28,14 @@ include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 
 const FFMPEG: &str = screen_share_core::siblings::FFMPEG;
 
-/// The FFmpeg the App runs, in this order: `wanted` (SCREEN_SHARE_FFMPEG), which must exist; the
-/// sibling `ffmpeg.exe` in `exe_dir`; `bundle`'s, unpacked into `local`'s `bin` (and its notices
-/// into `local`'s `notices`). The error is what the Card says.
+/// The FFmpeg the App runs: `wanted` (SCREEN_SHARE_FFMPEG), which must exist; else `bundle`'s,
+/// unpacked into `local`'s `bin` (and its notices into `local`'s `notices`), whatever sits beside
+/// the App; else, in a build with no `bundle`, the sibling `ffmpeg.exe` in `exe_dir`. The error is
+/// what the Card says.
 pub fn ffmpeg(exe_dir: &Path, wanted: Option<PathBuf>, local: &Path, bundle: Option<&Bundle>) -> Result<PathBuf, String> {
-    let missing = match screen_share_core::siblings::find(exe_dir, wanted.clone()) {
-        Ok(ffmpeg) => return Ok(ffmpeg),
-        Err(missing) => missing,
+    let Some(bundle) = bundle.filter(|_| wanted.is_none()) else {
+        return screen_share_core::siblings::find(exe_dir, wanted).map_err(|missing| missing.to_string());
     };
-    let Some(bundle) = bundle.filter(|_| wanted.is_none()) else { return Err(missing.to_string()) };
     let bin = local.join("bin");
     let ffmpeg = unpack(&bin, FFMPEG, bundle.ffmpeg, bundle.sha256).map_err(|why| screen_share_core::siblings::unpack_failed(&bin.display().to_string(), &why))?;
     // The notices are also on every GitHub release; one that can't be written stops nothing.
@@ -320,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_share_ffmpeg_then_the_sibling_come_before_the_embedded_one() {
+    fn screen_share_ffmpeg_comes_before_the_embedded_one_and_the_sibling_is_for_a_build_without_one() {
         let exe_dir = folder("order app");
         let local = folder("order local");
         let elsewhere = folder("order elsewhere");
@@ -329,17 +328,17 @@ mod tests {
         std::fs::write(exe_dir.join("ffmpeg.exe"), b"sibling").unwrap();
         // SCREEN_SHARE_FFMPEG first, even with a sibling and an embedded one.
         assert_eq!(ffmpeg(&exe_dir, Some(elsewhere.join("my ffmpeg.exe")), &local, Some(&bundle)), Ok(elsewhere.join("my ffmpeg.exe")));
-        // A wrong one is an error, never the embedded one in its place.
+        // A wrong one is an error, never the embedded one or the sibling in its place.
         assert_eq!(ffmpeg(&exe_dir, Some(elsewhere.join("none.exe")), &local, Some(&bundle)).unwrap_err(), screen_share_core::siblings::find(&exe_dir, Some(elsewhere.join("none.exe"))).unwrap_err().to_string());
-        // Then the sibling.
-        assert_eq!(ffmpeg(&exe_dir, None, &local, Some(&bundle)), Ok(exe_dir.join("ffmpeg.exe")));
         assert!(!local.join("bin").exists(), "nothing unpacked while an override is there");
-        // Then the embedded one, with its notices.
-        std::fs::remove_file(exe_dir.join("ffmpeg.exe")).unwrap();
+        // Then the embedded one, with its notices: an ffmpeg.exe beside the App is not run.
         assert_eq!(ffmpeg(&exe_dir, None, &local, Some(&bundle)), Ok(local.join("bin").join("ffmpeg.exe")));
         assert_eq!(std::fs::read(local.join("bin").join("ffmpeg.exe")).unwrap(), bytes);
         assert_eq!(std::fs::read(local.join("notices").join("FFMPEG-LICENSE.txt")).unwrap(), b"LGPL");
-        // A build without one names the missing sibling, as before.
+        assert_eq!(std::fs::read(exe_dir.join("ffmpeg.exe")).unwrap(), b"sibling", "and is left as it is");
+        // A build without one runs the sibling, and names it when it is missing.
+        assert_eq!(ffmpeg(&exe_dir, None, &local, None), Ok(exe_dir.join("ffmpeg.exe")));
+        std::fs::remove_file(exe_dir.join("ffmpeg.exe")).unwrap();
         assert_eq!(ffmpeg(&exe_dir, None, &local, None).unwrap_err(), screen_share_core::siblings::find(&exe_dir, None).unwrap_err().to_string());
         for dir in [exe_dir, local, elsewhere] {
             std::fs::remove_dir_all(dir).unwrap();

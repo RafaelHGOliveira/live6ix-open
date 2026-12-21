@@ -21,7 +21,8 @@ fn main() {
 /// naming the `ffmpeg.exe` of the ffmpeg-exe artifact, beside its LICENSE.txt, a release build
 /// checks it against the pin app/ffmpeg/ffmpeg.exe.sha256 (refusing any other), and deflates it and
 /// the notices that go with it into OUT_DIR, which `bundled::BUNDLE` includes. Without it, or in a
-/// debug build, nothing is embedded: FFmpeg is SCREEN_SHARE_FFMPEG or the sibling, as before.
+/// debug build, nothing is embedded: FFmpeg is SCREEN_SHARE_FFMPEG or the sibling `ffmpeg.exe`. A
+/// release goes out only with it embedded (scripts/release.mjs checks the exe for the pin).
 fn bundle() {
     println!("cargo::rerun-if-env-changed=LIVE6IX_EMBED_FFMPEG");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
@@ -93,17 +94,17 @@ fn source_pointer(version: &str, sha256: &str) -> String {
     const REPO: &str = "https://github.com/RafaelHGOliveira/live6ix-open";
     let tag = format!("ffmpeg-{version}-{}", &sha256[..12]);
     [
-        "Corresponding Source of this zip's ffmpeg.exe",
+        "Corresponding Source of the ffmpeg.exe inside live6ix-open.exe",
         "",
-        "ffmpeg.exe is FFmpeg, licensed under the GNU LGPL version 2.1 or later (FFMPEG-LICENSE.txt). Its complete",
-        "Corresponding Source, with the patches and build scripts that made it, is ffmpeg-source.tar, on its own",
-        "release of this repository:",
+        "live6ix-open.exe carries ffmpeg.exe inside itself and unpacks it to %LOCALAPPDATA%\\Live6ix\\bin. It is FFmpeg,",
+        "licensed under the GNU LGPL version 2.1 or later (FFMPEG-LICENSE.txt). Its complete Corresponding Source, with",
+        "the patches and build scripts that made it, is ffmpeg-source.tar, on its own release of this repository:",
         "",
         &format!("  {REPO}/releases/tag/{tag}"),
         &format!("  {REPO}/releases/download/{tag}/ffmpeg-source.tar"),
         &format!("  SHA-256 {sha256}"),
         "",
-        "Its README.md says how to rebuild ffmpeg.exe from it.",
+        "Its README.md says how to rebuild ffmpeg.exe from it, and Live6ix's README (Your own FFmpeg) how to run yours.",
         "",
     ]
     .join("\r\n")

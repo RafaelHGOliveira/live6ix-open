@@ -1,5 +1,6 @@
 // The release procedure on Rafael's PC (issue #39, ADR 0004), steps 2 to 6; docs/release.md is the
-// runbook. Step 1, building the App, comes first (`cargo build --release` in app/).
+// runbook. Building the App comes first (`cargo build --release` in app/, with LIVE6IX_EMBED_FFMPEG
+// naming the ffmpeg.exe of the same artifacts given here).
 //
 //   node scripts/release.mjs --app <live6ix-open.exe> --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
@@ -13,7 +14,8 @@
 //  3. Checks every SHA-256: ffmpeg.exe against its artifact's ffmpeg.exe.sha256 and the repo's pin
 //     app/ffmpeg/ffmpeg.exe.sha256, ffmpeg-source.tar against its .sha256 and the repo's pin
 //     app/ffmpeg/ffmpeg-source.tar.sha256 (a placeholder until one is set, which it refuses). Any
-//     difference stops here.
+//     difference stops here. So does an --app exe that doesn't carry that ffmpeg.exe inside itself
+//     (app/build.rs writes the pin it embedded next to it): the zip holds no other (ADR 0007).
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless every file in it has the hash it was checked
 //     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
@@ -26,8 +28,9 @@
 //     otherwise checked to carry the same tar (it refuses when it doesn't); then the zip alone to
 //     the GitHub release v<version>, a draft unless --publish (`gh release create`).
 //     --attach-manifest also attaches the manifest to that release, for the Apps of 0.6.0, which read
-//     it from the Latest release. --no-upload stops before both, printing what it would do. The
-//     manifest stays in the work folder: nothing here touches the `updates` branch.
+//     it from the Latest release (and can take no zip after 0.6.0's: ADR 0007). --no-upload stops
+//     before both, printing what it would do. The manifest stays in the work folder: nothing here
+//     touches the `updates` branch.
 //
 // A dry run is a run whose key isn't UPDATE_KEY's own (LIVE6IX_UPDATE_KEY's test key): it refuses
 // --publish and never touches the source release, so only its draft goes up, and only as a 0.0.x.
@@ -47,7 +50,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
+import { ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const REPO = 'RafaelHGOliveira/live6ix-open';
@@ -260,6 +263,9 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const ffmpeg = read(join(ffmpegExe, 'ffmpeg.exe'), 'ffmpeg.exe');
   same('ffmpeg.exe', sha256(ffmpeg), pinned(read(join(ffmpegExe, 'ffmpeg.exe.sha256'), 'ffmpeg.exe.sha256').toString()), "the artifact's ffmpeg.exe.sha256");
   same('ffmpeg.exe', sha256(ffmpeg), pins.ffmpeg, 'app/ffmpeg/ffmpeg.exe.sha256');
+  // The App is the zip's only program: it must carry that very ffmpeg.exe, whose hash app/build.rs
+  // leaves in the exe as text after checking what it embeds against the same pin.
+  if (!app.toString('latin1').includes(pins.ffmpeg)) throw new Error(`${opts.app} doesn't carry the ffmpeg.exe ${pins.ffmpeg} inside itself: build it in release with LIVE6IX_EMBED_FFMPEG=<the ffmpeg-exe artifact's ffmpeg.exe> (docs/release.md, step 3): not signing`);
   const sourcePath = join(ffmpegSource, 'ffmpeg-source.tar');
   const source = read(sourcePath, 'ffmpeg-source.tar');
   same('ffmpeg-source.tar', sha256(source), pinned(read(`${sourcePath}.sha256`, 'ffmpeg-source.tar.sha256').toString()), 'ffmpeg-source.tar.sha256');
@@ -267,16 +273,14 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 4. Assemble.
   const sourceRef = { tag: sourceTag(sha256(source)), sha256: sha256(source) };
-  const { path: zipPath } = build({ app: opts.app, ffmpeg: join(ffmpegExe, 'ffmpeg.exe'), ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), source: sourceRef, version, out: work });
+  const { path: zipPath } = build({ app: opts.app, ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), source: sourceRef, version, out: work });
 
   // 5. Check what the zip carries, then sign.
   const zip = readFileSync(zipPath);
   const expected = {
     'live6ix-open.exe': sha256(app),
-    'ffmpeg.exe': sha256(ffmpeg),
     'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
     'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(sourceRef))),
-    'mediamtx.exe': sha256(Buffer.from(MEDIAMTX_PLACEHOLDER)),
   };
   for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) expected[name] = sha256(readFileSync(join(ROOT, name)));
   if (Object.keys(expected).sort().join() !== [...ZIP_FILES].sort().join()) throw new Error('release.mjs and release-zip.mjs disagree on the zip\'s files');
@@ -290,7 +294,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 6. Upload: the source first (the zip points at it), then the zip. The manifest waits for announce.
   const notes = join(work, 'notes.md');
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the zip's ffmpeg.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
   const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
   if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, zip } from '../../scripts/release-zip.mjs';
+import { ZIP_FILES, zip } from '../../scripts/release-zip.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/release-zip.mjs', import.meta.url));
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -46,13 +46,11 @@ function unzip(buf) {
 function artifacts() {
   const dir = mkdtempSync(join(tmpdir(), 'release zip ção '));
   const files = {
-    app: Buffer.from('MZ the App'),
-    ffmpeg: Buffer.alloc(300000, 'ffmpeg '),
+    app: Buffer.alloc(300000, 'MZ the App '),
     license: Buffer.from('GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999\n'),
   };
   mkdirSync(join(dir, 'ci artifact'));
   writeFileSync(join(dir, 'live6ix-open.exe'), files.app);
-  writeFileSync(join(dir, 'ci artifact', 'ffmpeg.exe'), files.ffmpeg);
   writeFileSync(join(dir, 'ci artifact', 'LICENSE.txt'), files.license);
   files.source = Buffer.from('ffmpeg source tar');
   writeFileSync(join(dir, 'ci artifact', 'ffmpeg-source.tar'), files.source);
@@ -61,7 +59,6 @@ function artifacts() {
 
 const artifactArgs = (dir) => [
   '--app', join(dir, 'live6ix-open.exe'),
-  '--ffmpeg', join(dir, 'ci artifact', 'ffmpeg.exe'),
   '--ffmpeg-license', join(dir, 'ci artifact', 'LICENSE.txt'),
   '--ffmpeg-source', join(dir, 'ci artifact', 'ffmpeg-source.tar'),
   '--out', join(dir, 'out'),
@@ -69,7 +66,7 @@ const artifactArgs = (dir) => [
 const script = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 const run = (dir) => script(...artifactArgs(dir), '--version', '1.2.3');
 
-test('the zip holds exactly the App, its sibling, the licenses, the notices and the source pointer', () => {
+test('the zip holds exactly the App, the licenses, the notices and the source pointer', () => {
   const { dir, files } = artifacts();
   try {
     const r = run(dir);
@@ -77,10 +74,9 @@ test('the zip holds exactly the App, its sibling, the licenses, the notices and 
     const path = join(dir, 'out', 'Live6ix-1.2.3.zip');
     const entries = unzip(readFileSync(path));
     assert.deepEqual([...entries.keys()], ZIP_FILES);
-    assert.deepEqual(ZIP_FILES, ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
+    assert.deepEqual(ZIP_FILES, ['live6ix-open.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
+    assert.deepEqual(ZIP_FILES.filter((name) => name.endsWith('.exe')), ['live6ix-open.exe'], 'one program, the App (ADR 0007)');
     assert.deepEqual(entries.get('live6ix-open.exe'), files.app);
-    assert.equal(entries.get('mediamtx.exe').toString(), MEDIAMTX_PLACEHOLDER);
-    assert.deepEqual(entries.get('ffmpeg.exe'), files.ffmpeg);
     assert.deepEqual(entries.get('FFMPEG-LICENSE.txt'), files.license);
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
       assert.deepEqual(entries.get(name), readFileSync(join(ROOT, name)), name);
@@ -129,22 +125,22 @@ test('the zip tells one story about ffmpeg.exe\'s license: LGPL v2.1 or later, n
   }
 });
 
-// 0.6.x's update (its `update::swaps`) takes these three entries and refuses a zip without any of
-// them (#78): mediamtx.exe is a fixed text placeholder, no program, that says it can be deleted.
-test('the zip carries the three files 0.6.x swaps, mediamtx.exe as a placeholder', () => {
-  const { dir } = artifacts();
+// The App writes the same pointer into %LOCALAPPDATA%\Live6ix\notices from the copy it carries
+// (app/build.rs's `source_pointer`): both must say the same, line for line.
+test('the App\'s own FFMPEG-SOURCE.txt is the zip\'s, word for word', () => {
+  const { dir, files } = artifacts();
   try {
     assert.equal(run(dir).status, 0);
-    const entries = unzip(readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip')));
-    for (const name of ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe']) assert.ok(entries.has(name), name);
-    const placeholder = entries.get('mediamtx.exe');
-    assert.equal(placeholder.toString(), MEDIAMTX_PLACEHOLDER);
-    assert.notEqual(placeholder.subarray(0, 2).toString(), 'MZ', 'not an exe');
-    assert.match(MEDIAMTX_PLACEHOLDER, /placeholder/);
-    assert.match(MEDIAMTX_PLACEHOLDER, /Live6ix 0\.7\.0 no longer uses MediaMTX/);
-    assert.match(MEDIAMTX_PLACEHOLDER, /Live6ix 0\.6\.x/);
-    assert.match(MEDIAMTX_PLACEHOLDER, /can delete it/);
-    assert.ok(MEDIAMTX_PLACEHOLDER.split('\r\n').every((line) => !line.includes('\n')), 'CRLF only');
+    const pointer = unzip(readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip'))).get('FFMPEG-SOURCE.txt').toString();
+    const tag = `ffmpeg-${readFileSync(join(ROOT, 'app', 'ffmpeg', 'release.txt'), 'utf8').trim()}-${sha(files.source).slice(0, 12)}`;
+    const build = readFileSync(join(ROOT, 'app', 'build.rs'), 'utf8');
+    const body = build.slice(build.indexOf('fn source_pointer('));
+    // Each line as build.rs has it: a string literal, or a format! over REPO, the tag and the hash.
+    const lines = [...body.slice(0, body.indexOf('.join("\\r\\n")')).matchAll(/^\s+(?:&format!\()?"((?:[^"\\]|\\.)*)"\)?,\r?$/gm)].map((m) => JSON.parse(`"${m[1]}"`)
+      .replace('{REPO}', 'https://github.com/RafaelHGOliveira/live6ix-open').replaceAll('{tag}', tag).replace('{sha256}', sha(files.source)));
+    assert.equal(lines.join('\r\n'), pointer);
+    assert.match(pointer, /inside live6ix-open\.exe/);
+    assert.ok(pointer.split('\r\n').every((line) => !line.includes('\n')), 'CRLF only');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -165,14 +161,14 @@ test('the same artifacts give the same zip, byte for byte', () => {
 test('a missing artifact fails, names it, and leaves no zip', () => {
   const { dir } = artifacts();
   try {
-    rmSync(join(dir, 'ci artifact', 'ffmpeg.exe'));
+    rmSync(join(dir, 'ci artifact', 'LICENSE.txt'));
     const r = run(dir);
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /ffmpeg\.exe/);
+    assert.match(r.stderr, /LICENSE\.txt/);
     assert.equal(existsSync(join(dir, 'out', 'Live6ix-1.2.3.zip')), false);
     const flags = script('--app', join(dir, 'live6ix-open.exe'));
     assert.notEqual(flags.status, 0);
-    assert.match(flags.stderr, /--ffmpeg/);
+    assert.match(flags.stderr, /--ffmpeg-source/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

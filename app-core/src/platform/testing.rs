@@ -32,7 +32,7 @@ impl Platform for TestPlatform {
         LISTED.with(|l| l.borrow().clone()).unwrap_or_else(|| previous.clone())
     }
 
-    fn apply_update(_exe: &Path, _files: &[crate::update::Swap]) -> Failed {
+    fn apply_update(_exe: &Path, _new: &Path) -> Failed {
         Failed::Untouched("no updates on the test platform".into())
     }
 
