@@ -7,10 +7,9 @@
 // --ffmpeg and --ffmpeg-license are the ffmpeg-exe artifact of .github/workflows/ffmpeg-windows.yml,
 // --ffmpeg-source its ffmpeg-source artifact's tar. The zip, <dir>/Live6ix-<version>.zip (default
 // build/release, version from app/Cargo.toml), holds exactly ZIP_FILES at its root: the App and its
-// sibling, the license
-// with its additional permission, the third-party notices, FFmpeg's own LICENSE.txt (its LGPL and
-// the notices of what it links), and a pointer to FFmpeg's Corresponding Source: `ffmpeg-source.tar`
-// on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
+// sibling, the license with its additional permission, the third-party notices, FFmpeg's own
+// LICENSE.txt (its LGPL and the notices of what it links), and a pointer to FFmpeg's Corresponding
+// Source: `ffmpeg-source.tar` on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
 // artifacts give the same zip, byte for byte (fixed dates). Checking the artifacts' hashes is the
 // release script's (#39).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

@@ -1,7 +1,8 @@
 //! Auto-update (spec 2026-10-07-auto-update-design.md, 4; issue #37, ADR 0004): the OS-neutral
 //! part. At launch the App reads the Update manifest on this repo's `updates` branch (issue #64), checks
 //! its Ed25519 signature, downloads the Release zip it names from its GitHub release, checks its SHA-256, takes the App,
-//! and `ffmpeg.exe` out of it and swaps both (`swap`), rolling every one back when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
+//! `ffmpeg.exe` out of it and swaps both (`swap`), rolling every one back
+//! when one fails. The version, the manifest's OS, restarting, and what the Broadcaster sees come
 //! from `P: Platform`.
 use crate::platform::{Platform, Ui};
 use crate::siblings;
