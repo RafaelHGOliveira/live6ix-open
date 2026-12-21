@@ -2906,7 +2906,9 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 name = "live6ix"
 version = "0.6.1"
 dependencies = [
+ "flate2",
  "raw-window-handle",
+ "ring",
  "rustls",
  "screen-share-core",
  "serde_json",

@@ -1,8 +1,14 @@
 //! `ffmpeg.exe` next to the App (ADR 0002, issue #35): a sibling in the App's own folder, wherever
-//! the Release zip was unzipped, with nothing embedded and nothing unpacked.
+//! the Release zip was unzipped. SCREEN_SHARE_FFMPEG comes before it, and a release build that
+//! embeds FFmpeg unpacks its own only when neither is there (issue #77, the App's `bundled.rs`).
 use std::path::{Path, PathBuf};
 
 pub const FFMPEG: &str = "ffmpeg.exe";
+
+/// What the Card says when a release build couldn't unpack its FFmpeg into `dir`.
+pub fn unpack_failed(dir: &str, why: &str) -> String {
+    format!("Live6ix couldn't unpack FFmpeg into {dir}: {why}. Check that the folder isn't read-only; if it keeps failing, your antivirus may be blocking it.")
+}
 
 /// The siblings that are not in `dir`, the App's folder, by file name.
 #[derive(Debug, Clone, PartialEq)]
