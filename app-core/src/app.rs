@@ -292,7 +292,8 @@ impl<P: Platform> App<'_, P> {
     }
 
     /// The media hub stopped by itself and started again (`media::supervise`): warns, and starts a
-    /// Stream that was on over, as a MediaMTX that exited used to. Too many stops in a row end it in an error.
+    /// Stream that was on over, as the separate media server's exit did (ADR 0006). Too many stops in
+    /// a row end it in an error.
     async fn on_media_stopped(&mut self, why: &str) {
         P::ui().warn(&crate::ui_text::media_stopped(why));
         if self.transmitter.is_none() || self.stream.off_air() {
