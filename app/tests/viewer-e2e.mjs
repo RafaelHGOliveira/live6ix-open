@@ -18,6 +18,9 @@
 // - End stream shows the End screen.
 //
 // E2E_CODEC=h264|h265|av1 asks for that codec instead of Auto's, and checks it is what plays.
+// E2E_REPLAY=1 turns Replay on. E2E_GOP=<1-10> sets the keyframe interval (Advanced), so the time
+// Viewer 2 takes to play once it joins mid-stream shows whether FFmpeg made it a keyframe on request
+// (the `keyframe` command) or it waited for the GOP's.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,7 +104,7 @@ try {
   control.send({ type: 'hello', role: 'host', secret: decodeURIComponent(host.hash.slice(1)) });
   await ok;
   const first = await stopped;
-  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, replay: Boolean(process.env.E2E_REPLAY) };
+  const config = { ...first.config, source: { type: 'monitor', index: 0 }, codec: process.env.E2E_CODEC ?? 'auto', resolution: 1080, transmit: true, replay: Boolean(process.env.E2E_REPLAY), ...(process.env.E2E_GOP ? { advanced: { preset: 'p4', tune: 'll', spatialAq: false, multipass: 'off', keyframeSec: Number(process.env.E2E_GOP) } } : {}) };
   control.send({ type: 'configure', config });
   control.send({ type: 'start' });
   const air = await control.state('streaming', ON_AIR_MS);
@@ -160,11 +163,13 @@ try {
   });
   await muted.goto(link.href);
   // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
+  const joined = Date.now();
   await muted.evaluate(() => {
     document.getElementById('gate-name').value = 'Bia';
     document.getElementById('gate-form').requestSubmit();
   });
   await playing(muted);
+  console.log(`Viewer 2 joined mid-stream and played ${Date.now() - joined} ms later`);
   assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), true, 'plays muted');
   await muted.click('#unmute');
   assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), false, 'the tap turned the sound on');
