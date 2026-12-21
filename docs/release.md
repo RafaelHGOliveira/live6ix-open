@@ -83,14 +83,14 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    cargo build --release --locked     # in app\
    ```
 
-   The build refuses an `ffmpeg.exe` that isn't the one pinned in `app/ffmpeg/ffmpeg.exe.sha256`. The App is `app\target\release\live6ix-open.exe`. Without the variable nothing is embedded, and the App runs only with an `ffmpeg.exe` beside it. Step 4 then takes the same artifacts with `--ffmpeg-exe build\ffmpeg-ci\ffmpeg-exe --ffmpeg-source build\ffmpeg-ci\ffmpeg-source` in place of `--run`.
-4. **Run the script** from the repo's root:
+   The build refuses an `ffmpeg.exe` that isn't the one pinned in `app/ffmpeg/ffmpeg.exe.sha256`. The App is `app\target\release\live6ix-open.exe`. Without the variable nothing is embedded, and the App runs only with an `ffmpeg.exe` beside it.
+4. **Run the script** from the repo's root, on the artifacts step 3 downloaded:
 
    ```powershell
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --run <run id> --key <path>\live6ix-update-key.pem
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe build\ffmpeg-ci\ffmpeg-exe --ffmpeg-source build\ffmpeg-ci\ffmpeg-source --key <path>\live6ix-update-key.pem
    ```
 
-   It asks for the key's passphrase, downloads both FFmpeg artifacts, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`.
+   It asks for the key's passphrase, checks both FFmpeg artifacts, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts itself, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet.
 7. **Announce** it from the repo's root:
