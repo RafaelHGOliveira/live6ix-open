@@ -995,7 +995,9 @@ mod tests {
         let post = |query: String, body: String| http.post(format!("{base}/{secret}/direct{query}")).header("Content-Type", "application/sdp").body(body).send();
         assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 404, "no hub yet");
         let (hub_commands, _heard) = mpsc::unbounded_channel();
-        let media = Media::start(Settings::loopback(), Ingest::bind().unwrap(), None, hub_commands).unwrap();
+        let ingest = Ingest::bind().unwrap();
+        let ports = ingest.ports();
+        let media = Media::start(Settings::loopback(), ingest, None, hub_commands).unwrap();
         network.set_media(media.handle());
         assert_eq!(post(format!("?token={token}"), "v=0".into()).await.unwrap().status(), 403, "before the Name gate");
         send(&mut ws, &fixture("capabilities")).await;
@@ -1016,10 +1018,31 @@ mod tests {
         assert_eq!(http.delete(format!("{base}{location}")).send().await.unwrap().status(), 200);
         assert_eq!(http.delete(format!("{base}/{secret}/direct/../x")).send().await.unwrap().status(), 404, "only a plain session reaches the hub");
 
-        // A Kick takes the token with it.
+        // A session left up gets the media, until the Kick cuts it in the hub.
+        use crate::media::tests::{Ffmpeg, key_frame};
+        let live = ViewerOffer::new(Wants::media()).await;
+        let answer = post(format!("?token={token}"), live.sdp.clone()).await.unwrap();
+        assert_eq!(answer.status(), 201);
+        let mut live = live.answered(&answer.text().await.unwrap());
+        live.connected().await;
+        let (mut video, mut audio) = (Ffmpeg::video(ports, 1), Ffmpeg::audio(ports, 2));
+        let mut send_frames = |from_ms: u64| {
+            for (n, payload) in key_frame(Codec::H264).iter().enumerate() {
+                video.send(from_ms, n == 2, payload);
+            }
+            audio.send(from_ms, false, &[0xfc, 0xff, 0xfe]);
+        };
+        send_frames(0);
+        assert!(!live.packets_for(Duration::from_millis(400)).await.is_empty(), "the media reaches the session before the Kick");
+
+        // A Kick takes the token with it, and its media session in the hub.
         events_kick(&events);
         assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
         assert_eq!(post(format!("?token={token}"), offer).await.unwrap().status(), 403, "and its token admits nothing more");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send_frames(33);
+        send_frames(66);
+        assert!(live.packets_for(Duration::from_millis(400)).await.is_empty(), "nothing reaches the kicked Viewer's session any more");
     }
 
     fn events_kick(events: &mpsc::UnboundedSender<Event>) {
