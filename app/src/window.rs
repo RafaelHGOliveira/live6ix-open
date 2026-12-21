@@ -21,6 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
 /// player's loses one chime.
 pub const SURVIVABLE: [&str; 2] = [crate::audio::engine::PROBE_THREAD, crate::chime::THREAD];
 
+/// Whether a panic on `thread` ends the window: not on a survivable thread, and not in the media hub's
+/// tasks, whose supervisor starts them again and has the session warn (`media::supervise`).
+fn fatal_panic(thread: Option<&str>) -> bool {
+    !crate::media::in_supervised_task() && view::panic_is_fatal(thread, &SURVIVABLE)
+}
+
 /// Clipboard format for UTF-16 text.
 const CF_UNICODETEXT: u32 = 13;
 /// The window's HWND once winit made it (0 before): the clipboard's owner for `copy_text`.
@@ -54,7 +60,7 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
     std::panic::set_hook(Box::new(move |info| {
         let payload = info.payload();
         let text = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
-        if view::panic_is_fatal(std::thread::current().name(), &SURVIVABLE) {
+        if fatal_panic(std::thread::current().name()) {
             ui::fatal(&view::panic_message(&text));
         }
         default_hook(info);
@@ -276,5 +282,22 @@ mod tests {
         assert!(!view::panic_is_fatal(Some(crate::audio::engine::PROBE_THREAD), &SURVIVABLE));
         assert!(!view::panic_is_fatal(Some(crate::chime::THREAD), &SURVIVABLE));
         assert!(view::panic_is_fatal(Some("core"), &SURVIVABLE));
+    }
+
+    /// The media hub's tasks are restarted by their supervisor: a panic there is not the window's end.
+    /// Any other tokio task's still is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_panic_in_the_media_hub_s_tasks_survives_and_any_other_task_s_does_not() {
+        let worker = || std::thread::current().name().map(String::from);
+        let (hub, other) = tokio::spawn(async move {
+            let hub = crate::media::supervised(async { fatal_panic(worker().as_deref()) }).await;
+            (hub, fatal_panic(worker().as_deref()))
+        })
+        .await
+        .unwrap();
+        assert!(!hub, "in the hub's tasks");
+        assert!(other, "a tokio worker outside them");
+        assert!(!crate::media::in_supervised_task(), "the mark goes with the poll");
+        assert!(fatal_panic(Some("tokio-runtime-worker")));
     }
 }

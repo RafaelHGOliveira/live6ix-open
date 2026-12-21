@@ -580,6 +580,32 @@ impl Drop for Guard {
     }
 }
 
+thread_local! {
+    static SUPERVISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is polling one of the tasks `supervise` restarts after a panic: a panic hook
+/// (the window's) asks it to let such a panic pass instead of ending the App.
+pub fn in_supervised_task() -> bool {
+    SUPERVISED.with(|s| s.get())
+}
+
+/// `task`, marked as supervised (`in_supervised_task`) while it is polled, the panic's own poll too.
+pub fn supervised<F: Future>(task: F) -> impl Future<Output = F::Output> {
+    /// Puts the mark back as it was, after the poll or as a panic unwinds through it.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SUPERVISED.with(|s| s.set(self.0));
+        }
+    }
+    let mut task = Box::pin(task);
+    std::future::poll_fn(move |cx| {
+        let _restore = Restore(SUPERVISED.with(|s| s.replace(true)));
+        task.as_mut().poll(cx)
+    })
+}
+
 /// The text of a panic a task ended with.
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     let text = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned());
@@ -596,9 +622,9 @@ async fn supervise(parts: Parts) {
     loop {
         air.codec.store(encode(None), Ordering::Relaxed);
         air.epoch.fetch_add(1, Ordering::Relaxed);
-        let mut ingest_video = Guard(tokio::spawn(ingest(video.clone(), true, packets_tx.clone(), air.clone())));
-        let mut ingest_audio = Guard(tokio::spawn(ingest(audio.clone(), false, packets_tx.clone(), air.clone())));
-        let mut hub = Guard(tokio::spawn(run(make(), inbox.clone(), packets.clone())));
+        let mut ingest_video = Guard(tokio::spawn(supervised(ingest(video.clone(), true, packets_tx.clone(), air.clone()))));
+        let mut ingest_audio = Guard(tokio::spawn(supervised(ingest(audio.clone(), false, packets_tx.clone(), air.clone()))));
+        let mut hub = Guard(tokio::spawn(supervised(run(make(), inbox.clone(), packets.clone()))));
         let ended = tokio::select! {
             r = &mut ingest_video.0 => r,
             r = &mut ingest_audio.0 => r,
