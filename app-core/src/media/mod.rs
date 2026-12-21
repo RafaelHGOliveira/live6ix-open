@@ -145,8 +145,7 @@ fn decode(code: u8) -> Option<Codec> {
 
 /// One of FFmpeg's streams: reads its packets, tells keyframe starts and the wall clock, and hands
 /// them to the hub.
-async fn ingest(socket: std::net::UdpSocket, video: bool, tx: mpsc::Sender<Packet>, air: Arc<Air>) {
-    let Ok(socket) = UdpSocket::from_std(socket) else { return };
+async fn ingest(socket: Arc<UdpSocket>, video: bool, tx: mpsc::Sender<Packet>, air: Arc<Air>) {
     let hz = if video { 90_000 } else { 48_000 };
     let (mut clock, mut epoch) = (Clock::new(hz), air.epoch.load(Ordering::Relaxed));
     // Where the stream comes from (FFmpeg's socket and SSRC), taken from the first packet of each run:
@@ -183,6 +182,9 @@ enum Cmd {
     Punched { sdp: String, reply: oneshot::Sender<Option<String>> },
     Close(String),
     Sets(Vec<Vec<u8>>),
+    /// A panic on demand, for the supervisor's test.
+    #[cfg(test)]
+    Boom,
 }
 
 /// A WHEP session the hub accepted: its id (the DELETE URL's) and the answer.
@@ -226,6 +228,12 @@ impl Handle {
         let _ = self.cmds.send(Cmd::Sets(sets));
     }
 
+    /// Makes the hub's loop panic (the supervisor's test).
+    #[cfg(test)]
+    pub(crate) fn boom(&self) {
+        let _ = self.cmds.send(Cmd::Boom);
+    }
+
     /// A Viewer's hang-up.
     pub fn close(&self, session: &str) {
         let _ = self.cmds.send(Cmd::Close(session.to_string()));
@@ -262,15 +270,24 @@ impl Media {
         let (packets_tx, packets) = mpsc::channel(INGEST_QUEUE);
         let air = Arc::new(Air::default());
         let turns = Arc::new(AtomicU64::new(0));
-        let tasks = vec![
-            tokio::spawn(self::ingest(ingest.video, true, packets_tx.clone(), air.clone())),
-            tokio::spawn(self::ingest(ingest.audio, false, packets_tx, air.clone())),
-            tokio::spawn(run(Engine::new(settings, port, v4, v6, room, commands, air, turns.clone()), inbox, packets)),
-        ];
+        let (video, audio) = (Arc::new(UdpSocket::from_std(ingest.video)?), Arc::new(UdpSocket::from_std(ingest.audio)?));
+        let parts = Parts {
+            make: Box::new({
+                let (air, turns, commands) = (air.clone(), turns.clone(), commands.clone());
+                move || Engine::new(settings.clone(), port, v4.clone(), v6.clone(), room.clone(), commands.clone(), air.clone(), turns.clone())
+            }),
+            video,
+            audio,
+            packets_tx,
+            inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
+            packets: Arc::new(tokio::sync::Mutex::new(packets)),
+            commands,
+            air,
+        };
         Ok(Media {
             handle: Handle { cmds },
             port,
-            tasks,
+            tasks: vec![tokio::spawn(supervise(parts))],
             #[cfg(test)]
             turns,
         })
@@ -489,6 +506,8 @@ impl Engine {
                 let _ = reply.send(self.punch(&sdp));
             }
             Cmd::Sets(sets) => self.sets = sets,
+            #[cfg(test)]
+            Cmd::Boom => panic!("the hub's loop panicked"),
             Cmd::Close(id) => {
                 if let Some(peer) = self.peers.iter_mut().find(|p| p.id == id && !p.viewer()) {
                     peer.rtc.disconnect();
@@ -538,7 +557,67 @@ impl Engine {
     }
 }
 
-async fn run(mut engine: Engine, mut inbox: mpsc::UnboundedReceiver<Cmd>, mut packets: mpsc::Receiver<Packet>) {
+/// What `supervise` starts the hub from, again after a panic: the sockets, the inbox and the ingest queue
+/// outlive the loop (their receivers behind a lock the loop holds while it runs), and `make` builds an
+/// engine with none of the peers or what was on air.
+struct Parts {
+    make: Box<dyn Fn() -> Engine + Send>,
+    video: Arc<UdpSocket>,
+    audio: Arc<UdpSocket>,
+    packets_tx: mpsc::Sender<Packet>,
+    inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Cmd>>>,
+    packets: Arc<tokio::sync::Mutex<mpsc::Receiver<Packet>>>,
+    commands: mpsc::UnboundedSender<Command>,
+    air: Arc<Air>,
+}
+
+/// Aborts its task when dropped: the supervisor's tasks go with it.
+struct Guard(JoinHandle<()>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The text of a panic a task ended with.
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    let text = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned());
+    text.unwrap_or_else(|| "a panic".into()).chars().take(200).collect()
+}
+
+/// The hub and its two ingest tasks, kept going: a panic in any of them (str0m reading an offer or a
+/// datagram, say) would otherwise end the Lives' media in silence, every WHEP offer answered 502 from
+/// then on. The three start again, with no peers and nothing on air, and the session is told
+/// (`Command::MediaStopped`): it warns and starts the Stream over, which tells the new hub what is on
+/// air, and the Viewers' pages connect again by themselves.
+async fn supervise(parts: Parts) {
+    let Parts { make, video, audio, packets_tx, inbox, packets, commands, air } = parts;
+    loop {
+        air.codec.store(encode(None), Ordering::Relaxed);
+        air.epoch.fetch_add(1, Ordering::Relaxed);
+        let mut ingest_video = Guard(tokio::spawn(ingest(video.clone(), true, packets_tx.clone(), air.clone())));
+        let mut ingest_audio = Guard(tokio::spawn(ingest(audio.clone(), false, packets_tx.clone(), air.clone())));
+        let mut hub = Guard(tokio::spawn(run(make(), inbox.clone(), packets.clone())));
+        let ended = tokio::select! {
+            r = &mut ingest_video.0 => r,
+            r = &mut ingest_audio.0 => r,
+            r = &mut hub.0 => r,
+        };
+        match ended {
+            Err(e) if e.is_panic() => {
+                let _ = commands.send(Command::MediaStopped(panic_text(e.into_panic())));
+                // The next input may panic it again: not in a tight loop.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            // Every handle dropped, or aborted: over.
+            _ => return,
+        }
+    }
+}
+
+async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Cmd>>>, packets: Arc<tokio::sync::Mutex<mpsc::Receiver<Packet>>>) {
+    let (mut inbox, mut packets) = (inbox.lock().await, packets.lock().await);
     let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Out)>();
     let (mut buf4, mut buf6) = (vec![0u8; DATAGRAM], vec![0u8; DATAGRAM]);
     // Not borrowed from `engine`, whose methods the select's branches call.

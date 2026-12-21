@@ -74,6 +74,14 @@ pub const LINK_FAILED: &str = "The viewer link could not start";
 /// The App's fatal error when its media server (the video's UDP ports) can't start, before ": <the reason>".
 pub const MEDIA_FAILED: &str = "The video server could not start";
 
+/// The warning when the media server (the hub of `media`) stopped by itself and started again.
+pub fn media_stopped(why: &str) -> String {
+    format!("The video server stopped ({why}): restarting the stream")
+}
+
+/// The Stream's error when the media server stopped again and again.
+pub const MEDIA_UNSTABLE: &str = "The video server keeps stopping";
+
 /// Every Reach text with its next step, the update notice and every failure and warning message the
 /// App itself shows the Broadcaster on the Card or the Host page (issue #38), as the README quotes
 /// them: "…" where the App fills in a folder, a version or a reason. The README must hold each one
@@ -97,6 +105,8 @@ pub fn documented() -> Vec<String> {
         MIC_MISSING.to_string(),
         crate::on_air::cant_isolate(&["…".to_string()]),
         bitrate_failed("…"),
+        media_stopped("…"),
+        MEDIA_UNSTABLE.to_string(),
         crate::view::panic_message("…"),
         format!("{}: …", crate::transmitter::FFMPEG_FAILED),
         crate::app::PATH_TOO_LONG.to_string(),

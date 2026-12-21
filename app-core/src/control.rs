@@ -41,6 +41,10 @@ pub enum Command {
     /// The media hub wants a keyframe (`media`): a Viewer joined, or sent a PLI or a FIR. At most one
     /// a second; the session passes it to the transmitter's FFmpeg.
     Keyframe,
+    /// The media hub's loop panicked (`media`) and a new one took over, without the Viewers' peers or what
+    /// was on air: the session warns and starts the Stream over, which tells the new hub what is on air.
+    /// The text is the panic's message.
+    MediaStopped(String),
 }
 
 /// What the session tells the window or the headless stdout. Each one but `Thumbnail` serializes as the

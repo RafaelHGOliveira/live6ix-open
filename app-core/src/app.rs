@@ -59,9 +59,23 @@ fn keep_clips_folder(config_path: &Path, picked: &Path) -> Result<String, String
     Ok(path)
 }
 
+/// Stops of the media hub within `MEDIA_EXIT_WINDOW` that end a Stream in an error instead of starting it
+/// over (each restart makes a new transmitter, so its own restart limit never trips).
+const MEDIA_EXITS: usize = 3;
+const MEDIA_EXIT_WINDOW: Duration = Duration::from_secs(60);
+
+/// Records a stop of the media hub at `now`; true when it is the `MEDIA_EXITS`th within the window.
+fn too_many_stops(stops: &mut Vec<Instant>, now: Instant) -> bool {
+    stops.retain(|t| now.duration_since(*t) < MEDIA_EXIT_WINDOW);
+    stops.push(now);
+    stops.len() >= MEDIA_EXITS
+}
+
 struct App<'a, P: Platform> {
     env: &'a Env,
     job: Arc<P::Job>,
+    /// Recent stops of the media hub (`too_many_stops`).
+    media_stops: Vec<Instant>,
     inventory: Inventory,
     /// The config and what goes on air with it: the decisions this loop carries out.
     on_air: OnAir,
@@ -277,6 +291,23 @@ impl<P: Platform> App<'_, P> {
         self.report();
     }
 
+    /// The media hub stopped by itself and started again (`media::supervise`): warns, and starts a
+    /// Stream that was on over, as a MediaMTX that exited used to. Too many stops in a row end it in an error.
+    async fn on_media_stopped(&mut self, why: &str) {
+        P::ui().warn(&crate::ui_text::media_stopped(why));
+        if self.transmitter.is_none() || self.stream.off_air() {
+            return;
+        }
+        if too_many_stops(&mut self.media_stops, Instant::now()) {
+            self.media_stops.clear();
+            self.stop_transmitter().await;
+            self.stream.status(Status::Error(crate::ui_text::MEDIA_UNSTABLE.into()));
+            self.report();
+            return;
+        }
+        self.start_stream().await;
+    }
+
     async fn stop_stream(&mut self) {
         self.stop_transmitter().await;
         self.stream.stop();
@@ -451,6 +482,9 @@ impl<P: Platform> App<'_, P> {
                     transmitter.request_keyframe();
                 }
             }
+            // The hub started again without what was on air: a Stream that was on starts over (its
+            // FFmpeg and the on-air codec tell the new hub); the pages connect again by themselves.
+            Command::MediaStopped(why) => self.on_media_stopped(&why).await,
             // `run_session` ends for it before it gets here.
             Command::Quit => {}
         }
@@ -532,6 +566,7 @@ pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: In
     let mut s: App<'_, P> = App {
         env,
         job,
+        media_stops: Vec::new(),
         // This App takes the page's `quit`.
         inventory: Inventory { quit: Some(true), ..inventory },
         on_air: OnAir::new(config),
@@ -1502,6 +1537,7 @@ mod tests {
         let s = App {
             env,
             job,
+            media_stops: Vec::new(),
             inventory,
             on_air: OnAir::new(config),
             stream: Stream::default(),
@@ -1803,6 +1839,41 @@ mod tests {
         assert_eq!(s.stream.state(), StreamState::Restarting, "the encoder is off the set for the rest of the session");
         assert!(s.transmitter.as_ref().unwrap().bitrates.lock().unwrap().is_empty(), "and never asked again");
         s.stop_stream().await;
+    }
+
+    #[test]
+    fn three_stops_of_the_media_hub_within_a_minute_are_too_many() {
+        let t0 = Instant::now();
+        let mut stops = Vec::new();
+        assert!(!too_many_stops(&mut stops, t0));
+        assert!(!too_many_stops(&mut stops, t0 + Duration::from_secs(61)), "the first one is out of the window");
+        assert!(!too_many_stops(&mut stops, t0 + Duration::from_secs(70)));
+        assert!(too_many_stops(&mut stops, t0 + Duration::from_secs(80)));
+    }
+
+    #[tokio::test]
+    async fn a_stop_of_the_media_hub_warns_starts_the_stream_over_and_three_in_a_minute_end_it() {
+        let env = env("media-stopped");
+        let mut s = session(&env);
+        let warned = |why: &str| TEST_UI.lines.lock().unwrap().iter().any(|l| l.contains(&crate::ui_text::media_stopped(why)));
+        // Off air: the warning, and nothing to start over.
+        s.command(Command::MediaStopped("idle".into())).await;
+        assert!(warned("idle") && s.transmitter.is_none());
+
+        s.command(Command::Start).await;
+        s.on_status(Status::Streaming(Codec::Av1));
+        assert_eq!(s.stream.state(), StreamState::Streaming);
+        s.command(Command::MediaStopped("first".into())).await;
+        assert!(warned("first"), "one line says what stopped");
+        assert_eq!(s.stream.state(), StreamState::Restarting, "the Stream started over, so the new hub hears what is on air");
+        s.on_status(Status::Streaming(Codec::Av1));
+        s.command(Command::MediaStopped("second".into())).await;
+        assert_eq!(s.stream.state(), StreamState::Restarting);
+        s.on_status(Status::Streaming(Codec::Av1));
+        s.command(Command::MediaStopped("third".into())).await;
+        assert_eq!(s.stream.state(), StreamState::Error, "again and again: an error, not a restart loop");
+        assert_eq!(s.stream.message(), Some(crate::ui_text::MEDIA_UNSTABLE));
+        assert!(s.transmitter.is_none());
     }
 
     #[tokio::test]

@@ -463,7 +463,7 @@ async fn keyframe_requests_are_one_a_second_however_many_viewers_ask() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     let first = hub.keyframes();
-    assert!(first >= 1, "asked at once");
+    assert_eq!(first, 1, "asked at once, once: the other joins wait for the second to be over");
     viewers[0].pli();
     viewers[1].pli();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -475,10 +475,12 @@ async fn keyframe_requests_are_one_a_second_however_many_viewers_ask() {
     viewers[1].pli();
     tokio::time::sleep(Duration::from_millis(150)).await;
     let within = hub.keyframes();
-    assert!(first + within <= 2, "in the first second, at most the first one and one more: {first} + {within}");
+    assert_eq!(within, 0, "nothing more in the first second, whoever asks");
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let later = hub.keyframes();
-    assert!(later <= 1, "what waited is asked once: {later}");
+    assert_eq!(later, 1, "what waited (three joins and four PLIs) is asked once, when the second is over");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(hub.keyframes(), 0, "and nothing is left waiting after it");
 }
 
 /// The sender reports tie audio and video to one wall clock: a video frame and an audio packet
@@ -680,6 +682,34 @@ async fn rtcp_on_an_ingest_port_is_no_media_and_a_second_sender_is_not_the_strea
     // The audio's timestamps went 20 ms to 20 ms from FFmpeg's own: a report's SSRC taken for a timestamp would show.
     let step = |w: &[&Rx]| w[1].ts.wrapping_sub(w[0].ts);
     assert!(audio_packets.windows(2).all(|w| step(w) < 48_000 / 2), "no jump in the audio clock: {audio_packets:?}");
+}
+
+#[tokio::test]
+async fn a_panic_in_the_hub_starts_it_again_and_tells_the_session() {
+    let mut hub = hub();
+    let handle = hub.media.handle();
+    handle.on_air(Some(Codec::H264));
+    let (_before, _) = hub.viewer(Wants::media()).await;
+    // Nothing runs this for the Viewers' sake: the loop panics (a str0m bug on an offer, say).
+    handle.boom();
+    let told = loop {
+        match tokio::time::timeout(WAIT, hub.commands.recv()).await.expect("the session is told in time").expect("the session's channel is open") {
+            Command::MediaStopped(why) => break why,
+            Command::Keyframe => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(told, "the hub's loop panicked");
+    // The new hub answers: it knows nothing is on air until the session starts the Stream over...
+    assert_eq!(handle.offer(Offer::new(Wants::media()).await.sdp).await.unwrap_err(), 404, "the new hub, with nothing on air");
+    handle.on_air(Some(Codec::H264));
+    // ...and then serves a Viewer again, from the same ingest ports.
+    let (mut client, session) = hub.viewer(Wants::media()).await;
+    let h264 = pts(&session.sdp, "H264/90000");
+    let (mut video, mut audio) = (Ffmpeg::video(hub.ports, 9), Ffmpeg::audio(hub.ports, 10));
+    play(&mut video, &mut audio, Codec::H264, 0, 4, true).await;
+    let got: Vec<Rx> = client.packets_for(Duration::from_millis(500)).await.into_iter().filter(|p| h264.contains(&p.pt)).collect();
+    assert_eq!(got.len(), 3 + 3, "the keyframe and the frames after it reach the Viewer of the new hub: {got:?}");
 }
 
 #[test]
