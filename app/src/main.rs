@@ -6,7 +6,7 @@ use screen_share::channel;
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
 use screen_share::transmitter::Publish;
-use screen_share::{config, console, headless, inventory, job::Job, media, paths, restart, siblings, ui, ui_text, update, window};
+use screen_share::{bundled, config, console, headless, inventory, job::Job, media, paths, restart, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::net::IpAddr;
@@ -49,12 +49,13 @@ fn updates() -> (String, String) {
     }
 }
 
-/// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg is the
-/// sibling `ffmpeg.exe` in the App's own folder (ADR 0002), or SCREEN_SHARE_FFMPEG; a missing one is
-/// the error the Card shows. `ingest` is where the media hub reads what FFmpeg sends.
-fn env(ingest: Publish) -> Result<Env, siblings::Missing> {
+/// Production defaults; SCREEN_SHARE_* point at a local stack during development. FFmpeg is
+/// SCREEN_SHARE_FFMPEG, else the sibling `ffmpeg.exe` in the App's own folder (ADR 0002), else the
+/// one a release build embeds, unpacked into %LOCALAPPDATA%\Live6ix\bin (issue #77); a missing one
+/// is the error the Card shows. `ingest` is where the media hub reads what FFmpeg sends.
+fn env(ingest: Publish) -> Result<Env, String> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let ffmpeg = siblings::find(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from))?;
+    let ffmpeg = bundled::ffmpeg(&exe_dir, std::env::var_os("SCREEN_SHARE_FFMPEG").map(PathBuf::from), &paths::local_dir(), bundled::BUNDLE.as_ref())?;
     Ok(Env { ffmpeg, config_path: paths::config_path(), ingest, clips_dir: paths::clips_dir() })
 }
 

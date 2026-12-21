@@ -26,6 +26,7 @@ pub use screen_share_core::reach;
 pub use screen_share_core::room;
 pub mod console;
 pub use screen_share_core::siblings;
+pub mod bundled;
 pub mod ui;
 pub use screen_share_core::view;
 pub use screen_share_core::ui_text;

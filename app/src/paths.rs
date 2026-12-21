@@ -10,6 +10,16 @@ pub fn config_path() -> PathBuf {
     base.join("screen-share").join("config.json")
 }
 
+/// %LOCALAPPDATA%\Live6ix, where a release build unpacks its FFmpeg (`bin`) and the notices that go
+/// with it (`notices`, issue #77); `SCREEN_SHARE_LOCAL` overrides it (development and tests).
+pub fn local_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("SCREEN_SHARE_LOCAL") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("Live6ix")
+}
+
 /// The Videos known folder's `Live6ix`, wherever the Broadcaster moved it; `SCREEN_SHARE_CLIPS` overrides it
 /// (development and tests).
 pub fn clips_dir() -> PathBuf {

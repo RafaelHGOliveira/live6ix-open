@@ -97,6 +97,7 @@ pub fn documented() -> Vec<String> {
         crate::update::failed_text("…"),
         crate::update::no_restart_text("…", "…"),
         missing(vec![FFMPEG]),
+        crate::siblings::unpack_failed("…", "…"),
         format!("{HOST_PAGE_FAILED}: …"),
         format!("{LINK_FAILED}: …"),
         format!("{MEDIA_FAILED}: …"),
