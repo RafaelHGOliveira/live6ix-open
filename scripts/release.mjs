@@ -47,7 +47,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
+import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const REPO = 'RafaelHGOliveira/live6ix-open';
@@ -276,6 +276,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
     'ffmpeg.exe': sha256(ffmpeg),
     'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
     'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(sourceRef))),
+    'mediamtx.exe': sha256(Buffer.from(MEDIAMTX_PLACEHOLDER)),
   };
   for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) expected[name] = sha256(readFileSync(join(ROOT, name)));
   if (Object.keys(expected).sort().join() !== [...ZIP_FILES].sort().join()) throw new Error('release.mjs and release-zip.mjs disagree on the zip\'s files');

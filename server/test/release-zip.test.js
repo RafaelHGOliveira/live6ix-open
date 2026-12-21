@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { ZIP_FILES, zip } from '../../scripts/release-zip.mjs';
+import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, zip } from '../../scripts/release-zip.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/release-zip.mjs', import.meta.url));
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -77,8 +77,9 @@ test('the zip holds exactly the App, its sibling, the licenses, the notices and 
     const path = join(dir, 'out', 'Live6ix-1.2.3.zip');
     const entries = unzip(readFileSync(path));
     assert.deepEqual([...entries.keys()], ZIP_FILES);
-    assert.deepEqual(ZIP_FILES, ['live6ix-open.exe', 'ffmpeg.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
+    assert.deepEqual(ZIP_FILES, ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt']);
     assert.deepEqual(entries.get('live6ix-open.exe'), files.app);
+    assert.equal(entries.get('mediamtx.exe').toString(), MEDIAMTX_PLACEHOLDER);
     assert.deepEqual(entries.get('ffmpeg.exe'), files.ffmpeg);
     assert.deepEqual(entries.get('FFMPEG-LICENSE.txt'), files.license);
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
@@ -123,6 +124,27 @@ test('the zip tells one story about ffmpeg.exe\'s license: LGPL v2.1 or later, n
     const sourceReadme = readFileSync(join(ROOT, 'app', 'ffmpeg', 'SOURCE-README.md'), 'utf8');
     assert.match(sourceReadme, /LGPL version 2\.1, section 4,/);
     assert.doesNotMatch(sourceReadme, /section 6/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 0.6.x's update (its `update::swaps`) takes these three entries and refuses a zip without any of
+// them (#78): mediamtx.exe is a fixed text placeholder, no program, that says it can be deleted.
+test('the zip carries the three files 0.6.x swaps, mediamtx.exe as a placeholder', () => {
+  const { dir } = artifacts();
+  try {
+    assert.equal(run(dir).status, 0);
+    const entries = unzip(readFileSync(join(dir, 'out', 'Live6ix-1.2.3.zip')));
+    for (const name of ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe']) assert.ok(entries.has(name), name);
+    const placeholder = entries.get('mediamtx.exe');
+    assert.equal(placeholder.toString(), MEDIAMTX_PLACEHOLDER);
+    assert.notEqual(placeholder.subarray(0, 2).toString(), 'MZ', 'not an exe');
+    assert.match(MEDIAMTX_PLACEHOLDER, /placeholder/);
+    assert.match(MEDIAMTX_PLACEHOLDER, /Live6ix 0\.7\.0 no longer uses MediaMTX/);
+    assert.match(MEDIAMTX_PLACEHOLDER, /Live6ix 0\.6\.x/);
+    assert.match(MEDIAMTX_PLACEHOLDER, /can delete it/);
+    assert.ok(MEDIAMTX_PLACEHOLDER.split('\r\n').every((line) => !line.includes('\n')), 'CRLF only');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

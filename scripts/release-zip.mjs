@@ -7,7 +7,7 @@
 // --ffmpeg and --ffmpeg-license are the ffmpeg-exe artifact of .github/workflows/ffmpeg-windows.yml,
 // --ffmpeg-source its ffmpeg-source artifact's tar. The zip, <dir>/Live6ix-<version>.zip (default
 // build/release, version from app/Cargo.toml), holds exactly ZIP_FILES at its root: the App and its
-// sibling, the license with its additional permission, the third-party notices, FFmpeg's own
+// sibling, 0.6.x's placeholder mediamtx.exe (MEDIAMTX_PLACEHOLDER), the license with its additional permission, the third-party notices, FFmpeg's own
 // LICENSE.txt (its LGPL and the notices of what it links), and a pointer to FFmpeg's Corresponding
 // Source: `ffmpeg-source.tar` on its own release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>` (issue #64), with its SHA-256. The same
 // artifacts give the same zip, byte for byte (fixed dates). Checking the artifacts' hashes is the
@@ -21,7 +21,19 @@ import { crc32, deflateRawSync } from 'node:zlib';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const REPO = 'https://github.com/RafaelHGOliveira/live6ix-open';
 
-export const ZIP_FILES = ['live6ix-open.exe', 'ffmpeg.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
+export const ZIP_FILES = ['live6ix-open.exe', 'ffmpeg.exe', 'mediamtx.exe', 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt'];
+
+// mediamtx.exe is not an exe: the App no longer runs MediaMTX (#84), but 0.6.x's update swaps
+// live6ix-open.exe, ffmpeg.exe and mediamtx.exe and refuses a zip without any of them, so this text
+// stands in for it and the App deletes it at launch (`update::cleanup_mediamtx`). It leaves the zip
+// once no 0.6.x needs to update (issue #78).
+export const MEDIAMTX_PLACEHOLDER = [
+  'This mediamtx.exe is a placeholder, not a program.',
+  '',
+  'Live6ix 0.7.0 no longer uses MediaMTX. This file is in the zip only so that Live6ix 0.6.x can',
+  'update itself to it. You can delete it.',
+  '',
+].join('\r\n');
 
 export const zipName = (version) => `Live6ix-${version}.zip`;
 
@@ -113,6 +125,7 @@ export function assemble({ app, ffmpeg, ffmpegLicense, source, version, out }) {
   const files = {
     'live6ix-open.exe': read(app, '--app (live6ix-open.exe)'),
     'ffmpeg.exe': read(ffmpeg, '--ffmpeg (ffmpeg.exe)'),
+    'mediamtx.exe': Buffer.from(MEDIAMTX_PLACEHOLDER),
     'LICENSE.md': read(join(ROOT, 'LICENSE.md'), 'LICENSE.md'),
     'ADDITIONAL-PERMISSION.md': read(join(ROOT, 'ADDITIONAL-PERMISSION.md'), 'ADDITIONAL-PERMISSION.md'),
     'THIRD-PARTY-NOTICES.md': read(join(ROOT, 'THIRD-PARTY-NOTICES.md'), 'THIRD-PARTY-NOTICES.md'),

@@ -242,6 +242,15 @@ pub fn cleanup(exe: &Path) {
     }
 }
 
+/// What an update from 0.6.x leaves beside `exe` (issue #78): the MediaMTX its swap set aside and
+/// the zip's placeholder that took its place. A file in use or missing is no error.
+pub fn cleanup_mediamtx(exe: &Path) {
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    for name in ["mediamtx.exe.old", "mediamtx.exe"] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 /// One file of the update: `new` goes in at `target`, and `target` aside to its `.old`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swap {
@@ -360,6 +369,7 @@ pub async fn update<P: Platform>(client: &reqwest::Client, manifests: &str, rele
     for (_, file) in swaps(exe, pid) {
         cleanup(&file.target);
     }
+    cleanup_mediamtx(exe);
     let ui = P::ui();
     if let Some(from) = updated_from {
         return ui.step(&format!("Updated from {from} to {}", P::VERSION));
@@ -583,6 +593,21 @@ mod tests {
         left.sort();
         assert_eq!(left, ["notes.txt", "screen-share.exe", "screen-share.exe.x.new"]);
         cleanup(&dir.join("missing").join("screen-share.exe")); // a folder it cannot read is no error
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_mediamtx_takes_what_an_update_from_0_6_left() {
+        let dir = scratch("mediamtx");
+        let exe = dir.join("live6ix-open.exe");
+        for name in ["live6ix-open.exe", "ffmpeg.exe", "mediamtx.exe", "mediamtx.exe.old", "mediamtx.yml", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        cleanup_mediamtx(&exe);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["ffmpeg.exe", "live6ix-open.exe", "mediamtx.yml", "notes.txt"]);
+        cleanup_mediamtx(&exe); // nothing left to take is no error
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
