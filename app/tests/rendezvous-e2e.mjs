@@ -108,7 +108,7 @@ const rendezvous = `http://127.0.0.1:${await listening(pages)}/live6ix-open/`;
 const config = join(dir, 'config.json');
 writeFileSync(config, JSON.stringify({ stun_servers: [`127.0.0.1:${stun.address().port}`], relays: [relayUrl], rendezvous }));
 const app = spawn(exe, [], {
-  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_PUNCHED: '1', SCREEN_SHARE_CONFIG: config },
+  env: { ...process.env, SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_PUNCHED: '1', SCREEN_SHARE_CONFIG: config, SCREEN_SHARE_CLIPS: join(dir, 'clips'), SCREEN_SHARE_LOCAL: join(dir, 'local') },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const exited = new Promise((resolve) => app.on('exit', (code) => resolve(code)));

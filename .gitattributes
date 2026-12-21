@@ -9,3 +9,9 @@ app/ffmpeg/** text eol=lf
 # Upstream license files byte for byte as fetched (sources.txt pins their hashes), and go version -m's
 # output as printed, trailing tab included.
 app/notices/** -text -whitespace
+# Byte for byte as upstream ships them, on Windows too: rendezvous.test.js pins noble-secp256k1's
+# SHA-256, and third-party-notices.mjs --check compares the badges with Slint's.
+server/public/noble-secp256k1.js -text
+server/public/made-with-slint-*.svg -text
+# The page tests match the workflows across line ends.
+.github/workflows/*.yml text eol=lf

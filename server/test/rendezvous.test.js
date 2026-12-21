@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, normalize } from 'node:path';
+import { join, posix } from 'node:path';
 import { schnorr } from '../public/noble-secp256k1.js';
 import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, VERSION_NEWER_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
 import { build, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
@@ -330,7 +330,7 @@ test('the Rendezvous page builds as a static site with every file it needs, all 
       if (done.has(file)) continue;
       done.add(file);
       assert.ok(existsSync(join(out, file)), `missing ${file}`);
-      for (const spec of imports(readFileSync(join(out, file), 'utf8'))) todo.push(normalize(join(dirname(file), spec)));
+      for (const spec of imports(readFileSync(join(out, file), 'utf8'))) todo.push(posix.normalize(posix.join(posix.dirname(file), spec)));
     }
     for (const needed of ['static/rendezvous.js', 'static/noble-secp256k1.js', 'static/whep.js', 'static/chat-panel.js']) assert.ok(done.has(needed), needed);
     const public_ = readdirSync(new URL('../public/', import.meta.url)).filter((n) => n !== 'index.html');

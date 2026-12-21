@@ -75,14 +75,22 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
 2. **FFmpeg.** Run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
-3. **Build the App**, from a clean checkout of `main`: `cargo build --release` in `app/`. The App is `app\target\release\live6ix-open.exe`.
-4. **Run the script** from the repo's root:
+3. **Build the App**, from a clean checkout of `main`, with step 2's `ffmpeg.exe` inside it (issue #77). Download the run's artifacts, name the exe in `LIVE6IX_EMBED_FFMPEG` (a full path; its `LICENSE.txt` stays beside it), and build:
 
    ```powershell
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --run <run id> --key <path>\live6ix-update-key.pem
+   gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D build\ffmpeg-ci
+   $env:LIVE6IX_EMBED_FFMPEG = "$PWD\build\ffmpeg-ci\ffmpeg-exe\ffmpeg.exe"
+   cargo build --release --locked     # in app\
    ```
 
-   It asks for the key's passphrase, downloads both FFmpeg artifacts, checks, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--ffmpeg-exe <dir> --ffmpeg-source <dir>` take artifacts already downloaded, in place of `--run`.
+   The build refuses an `ffmpeg.exe` that isn't the one pinned in `app/ffmpeg/ffmpeg.exe.sha256`. The App is `app\target\release\live6ix-open.exe`. Without the variable nothing is embedded, and the App runs only with an `ffmpeg.exe` beside it.
+4. **Run the script** from the repo's root, on the artifacts step 3 downloaded:
+
+   ```powershell
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe build\ffmpeg-ci\ffmpeg-exe --ffmpeg-source build\ffmpeg-ci\ffmpeg-source --key <path>\live6ix-update-key.pem
+   ```
+
+   It asks for the key's passphrase, checks both FFmpeg artifacts, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts itself, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet.
 7. **Announce** it from the repo's root:
