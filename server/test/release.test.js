@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
+import { MEDIAMTX_PLACEHOLDER, ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
 import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -72,6 +72,7 @@ test('--no-upload assembles the zip, signs a manifest the App verifies, and uplo
     assert.deepEqual(calls, [], 'gh never ran');
     const zipBytes = readFileSync(out.zip);
     assert.deepEqual([...readZip(zipBytes).keys()], ZIP_FILES);
+    assert.equal(readZip(zipBytes).get('mediamtx.exe').toString(), MEDIAMTX_PLACEHOLDER, 'checked, then signed (#78)');
     assert.equal(out.manifest, join(opts.work, MANIFEST));
     const manifest = JSON.parse(readFileSync(out.manifest, 'utf8'));
     assert.deepEqual({ ...manifest, signature: undefined }, { version: '1.2.3', sha256: sha256(zipBytes), file: 'Live6ix-1.2.3.zip', size: zipBytes.length, signature: undefined });
@@ -363,6 +364,7 @@ test('it refuses to sign a zip whose files differ from the hashes they were chec
   checkZip(zip(files), expected);
   assert.throws(() => checkZip(zip(files), { ...expected, 'ffmpeg.exe': sha256(Buffer.from('the checked ffmpeg.exe')) }), /ffmpeg\.exe in the zip is .*not signing/);
   assert.throws(() => checkZip(zip([...files, { name: 'extra.exe', bytes: Buffer.from('x') }]), expected), /not signing/);
+  assert.throws(() => checkZip(zip(files.filter(({ name }) => name !== 'mediamtx.exe')), expected), /not signing/, 'no placeholder, no 0.6.x update (#78)');
   assert.throws(() => checkZip(zip(files.slice(1)), expected), /not signing/);
 });
 
