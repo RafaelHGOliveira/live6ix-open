@@ -2,7 +2,9 @@
 //! the App's local ports and the Link secret, `Reach::start` gives back the Reach (`State`), the
 //! links and `stop`, which releases everything the module holds.
 //!
-//! Its checks run at launch and again whenever the network changes (the LAN address moves): STUN
+//! Its checks run at launch and again whenever the network changes (the LAN address moves, or the
+//! public one, which a held Path is asked about every `RECHECK`), when the router stops granting the
+//! Path that held, and, with a backoff, while no Path holds: STUN
 //! for the public IPv4 and the mapping behavior, the router's WAN address over UPnP IGD or NAT-PMP,
 //! and global IPv6. Comparing the WAN address with STUN's tells a public IPv4 from CGNAT or a
 //! double NAT. With a public IPv4 (or a router that wouldn't tell its WAN address while STUN saw
@@ -52,6 +54,11 @@ pub const TRY_STEP: &str = "Send the link. If a friend can't connect, ask them t
 /// How long a mapping is asked for, renewed at half: a mapping left by an App that died goes by
 /// itself, unless the router grants only permanent ones.
 pub const LEASE: Duration = Duration::from_secs(3600);
+/// How often a held Path is asked about: a new public IPv4 (a reconnection of the ISP's) kills the
+/// link, and a router that restarted forgot its mappings, with nothing on this PC to tell.
+pub const RECHECK: Duration = Duration::from_secs(5 * 60);
+/// The first wait before trying again when the router failed or no Path held; it doubles up to `RECHECK`.
+pub const RETRY: Duration = Duration::from_secs(30);
 
 /// The App's local ports the Paths open to the internet: the network listener (TCP) and the media
 /// hub's UDP port (`media::Media::port`), which also carries the Punched path's peers. `ipv6`:
@@ -84,6 +91,10 @@ pub struct Settings {
     pub every: Duration,
     /// The Mapped path's lease (`LEASE`).
     pub lease: Duration,
+    /// How often a held Path is asked about, its public address too, whatever its lease (`RECHECK`).
+    pub recheck: Duration,
+    /// The first wait before trying again after a failure (`RETRY`), doubled up to `recheck`.
+    pub retry: Duration,
     /// This PC's LAN address (`network::lan_ip`).
     pub lan: fn() -> Ipv4Addr,
     /// The Punched path's public Nostr relays (`ws://` or `wss://`), all at once.
@@ -110,6 +121,8 @@ impl Settings {
             wait: Duration::from_secs(2),
             every: Duration::from_secs(5),
             lease: LEASE,
+            recheck: RECHECK,
+            retry: RETRY,
             lan: crate::network::lan_ip,
             relays: given(relays).unwrap_or(built_in),
             rendezvous: rendezvous.filter(|r| !r.is_empty()).map_or(page, String::from),
@@ -354,11 +367,12 @@ impl Reach {
         let (tx, state) = watch::channel(State::checking());
         let (quit, quitting) = watch::channel(false);
         let task = tokio::spawn(async move {
-            let mut quitting = quitting;
+            let (mut quitting, mut misses) = (quitting, 0);
             loop {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
-                // `hold` leaves the Reach Checking when it returns for a new network.
-                if hold(ports, (&secret, &key), &settings, &mut lan, &gateways, &tx, &mut quitting).await {
+                // `hold` leaves the Reach Checking when it returns for a new network, and as it was
+                // when it returns to try the same one again.
+                if hold(ports, (&secret, &key), &settings, &mut lan, &mut misses, &gateways, &tx, &mut quitting).await {
                     return;
                 }
             }
@@ -398,8 +412,11 @@ fn punched_link(rendezvous: &str, secret: &str, key: &RoomKey) -> String {
 
 /// One network's turn: the checks, the Mapped path, then the IPv6 path when it failed, then the
 /// Punched path when both did; then the mappings or pinholes held (renewed), or the Rendezvous's
-/// subscription, until the LAN address moves or the module quits, and removed. True: quit.
-async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
+/// subscription, until an address moves, the router stops granting them or the module quits, and
+/// removed. With no Path, until it is time to try again (`misses`: how many turns in a row found
+/// none). True: quit.
+#[allow(clippy::too_many_arguments)]
+async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, misses: &mut u32, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
@@ -431,14 +448,16 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
             _ = quitting.changed() => return true,
         };
     }
-    // The network changed during the checks: their links would name the old one. Start over, still
-    // Checking, with nothing published.
+    // The network changed during the checks: their links would name the old one. Start over, Checking,
+    // with nothing published.
     let now = (settings.lan)();
     if now != *lan {
+        tell(tx, State::checking());
+        advertise(None);
         if let Some(h) = held {
             h.remove(g).await;
         }
-        *lan = now;
+        (*lan, *misses) = (now, 0);
         return false;
     }
     let lan_link = link(*lan, ports.network, secret);
@@ -449,44 +468,133 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
             let path = if h.public().is_ipv6() { Path::Ipv6 } else { Path::Mapped };
             Link { path, url: link(h.public(), h.link_port(), secret) }
         });
-        tx.send_replace(State::checked(lan_link.clone(), internet.or_else(|| punched_link.clone()), tried.clone(), checks.clone()));
+        tell(tx, State::checked(lan_link.clone(), internet.or_else(|| punched_link.clone()), tried.clone(), checks.clone()));
     };
     publish(&held);
-    let quit = loop {
+    // What comes next by itself: the mappings asked for again; with no Path at all, the whole turn
+    // again; nothing while the Punched path holds, whose relays reconnect on their own.
+    let mut next = match &held {
+        Some(h) => Some(due(h, settings)),
+        None if punched.is_some() => None,
+        None => Some(tokio::time::Instant::now() + backoff(settings, *misses)),
+    };
+    *misses = if next.is_some() && held.is_none() { *misses + 1 } else { 0 };
+    let (mut failures, mut refusals) = (0, 0);
+    let over = loop {
         if *quitting.borrow() {
-            break true;
+            break Over::Quit;
         }
-        let renew = held.as_ref().and_then(mapped::Held::renew_at);
         tokio::select! {
-            _ = quitting.changed() => break true,
+            _ = quitting.changed() => break Over::Quit,
             _ = tokio::time::sleep(settings.every) => {
                 let now = (settings.lan)();
                 if now != *lan {
-                    // Checking at once: the old links stop being offered before the old router's
-                    // mappings are removed, which may wait on it.
-                    tx.send_replace(State::checking());
                     *lan = now;
-                    break false;
+                    break Over::Moved;
                 }
             }
-            _ = tokio::time::sleep_until(renew.unwrap_or_else(tokio::time::Instant::now)), if renew.is_some() => {
-                if let Some(mut h) = held.take() {
-                    if h.renew(g).await {
-                        held = Some(h);
-                    } else {
-                        h.remove(g).await;
-                        publish(&held);
+            _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)), if next.is_some() => {
+                let Some(h) = held.as_mut() else { break Over::Again };
+                let still = tokio::select! {
+                    still = still(h, g, settings) => still,
+                    _ = quitting.changed() => break Over::Quit,
+                };
+                match still {
+                    Still::Holds => {
+                        (failures, refusals) = (0, 0);
+                        next = Some(due(h, settings));
+                    }
+                    Still::Moved => break Over::Moved,
+                    // The link stays while it may work: a router silent for a moment cuts nobody.
+                    Still::Unknown { internet } => {
+                        refusals += u32::from(internet);
+                        if refusals >= REFUSALS {
+                            break Over::Again;
+                        }
+                        next = Some(tokio::time::Instant::now() + backoff(settings, failures));
+                        failures += 1;
                     }
                 }
             }
         }
     };
+    if over == Over::Moved {
+        // Checking at once: the old links stop being offered before the old router's mappings are
+        // removed, which may wait on it.
+        tell(tx, State::checking());
+        *misses = 0;
+    }
+    // Again: the link stays as it is until the new turn publishes its own, the same one if it holds.
+    if over != Over::Again {
+        advertise(None);
+    }
     if let Some(h) = held {
         h.remove(g).await;
     }
     drop(punched);
-    advertise(None);
-    quit
+    over == Over::Quit
+}
+
+/// Failed renewals in a row, with the internet there, after which the Paths are tried again.
+const REFUSALS: u32 = 3;
+
+/// Why a turn of `hold` ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    Quit,
+    /// The LAN or the public address changed: every link of this turn is dead.
+    Moved,
+    /// No Path held, or the router stopped granting this one: the same network, tried again.
+    Again,
+}
+
+/// What asking about a held Path said (`still`).
+enum Still {
+    Holds,
+    Moved,
+    /// The router refused or was silent. `internet`: a STUN server answered meanwhile.
+    Unknown { internet: bool },
+}
+
+/// Whether `h` still holds: its mappings asked for again and the router's own word for the public
+/// address, STUN's when the router didn't answer, and for the IPv6 path the PC's address.
+async fn still(h: &mut mapped::Held, g: &mapped::Gateways, settings: &Settings) -> Still {
+    if let IpAddr::V6(ip) = h.public()
+        && (settings.ipv6)() != Some(ip)
+        && std::net::UdpSocket::bind((ip, 0)).is_err()
+    {
+        // Gone from this PC. A temporary address Windows only stopped preferring still binds, and the
+        // link on it still works.
+        return Still::Moved;
+    }
+    match h.renew(g).await {
+        mapped::Renewal::Same => Still::Holds,
+        mapped::Renewal::Moved => Still::Moved,
+        mapped::Renewal::Failed => match (stun::probe(&settings.stun, settings.wait).await.public, h.public()) {
+            (Some(seen), IpAddr::V4(ip)) if seen != ip => Still::Moved,
+            (seen, _) => Still::Unknown { internet: seen.is_some() },
+        },
+    }
+}
+
+/// When a held Path is asked about next: at half its lease, and every `recheck` at the latest.
+fn due(h: &mapped::Held, settings: &Settings) -> tokio::time::Instant {
+    let slow = tokio::time::Instant::now() + settings.recheck;
+    h.renew_at().map_or(slow, |at| at.min(slow))
+}
+
+/// The wait before try `n` (from 0) again: `retry`, doubled each time up to `recheck`.
+fn backoff(settings: &Settings, n: u32) -> Duration {
+    settings.retry.saturating_mul(1 << n.min(16)).min(settings.recheck)
+}
+
+/// `state` to whoever follows it, only when it is another one: a turn that found the same says nothing.
+fn tell(tx: &watch::Sender<State>, state: State) {
+    tx.send_if_modified(|now| {
+        let other = *now != state;
+        *now = state;
+        other
+    });
 }
 
 /// Each Reach to the Host pages and the headless stdout (`Event::Reach`), and to `card`; the link
@@ -525,7 +633,7 @@ mod tests {
     /// what a silent one costs.
     fn settings(stun: Vec<String>, ssdp: SocketAddr, nat_pmp: SocketAddr) -> Settings {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, lan, relays: Vec::new(), rendezvous: RENDEZVOUS.into(), offers: None }
+        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, recheck: RECHECK, retry: RETRY, lan, relays: Vec::new(), rendezvous: RENDEZVOUS.into(), offers: None }
     }
 
     /// The first Reach with its checks done.
@@ -873,6 +981,129 @@ mod tests {
         mapped(&checked(&reach).await);
         logged(&router, &["nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1", "nat-pmp map TCP 8190 1", "nat-pmp map UDP 8189 1"]).await;
         reach.stop().await;
+    }
+
+    /// The public address after the ISP's reconnection.
+    const NEXT: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 99);
+    const GRANTS: Speaks = Speaks { upnp: None, nat_pmp: Some(Grants::All), pcp: None, pcp_on: None, pinhole: None, pcp6: None };
+    const REFUSES: Speaks = Speaks { nat_pmp: Some(Grants::Refuses), ..GRANTS };
+
+    /// A Reach on a NAT-PMP `router`, asked about again every 300 ms, whose STUN sees what the lock
+    /// holds, and every Reach it told from its first checked one on.
+    struct Held {
+        reach: Reach,
+        stun: std::sync::Arc<Mutex<Option<SocketAddrV4>>>,
+        told: std::sync::Arc<Mutex<Vec<State>>>,
+    }
+
+    impl Held {
+        async fn on(router: &stand_ins::FakeRouter, relays: Vec<String>) -> Held {
+            let seen = std::sync::Arc::new(Mutex::new(Some(SocketAddrV4::new(PUBLIC, 40000))));
+            let short = Duration::from_millis(300);
+            let s = Settings { recheck: short, retry: short, relays, offers: offers(), ..settings(vec![stand_ins::stun_moving(seen.clone()).await], router.ssdp, router.gateway) };
+            let reach = Reach::start(PORTS, SECRET.into(), s);
+            checked(&reach).await;
+            let (told, mut state) = (std::sync::Arc::new(Mutex::new(Vec::new())), reach.state());
+            let all = told.clone();
+            tokio::spawn(async move {
+                loop {
+                    let now = state.borrow_and_update().clone();
+                    all.lock().unwrap().push(now);
+                    if state.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Held { reach, stun: seen, told }
+        }
+
+        async fn until(&self, want: impl Fn(&State) -> bool) -> State {
+            let mut state = self.reach.state();
+            tokio::time::timeout(Duration::from_secs(60), state.wait_for(|s| want(s))).await.expect("in time").unwrap().clone()
+        }
+
+        fn scopes(&self) -> Vec<Scope> {
+            self.told.lock().unwrap().iter().map(|s| s.reach).collect()
+        }
+    }
+
+    /// Waits until `router` was asked `n` times for the TCP mapping.
+    async fn asked(router: &stand_ins::FakeRouter, n: usize) {
+        logged(router, &vec!["nat-pmp map TCP 8190 3600"; n]).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_public_address_gives_a_new_link_without_an_app_restart() {
+        let router = stand_ins::router(PUBLIC, GRANTS).await;
+        let held = Held::on(&router, Vec::new()).await;
+        *held.stun.lock().unwrap() = Some(SocketAddrV4::new(NEXT, 40000));
+        router.becomes(NEXT, GRANTS);
+        let state = held.until(|s| s.link() == Some(&format!("http://203.0.113.99:8190/{SECRET}"))).await;
+        assert_eq!((state.reach, state.checks.and_then(|c| c.stun)), (Scope::Anywhere, Some(NEXT)));
+        assert_eq!(held.scopes(), [Scope::Anywhere, Scope::Checking, Scope::Anywhere], "the dead link goes before the checks run");
+        held.reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_router_that_fails_for_a_moment_or_the_internet_gone_keeps_the_link_and_the_mappings() {
+        let router = stand_ins::router(PUBLIC, GRANTS).await;
+        let held = Held::on(&router, Vec::new()).await;
+        let before = router.log().len();
+        let times = || router.log().iter().filter(|l| l.contains("map TCP")).count();
+        router.becomes(PUBLIC, REFUSES);
+        asked(&router, times() + 1).await;
+        router.becomes(PUBLIC, GRANTS);
+        asked(&router, times() + 2).await;
+        // The ISP's line drops: STUN is silent and the router names no address, for more tries than REFUSALS.
+        *held.stun.lock().unwrap() = None;
+        router.becomes(Ipv4Addr::UNSPECIFIED, GRANTS);
+        asked(&router, times() + REFUSALS as usize + 2).await;
+        *held.stun.lock().unwrap() = Some(SocketAddrV4::new(PUBLIC, 40000));
+        router.becomes(PUBLIC, GRANTS);
+        asked(&router, times() + 2).await;
+        assert_eq!(held.scopes(), [Scope::Anywhere], "told once: the link never changed");
+        assert!(router.log()[before..].iter().all(|l| !l.ends_with(" 0")), "no mapping was removed: {:?}", router.log());
+        held.reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_router_that_stops_granting_leaves_the_link_until_the_punched_path_takes_over() {
+        let router = stand_ins::router(PUBLIC, GRANTS).await;
+        let relay = stand_ins::relay().await;
+        let held = Held::on(&router, vec![relay.url.clone()]).await;
+        router.becomes(PUBLIC, REFUSES);
+        punched(&held.until(|s| s.reach == Scope::Try).await, &[Path::Mapped, Path::Punched]);
+        assert_eq!(held.scopes(), [Scope::Anywhere, Scope::Try], "no moment without a link");
+        held.reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn with_no_path_the_checks_run_again_until_one_holds() {
+        let router = stand_ins::router(PUBLIC, REFUSES).await;
+        let held = Held::on(&router, Vec::new()).await;
+        only_lan(&held.until(|s| s.checks.is_some()).await);
+        asked(&router, 2).await;
+        router.becomes(PUBLIC, GRANTS);
+        mapped(&held.until(|s| s.reach == Scope::Anywhere).await);
+        assert_eq!(held.scopes(), [Scope::Lan, Scope::Anywhere], "the tries that found nothing said nothing");
+        held.reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_permanent_mapping_is_asked_for_again_too() {
+        let router = stand_ins::router(PUBLIC, speaks(Some(Grants::PermanentOnly), None, None)).await;
+        let s = Settings { recheck: Duration::from_millis(300), ..settings(two_stuns(PUBLIC).await, router.ssdp, router.gateway) };
+        let reach = Reach::start(PORTS, SECRET.into(), s);
+        mapped(&checked(&reach).await);
+        logged(&router, &["upnp AddPortMapping TCP 8190 0", "upnp AddPortMapping UDP 8189 0", "upnp AddPortMapping TCP 8190 0", "upnp AddPortMapping UDP 8189 0"]).await;
+        reach.stop().await;
+    }
+
+    #[test]
+    fn the_waits_double_up_to_the_recheck() {
+        let s = Settings::new(None, None, None);
+        let waits: Vec<u64> = [0, 1, 2, 3, 4, 40].into_iter().map(|n| backoff(&s, n).as_secs()).collect();
+        assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
     }
 
     #[test]

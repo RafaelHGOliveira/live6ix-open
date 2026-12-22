@@ -279,6 +279,8 @@ mod tests {
             wait: Duration::from_millis(1500),
             every: Duration::from_secs(60),
             lease: crate::reach::LEASE,
+            recheck: crate::reach::RECHECK,
+            retry: crate::reach::RETRY,
             lan: || Ipv4Addr::LOCALHOST,
             relays: vec![relay.url.clone()],
             rendezvous: "http://127.0.0.1:9/rendezvous/".into(),

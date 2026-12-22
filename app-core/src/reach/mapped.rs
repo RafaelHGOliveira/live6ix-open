@@ -89,6 +89,17 @@ struct Grant {
     id: String,
 }
 
+/// What asking for the mappings again gave (`Held::renew`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Renewal {
+    /// Every one is held, on the address and the port the link carries.
+    Same,
+    /// The router maps on another public address or port now: the link leads nowhere.
+    Moved,
+    /// The router refused one or didn't answer: the mappings may still hold.
+    Failed,
+}
+
 /// The mappings (or pinholes) held: TCP and UDP, for the whole Live.
 pub(super) struct Held {
     way: Way,
@@ -154,19 +165,23 @@ impl Held {
         self.renew_at = shortest.map(|l| Instant::now() + Duration::from_secs(l as u64) / 2);
     }
 
-    /// Asks for every lease again; false when the router refused one (the caller removes them).
-    pub async fn renew(&mut self, g: &Gateways) -> bool {
+    /// Asks for every mapping again, the permanent ones too: a router that restarted forgot them. Nothing
+    /// is removed here, so a router that is silent for a moment cuts nobody.
+    pub async fn renew(&mut self, g: &Gateways) -> Renewal {
         for grant in [Some(&mut self.tcp), self.udp.as_mut()].into_iter().flatten() {
-            if grant.lifetime == 0 {
-                continue;
+            let Some((again, on)) = self.way.add(g, grant.transport, grant.port, Some(&*grant)).await else { return Renewal::Failed };
+            if on.is_some_and(|on| on.is_unspecified()) {
+                // A router whose own connection is down names no address: not another one.
+                return Renewal::Failed;
             }
-            match self.way.add(g, grant.transport, grant.port, Some(&*grant)).await {
-                Some((again, _)) if again.external == grant.external => *grant = again,
-                _ => return false,
+            let moved = again.external != grant.external || on.is_some_and(|on| on != self.public);
+            *grant = again;
+            if moved {
+                return Renewal::Moved;
             }
         }
         self.schedule();
-        true
+        Renewal::Same
     }
 
     /// The media hub's UDP port mapped, on the same port; false when the router refused it or gave
