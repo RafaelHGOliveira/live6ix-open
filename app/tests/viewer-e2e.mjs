@@ -7,8 +7,10 @@
 // Needs Node 22 or later, a built App (`cargo build` in app/; default
 // app/target/debug/live6ix-open.exe), `ffmpeg.exe` next to it or named by
 // SCREEN_SHARE_FFMPEG, and one monitor. It checks that:
-// - the App's checked Reach holds the viewer link on this PC's LAN address, and nothing answers without the
-//   Link secret or with a wrong one;
+// - the App's checked Reach holds the viewer link, on 127.0.0.1 as the App is on loopback alone
+//   (SCREEN_SHARE_DIRECT_LOOPBACK, issue #90), and nothing answers without the Link secret or with a wrong
+//   one. The Viewers open it under the address `AS_LAN`, which Chromium takes to 127.0.0.1: loopback would
+//   be a secure context, which no Viewer's page on a LAN link is;
 // - a Viewer watches with under a second of delay in its jitter buffer, a proxy for sub-second
 //   latency on a LAN (no clock is shared with the capture);
 // - a Viewer that can't play sound without a gesture plays muted, and a tap on "Turn on sound"
@@ -33,6 +35,7 @@ import { chromium } from 'playwright';
 const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-open.exe', import.meta.url));
 const ON_AIR_MS = 30000;
 const STEP_MS = 10000;
+const AS_LAN = '192.0.2.10'; // RFC 5737: nobody's
 
 // The App's config and its Clips in a folder of this run's: the Broadcaster's own are never touched.
 const dir = mkdtempSync(join(tmpdir(), 'viewer-e2e-'));
@@ -79,14 +82,16 @@ const playing = (page) => page.waitForFunction(() => {
 }, null, { timeout: ON_AIR_MS });
 
 // H.265 only decodes in the full Chromium (its hardware decoder), not in Playwright's headless shell.
-const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined, args: ['--autoplay-policy=document-user-activation-required'] });
+const browser = await chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined, args: ['--autoplay-policy=document-user-activation-required', `--host-resolver-rules=MAP ${AS_LAN} 127.0.0.1`] });
 try {
   const host = new URL(await within(STEP_MS * 6, line('host_page'), 'host_page line'));
   // The LAN link, among the checked Reach's links: the `link` line is the internet one when a Path
   // holds, and no link is printed while the checks run (issue #63).
   const reach = await within(STEP_MS * 6, line('reach'), 'reach line');
   const link = new URL(reach.links.find((l) => l.path === 'lan').url);
-  assert.notEqual(link.hostname, '127.0.0.1', 'the LAN link names this PC on the network');
+  assert.equal(link.hostname, '127.0.0.1', 'the listener is on loopback alone, and so is its link');
+  const watched = new URL(link);
+  watched.hostname = AS_LAN;
   const secret = link.pathname.slice(1);
   assert.match(secret, /^[a-z2-7]{26}$/, 'a 130-bit Link secret');
   const wrong = [...secret].reverse().join('');
@@ -120,7 +125,8 @@ try {
     window.RTCPeerConnection = function (...args) { const pc = new Native(...args); window.__pcs.push(pc); return pc; };
     window.RTCPeerConnection.prototype = Native.prototype;
   });
-  await viewer.goto(link.href);
+  await viewer.goto(watched.href);
+  assert.equal(await viewer.evaluate(() => isSecureContext), false, 'as on a LAN link');
   await viewer.fill('#gate-name', 'Ana');
   await viewer.press('#gate-name', 'Enter');
   await playing(viewer).catch(async (e) => {
@@ -161,7 +167,7 @@ try {
       return play.apply(this, args);
     };
   });
-  await muted.goto(link.href);
+  await muted.goto(watched.href);
   // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
   const joined = Date.now();
   await muted.evaluate(() => {

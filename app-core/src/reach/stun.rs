@@ -1,6 +1,7 @@
 //! A STUN Binding request (RFC 5389) from one UDP socket to each server in turn: the address each
 //! one saw gives the public IPv4, and comparing them gives the mapping behavior.
 use super::Mapping;
+use crate::interfaces::Interfaces;
 use ring::rand::SecureRandom;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
@@ -24,7 +25,7 @@ pub struct Probe {
 
 /// Asks each of `servers` (`host:port`), each within `wait`.
 pub async fn probe(servers: &[String], wait: Duration) -> Probe {
-    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else { return Probe::default() };
+    let Ok(socket) = UdpSocket::bind((Interfaces::here().v4(), 0)).await else { return Probe::default() };
     let mut seen: Vec<SocketAddrV4> = Vec::new();
     for server in servers {
         let resolved = tokio::time::timeout(wait, tokio::net::lookup_host(server.as_str())).await;

@@ -344,7 +344,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 }
 
 const semver = (v) => v.split('.').map(Number);
-const newer = (a, b) => { const [x, y] = [semver(a), semver(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+export const newer = (a, b) => { const [x, y] = [semver(a), semver(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 
 // Step 7: the manifest of v<version> (the work folder's, or `manifestPath`) on the `updates` branch,
 // once its release is published with the very zip it names. `shippedKey` replaces UPDATE_KEY's for

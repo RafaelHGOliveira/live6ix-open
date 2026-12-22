@@ -603,6 +603,22 @@ async fn the_answer_offers_the_lan_the_mapped_and_the_stun_derived_addresses_on_
     assert_eq!(answer.lines().filter(|l| l.starts_with("a=candidate:") && l.contains("typ host")).count(), 3, "one host candidate per address, one port: {answer}");
 }
 
+/// `start` in the App as shipped, on every interface: tests/interfaces.rs.
+#[tokio::test]
+async fn it_binds_the_interfaces_it_is_given_and_start_gives_it_this_process_s() {
+    let settings = Settings { loopback: false, ..Settings::loopback() };
+    for on in [Interfaces::Every, Interfaces::Loopback] {
+        // Windows would ask for a Firewall rule for this very test.
+        if cfg!(windows) && on == Interfaces::Every {
+            continue;
+        }
+        let (commands, _heard) = mpsc::unbounded_channel();
+        let media = Media::start_on(on, settings.clone(), Ingest::bind().unwrap(), None, commands).unwrap();
+        assert_eq!(media.addr.ip(), IpAddr::V4(on.v4()), "{on:?}");
+    }
+    assert_eq!(hub_with(settings, None).media.addr.ip(), IpAddr::V4(Interfaces::here().v4()), "start");
+}
+
 /// IPv6 on the same UDP port as IPv4: a Viewer on `::1` connects and gets the stream. Where the PC
 /// has no IPv6, the hub has no IPv6 socket and the test has nothing to prove.
 #[tokio::test]

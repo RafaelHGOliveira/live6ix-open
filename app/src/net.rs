@@ -184,6 +184,11 @@ mod tests {
         let addresses = lan_addresses().expect("GetAdaptersAddresses failed");
         println!("lan_addresses: {addresses:?}");
         assert!(addresses.iter().all(usable));
-        println!("gateway: {:?}", gateway(crate::network::lan_ip()));
+        // Not `network::lan_ip`: it opens a socket outside loopback, and a test opens none (issue #90).
+        let lan = addresses.iter().find_map(|ip| match ip {
+            IpAddr::V4(v4) => Some(*v4),
+            IpAddr::V6(_) => None,
+        });
+        println!("gateway: {:?}", lan.and_then(gateway));
     }
 }

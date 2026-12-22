@@ -4,7 +4,8 @@
 //! gateway asked. The Mapped path (`mapped`) speaks to the same IGD and gateway, and the IPv6
 //! path to an IGDv2's IPv6 firewall service (`FIREWALL_SERVICES`).
 use super::Router;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use crate::interfaces::Interfaces;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
@@ -84,7 +85,7 @@ impl Igd {
 /// The `LOCATION` of the first IGD that answers an M-SEARCH sent to `ssdp`, when it names the
 /// address that answered.
 async fn discover(ssdp: SocketAddr, wait: Duration) -> Option<reqwest::Url> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    let socket = UdpSocket::bind((Interfaces::here().v4(), 0)).await.ok()?;
     let deadline = tokio::time::Instant::now() + wait;
     let mut buf = [0u8; 2048];
     while tokio::time::Instant::now() < deadline {
@@ -155,7 +156,8 @@ pub(super) async fn nat_pmp(gateway: SocketAddr, wait: Duration) -> Option<Ipv4A
 /// Sends `request` to `gateway` (NAT-PMP's and PCP's port), again every `RESEND`, until an answer
 /// from `gateway` that `answers` takes, within `wait`. An IPv6 gateway is asked over IPv6.
 pub(super) async fn ask(gateway: SocketAddr, request: &[u8], wait: Duration, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
-    let any = if gateway.is_ipv6() { IpAddr::V6(Ipv6Addr::UNSPECIFIED) } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
+    let on = Interfaces::here();
+    let any = if gateway.is_ipv6() { IpAddr::V6(on.v6()) } else { IpAddr::V4(on.v4()) };
     let socket = UdpSocket::bind((any, 0)).await.ok()?;
     let deadline = tokio::time::Instant::now() + wait;
     let mut buf = [0u8; 1100];
