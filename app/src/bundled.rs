@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// One deflated file.
 pub struct File {
@@ -27,6 +28,10 @@ pub struct Bundle {
 include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 
 const FFMPEG: &str = screen_share_core::siblings::FFMPEG;
+/// Before each of `unpack`'s tries: an antivirus holds a new file for a few hundred ms.
+const WAITS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(300), Duration::from_millis(700)];
+/// A `.tmp` this old is of an unpack that was interrupted: one takes seconds.
+const STALE: Duration = Duration::from_secs(600);
 
 /// The FFmpeg the App runs: `wanted` (SCREEN_SHARE_FFMPEG), which must exist; else `bundle`'s,
 /// unpacked into `local`'s `bin` (and its notices into `local`'s `notices`), whatever sits beside
@@ -47,7 +52,7 @@ pub fn ffmpeg(exe_dir: &Path, wanted: Option<PathBuf>, local: &Path, bundle: Opt
 /// as it is when it already has that hash, else written to `name.<pid>.<n>.tmp`, checked and renamed
 /// into place. When a running copy holds `name` (Windows won't replace a running exe, but renames
 /// it), it goes aside as `name.old` first. Each call first removes what an earlier run left behind:
-/// a `.old` no longer running and other processes' `.tmp`. Another process unpacking at the same
+/// a `.old` no longer running and a `.tmp` older than `STALE`. Another process unpacking at the same
 /// time is not an error: whichever file ends in place is checked.
 pub fn unpack(dir: &Path, name: &str, deflated: &[u8], sha256: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -62,59 +67,67 @@ pub fn unpack(dir: &Path, name: &str, deflated: &[u8], sha256: &str) -> Result<P
     if hash(&bytes) != sha256 {
         return Err(format!("the embedded {name} is damaged"));
     }
+    static N: AtomicU32 = AtomicU32::new(0);
+    let tmp = dir.join(format!("{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut error = String::new();
-    for _ in 0..3 {
-        match place(dir, name, &bytes) {
+    for wait in WAITS {
+        std::thread::sleep(wait);
+        match place(dir, name, &tmp, &bytes, sha256) {
             Ok(()) => {
                 mark(dir, name, sha256);
                 return Ok(target);
             }
             // Another process may have put the same file in place meanwhile.
             Err(_) if hash_of(&target).as_deref() == Some(sha256) => {
+                let _ = std::fs::remove_file(&tmp);
                 mark(dir, name, sha256);
                 return Ok(target);
             }
             Err(e) => error = e,
         }
     }
+    let _ = std::fs::remove_file(&tmp);
     Err(error)
 }
 
-/// `bytes` into `dir`'s `name` through a `.tmp` of this process, setting a running copy aside.
-fn place(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    static N: AtomicU32 = AtomicU32::new(0);
+/// `bytes` into `dir`'s `name` through `tmp`, setting a running copy aside. The `tmp` an earlier try
+/// left whole is used again: a new one would have the antivirus start over.
+fn place(dir: &Path, name: &str, tmp: &Path, bytes: &[u8], sha256: &str) -> Result<(), String> {
     let target = dir.join(name);
-    let tmp = dir.join(format!("{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let placed = write(&tmp, bytes).and_then(|()| {
-        if hash_of(&tmp).as_deref() != Some(hash(bytes).as_str()) {
+    let whole = || hash_of(tmp).as_deref() == Some(sha256);
+    let written = if whole() {
+        Ok(())
+    } else {
+        let _ = std::fs::remove_file(tmp);
+        write(tmp, bytes)
+    };
+    let placed = written.and_then(|()| {
+        if !whole() {
             return Err(std::io::Error::other(format!("{} didn't keep what was written", tmp.display())));
         }
-        std::fs::rename(&tmp, &target).or_else(|e| {
+        std::fs::rename(tmp, &target).or_else(|e| {
             if !target.exists() {
                 return Err(e);
             }
             let old = dir.join(format!("{name}.old"));
             let _ = std::fs::remove_file(&old);
             std::fs::rename(&target, &old)?;
-            std::fs::rename(&tmp, &target).inspect_err(|_| {
+            std::fs::rename(tmp, &target).inspect_err(|_| {
                 let _ = std::fs::rename(&old, &target);
             })
         })
     });
-    if placed.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
     placed.map_err(|e| format!("{}: {e}", target.display()))
 }
 
-/// Removes, as far as it can, `name.old` (still held while that copy runs) and the `.tmp` of other
-/// processes (an interrupted unpack).
+/// Removes, as far as it can, `name.old` (still held while that copy runs) and the `.tmp` of an
+/// interrupted unpack: one older than `STALE`, as another copy of the App may be writing a newer one.
 fn clean(dir: &Path, name: &str) {
-    let ours = format!("{name}.{}.", std::process::id());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
-        let stale = file == format!("{name}.old") || (file.starts_with(&format!("{name}.")) && file.ends_with(".tmp") && !file.starts_with(&ours));
+        let interrupted = || entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE));
+        let stale = file == format!("{name}.old") || (file.starts_with(&format!("{name}.")) && file.ends_with(".tmp") && interrupted());
         if stale {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -247,14 +260,71 @@ mod tests {
     }
 
     #[test]
-    fn stale_tmp_and_old_files_are_removed() {
+    fn stale_tmp_and_old_files_are_removed_and_a_tmp_another_copy_is_writing_is_not() {
         let dir = folder("stale");
         let (deflated, _, sha256) = payload(1000);
+        let long_ago = std::time::SystemTime::now() - 2 * STALE;
         std::fs::write(dir.join("ffmpeg.exe.old"), b"old").unwrap();
-        std::fs::write(dir.join("ffmpeg.exe.4294967295.0.tmp"), b"half").unwrap();
-        std::fs::write(dir.join("other.tmp"), b"not ours").unwrap();
+        for name in ["ffmpeg.exe.4294967295.0.tmp", "other.tmp"] {
+            std::fs::File::create(dir.join(name)).unwrap().set_modified(long_ago).unwrap();
+        }
+        // Another process's, written just now.
+        std::fs::write(dir.join("ffmpeg.exe.4294967294.0.tmp"), b"half").unwrap();
         unpack(&dir, "ffmpeg.exe", &deflated, &sha256).unwrap();
-        assert_eq!(leftovers(&dir), ["ffmpeg.exe", "ffmpeg.exe.sha256", "other.tmp"]);
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe", "ffmpeg.exe.4294967294.0.tmp", "ffmpeg.exe.sha256", "other.tmp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("held");
+        let (deflated, bytes, sha256) = payload(300_000);
+        // The antivirus reads the older ffmpeg.exe, which nothing can rename or replace meanwhile.
+        std::fs::write(dir.join("ffmpeg.exe"), b"older").unwrap();
+        let share_read = 1; // FILE_SHARE_READ
+        let held = std::fs::OpenOptions::new().read(true).share_mode(share_read).open(dir.join("ffmpeg.exe")).unwrap();
+        let antivirus = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        assert_eq!(unpack(&dir, "ffmpeg.exe", &deflated, &sha256), Ok(dir.join("ffmpeg.exe")));
+        antivirus.join().unwrap();
+        assert_eq!(std::fs::read(dir.join("ffmpeg.exe")).unwrap(), bytes);
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe", "ffmpeg.exe.sha256"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The hold ends between the two calls, by no thread and no clock, and the `.tmp` has a time of long
+    /// ago, which one written again would not.
+    #[test]
+    fn the_tmp_of_a_try_that_failed_is_the_file_the_next_one_puts_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("held tmp");
+        let (_, bytes, sha256) = payload(300_000);
+        let (tmp, target) = (dir.join("ffmpeg.exe.1.0.tmp"), dir.join("ffmpeg.exe"));
+        // Written whole and still held: anyone can read it, nobody can rename or remove it.
+        let share_read = 1; // FILE_SHARE_READ
+        let mut held = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(share_read).open(&tmp).unwrap();
+        held.write_all(&bytes).unwrap();
+        held.set_modified(std::time::SystemTime::now() - 2 * STALE).unwrap();
+        let written = std::fs::metadata(&tmp).unwrap().modified().unwrap();
+        assert!(place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256).is_err(), "the .tmp isn't held");
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe.1.0.tmp"]);
+        drop(held);
+        let mut placed = place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256);
+        // This PC's own antivirus may be reading it by now.
+        for _ in 0..50 {
+            if placed.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            placed = place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256);
+        }
+        assert_eq!(placed, Ok(()));
+        assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), written, "written again");
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
