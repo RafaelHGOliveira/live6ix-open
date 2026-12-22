@@ -16,7 +16,7 @@ const bash = () => {
 };
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 // What no crate builds in or reads in a test. Anything else, a new folder included, runs the Rust suites.
-const NO_RUST = /^(?:docs\/(?!protocol\/)|scripts\/|server\/test\/|\.github\/|\.sandcastle\/|(?!README)[A-Z-]+\.md$)/;
+const NO_RUST = /^(?:docs\/(?!protocol\/)|scripts\/|server\/test\/|\.github\/|\.sandcastle\/|(?!README)[A-Z_-]+\.md$)/;
 
 // The suites due when `changed` (paths from the repo's root) lands: { name, dir, cmd, args }.
 export function suitesFor(root, changed) {
