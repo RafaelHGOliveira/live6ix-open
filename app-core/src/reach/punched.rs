@@ -44,6 +44,9 @@ pub const OFFERS: usize = 120;
 pub const OFFER_WINDOW: Duration = Duration::from_secs(60);
 /// How long an offer waits for the App's peer before its (empty) answer goes.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// The same offer's answer goes again no sooner than this (the page resends every 3 s, `RESEND_MS`):
+/// anyone can repeat an event to a relay, and each answer goes to all of them.
+const ANSWER_AGAIN: Duration = Duration::from_secs(2);
 /// Offers remembered, with their answers, which go again when a page resends the offer.
 const REMEMBERED: usize = 256;
 const REMEMBER: Duration = Duration::from_secs(120);
@@ -436,7 +439,8 @@ fn answer_text(id: &str, answer: &Answer) -> String {
 struct Remembered {
     at: Instant,
     viewer: String,
-    answer: Option<String>,
+    /// The answer, and when it last went.
+    answer: Option<(String, Instant)>,
 }
 
 async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::UnboundedSender<Asked>) {
@@ -466,9 +470,13 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
                 let now = Instant::now();
                 remembered.retain(|_, r| now.saturating_duration_since(r.at) < REMEMBER);
                 if let Some(r) = remembered.get_mut(offer_id) {
-                    // The page sent it again: its answer again, to whoever resent it.
-                    r.viewer = viewer;
-                    if let Some(answer) = &r.answer {
+                    // The page sent it again, under the one key it has: its answer again. Under another
+                    // key it is a copy someone took off a relay (they see the sealed offers), which gets nothing.
+                    if r.viewer == viewer
+                        && let Some((answer, sent)) = &mut r.answer
+                        && now.saturating_duration_since(*sent) >= ANSWER_AGAIN
+                    {
+                        *sent = now;
                         reply(&pool, &r.viewer, answer);
                     }
                     continue;
@@ -497,7 +505,7 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
             Some((id, plain)) = done.recv() => {
                 if let Some(r) = remembered.get_mut(&id) {
                     reply(&pool, &r.viewer, &plain);
-                    r.answer = Some(plain);
+                    r.answer = Some((plain, Instant::now()));
                 }
             }
         }
@@ -508,7 +516,12 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
 /// to the room on every relay, sent again every `resend` until its answer comes or `wait` runs out.
 #[cfg(test)]
 pub(crate) async fn ask(relays: &[String], key: &RoomKey, payload: Value, resend: Duration, wait: Duration) -> Option<Value> {
-    let keys = Keys::new();
+    ask_as(&Keys::new(), relays, key, payload, resend, wait).await
+}
+
+/// `ask` from the page whose event key is `keys`: a page keeps one for as long as it is open.
+#[cfg(test)]
+pub(crate) async fn ask_as(keys: &Keys, relays: &[String], key: &RoomKey, payload: Value, resend: Duration, wait: Duration) -> Option<Value> {
     let mut pool = Pool::open(relays, json!({ "kinds": [KIND], "#p": [keys.public()], "limit": 0 }), wait);
     let deadline = Instant::now() + wait;
     if !pool.ready(wait).await {
@@ -722,15 +735,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_resent_offer_is_answered_again_and_asked_once() {
+    async fn a_resent_offer_is_answered_again_to_its_page_only_not_at_once_and_asked_once() {
         let relay = stand_ins::relay().await;
         let key = RoomKey::new();
         let (offers, got) = answering();
         let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
-        for _ in 0..2 {
-            let answer = ask(std::slice::from_ref(&relay.url), &key, offer("same", SECRET), RESEND, WAIT).await.expect("answered");
-            assert_eq!(answer["data"], "v=0\r\na=data-answer\r\n");
+        let (page, stranger) = (Keys::new(), Keys::new());
+        let mut pool = Pool::open(std::slice::from_ref(&relay.url), json!({ "kinds": [KIND], "#p": [page.public(), stranger.public()] }), WAIT);
+        assert!(pool.ready(WAIT).await);
+        // Sealed again each time, as the page does: the same bytes in the same second are the same event.
+        let send = |pool: &Pool, keys: &Keys| pool.publish(&keys.event(vec![vec![TAG.into(), key.tag()]], key.seal(offer("same", SECRET).to_string().as_bytes())));
+        send(&pool, &page);
+        let first = pool.next().await.expect("answered");
+        assert_eq!(tag_of(&first, "p"), Some(page.public().as_str()));
+        let quiet = Duration::from_millis(500);
+        // A stranger's copies of the sealed offer, as often as they like, and the page's own too soon.
+        for _ in 0..20 {
+            send(&pool, &stranger);
+            send(&pool, &page);
         }
+        assert!(tokio::time::timeout(quiet, pool.next()).await.is_err(), "nothing within ANSWER_AGAIN");
+        tokio::time::sleep(ANSWER_AGAIN).await;
+        send(&pool, &stranger);
+        assert!(tokio::time::timeout(quiet, pool.next()).await.is_err(), "and nothing to another key at any time");
+        send(&pool, &page);
+        let again = tokio::time::timeout(WAIT, pool.next()).await.expect("the page's resend is answered").unwrap();
+        assert_eq!(tag_of(&again, "p"), Some(page.public().as_str()));
         assert_eq!(got.lock().unwrap().len(), 1);
     }
 

@@ -504,8 +504,10 @@ mod tests {
         let (secret, key) = fragment(&live.link);
         let offer = ViewerOffer::new(Wants::both()).await;
         let payload = json!({ "v": crate::reach::punched::VERSION, "type": "offer", "id": "same-offer", "secret": secret, "data": offer.sdp });
-        let first = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload.clone(), Duration::from_millis(300), WAIT).await.unwrap();
-        let again = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload, Duration::from_millis(300), WAIT).await.unwrap();
+        let page = crate::reach::punched::Keys::new();
+        let ask = || crate::reach::punched::ask_as(&page, std::slice::from_ref(&live.relay.url), &key, payload.clone(), Duration::from_millis(300), WAIT);
+        let first = ask().await.unwrap();
+        let again = ask().await.unwrap();
         assert_eq!(first["data"], again["data"], "the same answer, for the same offer");
     }
 }
