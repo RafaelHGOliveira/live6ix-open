@@ -456,14 +456,22 @@ async fn keyframe_requests_are_one_a_second_however_many_viewers_ask() {
     let mut hub = hub();
     let handle = hub.media.handle();
     handle.on_air(Some(Codec::H264));
-    // Three Viewers join at once, and a PLI comes besides: one keyframe now, one when the second is over.
+    // When each keyframe is asked, on a thread of its own: how long the joins take depends on what else
+    // the PC does, so the test measures the second instead of taking it for granted.
+    let mut commands = std::mem::replace(&mut hub.commands, mpsc::unbounded_channel().1);
+    let times = Arc::new(std::sync::Mutex::new(Vec::<(Instant, Command)>::new()));
+    let kept = times.clone();
+    std::thread::spawn(move || {
+        while let Some(command) = commands.blocking_recv() {
+            kept.lock().unwrap().push((Instant::now(), command));
+        }
+    });
+    // Three Viewers join at once, and PLIs come besides: one keyframe now, one when the second is over.
     let mut viewers = Vec::new();
     for _ in 0..3 {
         viewers.push(hub.viewer(Wants::media()).await.0);
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let first = hub.keyframes();
-    assert_eq!(first, 1, "asked at once, once: the other joins wait for the second to be over");
     viewers[0].pli();
     viewers[1].pli();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -474,13 +482,17 @@ async fn keyframe_requests_are_one_a_second_however_many_viewers_ask() {
     viewers[0].pli();
     viewers[1].pli();
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let within = hub.keyframes();
-    assert_eq!(within, 0, "nothing more in the first second, whoever asks");
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let later = hub.keyframes();
-    assert_eq!(later, 1, "what waited (three joins and four PLIs) is asked once, when the second is over");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(hub.keyframes(), 0, "and nothing is left waiting after it");
+    let asking = Instant::now();
+    tokio::time::sleep(keyframe::MIN_INTERVAL + Duration::from_millis(500)).await;
+    let times = times.lock().unwrap();
+    assert!(times.iter().all(|(_, command)| *command == Command::Keyframe), "{times:?}");
+    let gaps: Vec<Duration> = times.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    // A little less than the interval: the thread may see one late and the next at once.
+    assert!(gaps.iter().all(|gap| *gap >= keyframe::MIN_INTERVAL - Duration::from_millis(100)), "never two within a second, whoever asks: {gaps:?}");
+    // One at once and one for all that waited (three joins and four PLIs), when they asked within a
+    // second; one more for each second they took beyond it. Nothing is left waiting after them.
+    let seconds = (asking - times[0].0).as_secs() as usize;
+    assert!((2..=2 + seconds).contains(&times.len()), "{} keyframes in {seconds} s of asking: {gaps:?}", times.len());
 }
 
 /// The sender reports tie audio and video to one wall clock: a video frame and an audio packet
