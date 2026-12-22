@@ -1,5 +1,6 @@
 //! One Viewer's `Rtc` in the hub: the media it is sent, and, on the Punched path, the data channel
 //! (`channel::Link`) in the same peer.
+use super::keyframe::Asks;
 use super::rtp::{Packet, carries_parameter_sets};
 use super::{CONNECT_WAIT, Sockets, sdp};
 use crate::channel::Link;
@@ -104,21 +105,24 @@ pub struct Peer {
     open: bool,
     /// Video waits for the next keyframe start.
     gated: bool,
+    /// Its PLIs and FIRs.
+    asks: Asks,
 }
 
 impl Peer {
     pub fn new(id: String, rtc: Rtc, link: Option<Link>) -> Peer {
-        Peer { id, rtc, born: Instant::now(), connected: false, remote: None, link, video: None, audio: None, open: false, gated: true }
+        Peer { id, rtc, born: Instant::now(), connected: false, remote: None, link, video: None, audio: None, open: false, gated: true, asks: Asks::default() }
     }
 
     pub fn viewer(&self) -> bool {
         self.link.is_some()
     }
 
-    /// The codec on air, or the stream itself, changed: video waits for a keyframe of the new one and
-    /// the timelines go on from where they were.
+    /// The codec on air, or the stream itself, changed: video waits for a keyframe of the new one, which
+    /// its requests ask for at once again, and the timelines go on from where they were.
     pub fn restart(&mut self) {
         self.gated = true;
+        self.asks = Asks::default();
         for track in self.video.iter_mut().chain(self.audio.iter_mut()) {
             track.rebase.reset();
         }
@@ -173,7 +177,8 @@ impl Peer {
             Event::MediaAdded(m) => self.declare(m.mid, m.kind),
             Event::Connected => self.connected = true,
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) => self.rtc.disconnect(),
-            Event::KeyframeRequest(_) => *ctx.keyframe = true,
+            // Before media flows there is nothing to decode: `look` asks for its first keyframe.
+            Event::KeyframeRequest(_) => *ctx.keyframe |= self.open && self.asks.allow(Instant::now()),
             other => {
                 if let (Some(link), Some(room)) = (&mut self.link, ctx.room) {
                     link.event(&mut self.rtc, other, self.remote, room, ctx.outs);

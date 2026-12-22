@@ -197,7 +197,7 @@ mod tests {
     use super::*;
     use crate::control::{Command, Event as AppEvent};
     use crate::media::tests::{Client, Ffmpeg, Offer as ViewerOffer, Wants, WAIT, delta_frame, key_frame, pts};
-    use crate::media::{Ingest, Media, Settings};
+    use crate::media::{Ingest, MAX_PEERS, MAX_PUNCHED, Media, Settings};
     use crate::network::Network;
     use crate::protocol::Codec;
     use crate::reach::stand_ins;
@@ -526,5 +526,24 @@ mod tests {
         let first = ask().await.unwrap();
         let again = ask().await.unwrap();
         assert_eq!(first["data"], again["data"], "the same answer, for the same offer");
+    }
+
+    /// Offers that never connect fill the Punched path's share of the hub's peers and no more: the
+    /// Viewers of the other Paths still get in, up to `MAX_PEERS`.
+    #[tokio::test]
+    async fn punched_offers_that_never_connect_leave_the_other_paths_their_peers() {
+        let live = live().await;
+        let handle = live.media.handle();
+        handle.on_air(Some(Codec::H264));
+        let punched = ViewerOffer::new(Wants::both()).await.sdp;
+        for n in 1..=MAX_PUNCHED {
+            assert!(handle.punch(punched.clone()).await.is_some(), "Punched peer {n}");
+        }
+        assert_eq!(handle.punch(punched).await, None, "its share is taken");
+        let whep = ViewerOffer::new(Wants::media()).await.sdp;
+        for n in 1..=MAX_PEERS - MAX_PUNCHED {
+            assert!(handle.offer(whep.clone()).await.is_ok(), "WHEP peer {n}");
+        }
+        assert_eq!(handle.offer(whep).await.unwrap_err(), 503, "and the hub's own limit holds");
     }
 }

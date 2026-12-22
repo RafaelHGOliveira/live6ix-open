@@ -12,7 +12,7 @@
 //! repacketizing, so nothing depends on its H.265 and AV1 packetizers, and sends each packet when
 //! it is written; its pacer, in the spike (#74), held every Viewer at 7 to 8 fps on a 10 Mbps
 //! stream. A Viewer starts at the next keyframe start; its joining, a PLI and a FIR ask FFmpeg for
-//! one (`keyframe`, `Command::Keyframe`), at most one a second.
+//! one (`keyframe`, `Command::Keyframe`), at most one a second, and fewer for a Viewer that keeps asking.
 //!
 //! Every peer has a host candidate on each LAN address (`Settings::local`); the Mapped or IPv6
 //! path's public address (`Settings::public`) and what STUN saw from this port come as
@@ -51,6 +51,10 @@ use tokio::task::JoinHandle;
 pub const UDP_PORT: u16 = 8189;
 /// Peers at once (LIMITS.md): the room's 15 Viewers and the ones reconnecting, on either path.
 pub const MAX_PEERS: usize = 60;
+/// Of those, the Punched path's at most: the 15 Viewers, each with the peer it reconnects from. Its
+/// offers have no per-address limit (`punched::OFFERS`) and one that never connects holds its peer for
+/// `CONNECT_WAIT`, so anyone with the link could otherwise leave the other Paths' Viewers none.
+pub const MAX_PUNCHED: usize = 30;
 /// A peer that isn't connected by then goes (hole punching or the browser's checks failed).
 pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(30);
 /// How often the STUN servers are asked again: the server-reflexive address stays fresh and the
@@ -241,7 +245,7 @@ impl Handle {
     }
 
     /// A Punched Viewer's offer, with its data channel and its media: the peer's answer; none
-    /// for an offer it can't take or past `MAX_PEERS`.
+    /// for an offer it can't take or past `MAX_PUNCHED` or `MAX_PEERS`.
     pub async fn punch(&self, sdp: String) -> Option<String> {
         let (reply, answer) = oneshot::channel();
         self.cmds.send(Cmd::Punched { sdp, reply }).ok()?;
@@ -558,6 +562,9 @@ impl Engine {
 
     fn punch(&mut self, sdp_text: &str) -> Option<String> {
         self.room.as_ref()?;
+        if self.peers.iter().filter(|p| p.viewer()).count() >= MAX_PUNCHED {
+            return None;
+        }
         self.next_key += 1;
         let (peer, answer) = self.accept(sdp_text, Some(Link::new(self.next_key)))?;
         self.peers.push(peer);

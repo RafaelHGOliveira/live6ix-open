@@ -495,6 +495,29 @@ async fn keyframe_requests_are_one_a_second_however_many_viewers_ask() {
     assert!((2..=2 + seconds).contains(&times.len()), "{} keyframes in {seconds} s of asking: {gaps:?}", times.len());
 }
 
+#[tokio::test]
+async fn one_viewer_asking_without_pause_doesnt_get_a_keyframe_a_second_and_a_new_one_gets_its_first() {
+    let mut hub = hub();
+    hub.media.handle().on_air(Some(Codec::H264));
+    let (rude, _) = hub.viewer(Wants::media()).await;
+    let joined = tokio::time::timeout(WAIT, hub.commands.recv()).await.expect("its first keyframe is asked for");
+    assert_eq!(joined, Some(Command::Keyframe));
+    let (mut video, mut audio) = (Ffmpeg::video(hub.ports, 1), Ffmpeg::audio(hub.ports, 2));
+    // The PLI needs the video's SSRC: a packet reaches the client before it can ask.
+    play(&mut video, &mut audio, Codec::H264, 0, 2, true).await;
+    let asking = Instant::now();
+    while asking.elapsed() < Duration::from_secs(6) {
+        rude.pli();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Those of its PLIs at about 0, 1 and 3 s (the next is at 7 s); at one a second they are 5 or 6.
+    let asked = hub.keyframes();
+    assert!((1..=4).contains(&asked), "{asked} keyframes in 6 s of one Viewer's PLIs");
+    let (_new, _) = hub.viewer(Wants::media()).await;
+    let heard = tokio::time::timeout(keyframe::MIN_INTERVAL * 2, hub.commands.recv()).await.expect("a new Viewer's first keyframe doesn't wait for the other's");
+    assert_eq!(heard, Some(Command::Keyframe));
+}
+
 /// The sender reports tie audio and video to one wall clock: a video frame and an audio packet
 /// of the same media instant have the same wall clock in both reports, within a few ms, though each
 /// stream's timestamps start at a random value and the keyframes' packets come late and bunched.

@@ -204,5 +204,11 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  rmSync(dir, { recursive: true, force: true });
+  // A killed App's files stay open a moment longer on Windows (EBUSY, EPERM): tried again, and a folder that
+  // stays is said, not thrown, which would end the run on it instead of the failure above.
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (e) {
+    console.warn(`left behind: ${dir} (${e.message})`);
+  }
 }
