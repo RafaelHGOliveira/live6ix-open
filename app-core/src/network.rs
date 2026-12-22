@@ -1086,6 +1086,8 @@ mod tests {
         assert_eq!(link, format!("http://[::1]:{}/{}", network.port(), network.secret()), "the address in brackets");
         let page = client().get(&link).send().await.unwrap();
         assert_eq!(page.status(), StatusCode::OK);
+        let policy = page.headers()["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("connect-src 'self' ws:; "), "its address can't be written there, and 'self' isn't the socket's to older Safari: {policy}");
         let wrong = client().get(format!("http://[::1]:{}/{}", network.port(), "a".repeat(26))).send().await.unwrap();
         assert_eq!(wrong.status(), StatusCode::NOT_FOUND, "behind the secret as on IPv4");
         let socket = client().get(format!("http://[::1]:{}/api/ws/{}", network.port(), network.secret())).send().await.unwrap();

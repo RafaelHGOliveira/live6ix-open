@@ -411,10 +411,16 @@ async fn host_page(State(shared): State<Arc<Shared>>, Path(page): Path<String>, 
 /// The Host and Viewer page's Content-Security-Policy: only the App's own files and sockets, whatever a
 /// Viewer's name or chat ever got into the page. `data:` is the Host page's thumbnail. The socket's
 /// address is named too, from the request's `Host`: older Safari doesn't count `ws:` as `'self'`. An
-/// IPv6 address can't be written in a policy, so there `'self'` is all.
+/// IPv6 address can't be written in a policy, so there it is `ws:` to anywhere.
 pub(crate) fn policy(request: &HeaderMap) -> HeaderValue {
-    let host = request.get(header::HOST).and_then(|h| h.to_str().ok()).filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)));
-    let socket = host.map(|h| format!(" ws://{h}")).unwrap_or_default();
+    let host = request.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
+    let socket = if host.starts_with('[') {
+        " ws:".to_string()
+    } else if !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)) {
+        format!(" ws://{host}")
+    } else {
+        String::new()
+    };
     let policy = format!("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'{socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     HeaderValue::from_str(&policy).expect("plain ASCII")
 }
