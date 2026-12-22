@@ -31,7 +31,7 @@ The App tries to reach friends anywhere by itself. For a few seconds after it op
 
 The App keeps checking while it is open. If your internet address changes during a live, the old link stops working and the Card and the Host page show a new one within a few minutes: send it to your friends again.
 
-**Your IP address.** The video goes straight from your PC to each friend's browser, with no server in between, so your friends' browsers have to know your internet address (IP). As the Host page says: "Anyone with the link can find out your IP address. Send it only to people you trust." Your PC sees each Viewer's address too, but Viewers don't see each other's. To set the connection up, both sides ask public servers (STUN, and Nostr relays on some networks), which see their addresses but not the video, the names or the chat.
+**Your IP address.** The video goes straight from your PC to each friend's browser, with no server in between, so your friends' browsers have to know your internet address (IP). As the Host page says: "Anyone with the link can find out your IP address. Send it only to people you trust." Your PC sees each Viewer's address too, but Viewers don't see each other's. To set the connection up, both sides ask public servers (STUN, and Nostr relays on some networks), which see their addresses but not the video, the names or the chat. On those networks the link opens a page on GitHub, which sees the address of whoever opens it.
 
 ## Clips
 
