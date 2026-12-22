@@ -120,6 +120,14 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    ```
 
    Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only program in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+
+   Last, check that the App already out there updates itself to this one (issue #92). An agent can run it: it opens no window, raises no UAC or Firewall prompt and writes only to a temporary folder. From the repo's root:
+
+   ```powershell
+   node app/tests/update-e2e.mjs build\release-<version>     # ends with "ok"
+   ```
+
+   It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. To update from an older release, add its version (0.8.0 at the oldest). If it fails, don't publish: every installed App would be stranded on its version.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet. Publishing also deploys the Rendezvous page (`.github/workflows/rendezvous-pages.yml`), which the Punched path's links open. Don't announce before the new page is up: an App whose payload version (`punched::VERSION`) is newer than the page's gives links that page can't use. Check it:
 
    ```powershell
