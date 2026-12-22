@@ -1,6 +1,6 @@
 # Releasing Live6ix
 
-The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only: the App is built there, and the update key never leaves it. GitHub Actions builds `ffmpeg.exe` (`.github/workflows/ffmpeg-windows.yml`) and never sees the key or this procedure.
+The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only, and the update key never leaves it. GitHub Actions builds `ffmpeg.exe` (`.github/workflows/ffmpeg-windows.yml`) and can build the App (`.github/workflows/app-windows.yml`), and never sees the key or this procedure.
 
 `scripts/release.mjs` does steps 2 to 6, and its `announce` does step 7:
 
@@ -24,6 +24,7 @@ The script refuses to sign when:
 - any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`);
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
+- with `--app-run`, GitHub doesn't attest that `app-windows.yml` built that exe on `main` from the commit checked out here;
 - the zip holds any file but the ones checked, or one that differs from what was checked;
 - the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key).
 
@@ -94,6 +95,15 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    ```
 
    The build stops unless that `ffmpeg.exe` is the one `app/ffmpeg/ffmpeg.exe.sha256` pins. The App is `app\target\release\live6ix-open.exe`, the only program the release ships. Without the variable nothing is embedded, and step 4 refuses that App.
+
+   **Or let GitHub build it**, which leaves the PC free:
+
+   ```powershell
+   gh workflow run app-windows.yml -R RafaelHGOliveira/live6ix-open --ref main     # after a new FFmpeg pin: -f ffmpeg_run=<its run id>
+   gh run list -R RafaelHGOliveira/live6ix-open -w app-windows -e workflow_dispatch -b main -L 1     # its run id; wait for success
+   ```
+
+   In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app-run\` and checks its attestation. The artifact is kept for 7 days. A dry run can't use it: that exe holds the real key's public half, not a test key's.
 4. **Run the script** from the repo's root:
 
    ```powershell
