@@ -51,6 +51,16 @@ const REMEMBER: Duration = Duration::from_secs(120);
 const EVENTS_SEEN: usize = 1024;
 /// A relay that dropped or never answered is tried again after these waits, the last repeating.
 const RECONNECT: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15)];
+/// A relay connection is pinged this often, and dropped (then tried again) with nothing read for
+/// `silent`: once the router forgot it (a restart, a new public address) it would wait for offers
+/// forever, as the App has nothing to send that would fail.
+#[derive(Debug, Clone, Copy)]
+struct Beat {
+    ping: Duration,
+    silent: Duration,
+}
+
+const BEAT: Beat = Beat { ping: Duration::from_secs(30), silent: Duration::from_secs(75) };
 /// What the hash of the room's tag starts with: no other use of the key hashes to the same.
 const TAG_DOMAIN: &[u8] = b"live6ix rendezvous tag:";
 
@@ -244,6 +254,10 @@ pub(crate) struct Pool {
 
 impl Pool {
     pub(crate) fn open(relays: &[String], filter: Value, wait: Duration) -> Pool {
+        Pool::beating(relays, filter, wait, BEAT)
+    }
+
+    fn beating(relays: &[String], filter: Value, wait: Duration, beat: Beat) -> Pool {
         let (publish, _) = broadcast::channel(64);
         let (events_tx, events) = mpsc::unbounded_channel();
         let (up_tx, up) = watch::channel(0);
@@ -253,7 +267,7 @@ impl Pool {
             .iter()
             .enumerate()
             .map(|(i, url)| {
-                let relay = Relay { url: url.clone(), sub: sub.clone(), filter: filter.clone(), wait, publish: publish.clone(), events: events_tx.clone(), held: held.clone(), at: i };
+                let relay = Relay { url: url.clone(), sub: sub.clone(), filter: filter.clone(), wait, beat, publish: publish.clone(), events: events_tx.clone(), held: held.clone(), at: i };
                 tokio::spawn(relay.run())
             })
             .collect();
@@ -288,6 +302,7 @@ struct Relay {
     sub: String,
     filter: Value,
     wait: Duration,
+    beat: Beat,
     publish: broadcast::Sender<String>,
     events: mpsc::UnboundedSender<Value>,
     held: Arc<(Mutex<Vec<bool>>, watch::Sender<usize>)>,
@@ -316,7 +331,8 @@ impl Relay {
         }
     }
 
-    /// One connection, until it drops or the relay closes the subscription. True: it held a while.
+    /// One connection, until it drops, goes silent (`Beat`) or the relay closes the subscription.
+    /// True: it held a while.
     async fn subscribed(&self, ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>) -> bool {
         let mut publish = self.publish.subscribe();
         let (mut sink, mut stream) = ws.split();
@@ -324,29 +340,40 @@ impl Relay {
         if sink.send(Message::Text(json!(["REQ", self.sub, self.filter]).to_string().into())).await.is_err() {
             return held;
         }
+        let mut read = Instant::now();
+        let mut ping = tokio::time::interval_at(read + self.beat.ping, self.beat.ping);
         loop {
             tokio::select! {
-                message = stream.next() => match message {
-                    Some(Ok(Message::Text(text))) => {
-                        let Ok(Value::Array(m)) = serde_json::from_str::<Value>(&text) else { continue };
-                        let ours = m.get(1).and_then(Value::as_str) == Some(self.sub.as_str());
-                        match m.first().and_then(Value::as_str) {
-                            Some("EOSE") if ours => {
-                                held = true;
-                                self.hold(true);
-                            }
-                            Some("EVENT") if ours => {
-                                if let Some(event) = m.get(2) {
-                                    let _ = self.events.send(event.clone());
-                                }
-                            }
-                            Some("CLOSED") if ours => return held,
-                            _ => {}
-                        }
+                _ = tokio::time::sleep_until(read + self.beat.silent) => return held,
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        return held;
                     }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => return held,
-                },
+                }
+                message = stream.next() => {
+                    // Anything it says shows it is there, the answer to a ping first of all.
+                    read = Instant::now();
+                    let text = match message {
+                        Some(Ok(Message::Text(text))) => text,
+                        Some(Ok(_)) => continue,
+                        Some(Err(_)) | None => return held,
+                    };
+                    let Ok(Value::Array(m)) = serde_json::from_str::<Value>(&text) else { continue };
+                    let ours = m.get(1).and_then(Value::as_str) == Some(self.sub.as_str());
+                    match m.first().and_then(Value::as_str) {
+                        Some("EOSE") if ours => {
+                            held = true;
+                            self.hold(true);
+                        }
+                        Some("EVENT") if ours => {
+                            if let Some(event) = m.get(2) {
+                                let _ = self.events.send(event.clone());
+                            }
+                        }
+                        Some("CLOSED") if ours => return held,
+                        _ => {}
+                    }
+                }
                 out = publish.recv() => match out {
                     Ok(text) => {
                         if sink.send(Message::Text(text.into())).await.is_err() {
@@ -622,6 +649,45 @@ mod tests {
         let answer = ask(&urls, &key, offer("o3", SECRET), RESEND, WAIT).await.expect("one relay left is enough");
         assert_eq!(answer["id"], "o3");
         assert_eq!(got.lock().unwrap().len(), 2, "each offer once, though two relays carried it");
+    }
+
+    /// A relay that takes each subscription and then only answers pings, or (`mute`) not even those, as
+    /// a connection the router forgot: its URL and how many connections it took.
+    async fn quiet_relay(mute: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (url, took) = (format!("ws://{}/", listener.local_addr().unwrap()), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let count = took.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    let Some(Ok(Message::Text(req))) = ws.next().await else { return };
+                    let req: Value = serde_json::from_str(&req).unwrap();
+                    ws.send(Message::Text(json!(["EOSE", req[1]]).to_string().into())).await.unwrap();
+                    if mute {
+                        std::future::pending::<()>().await;
+                    }
+                    while let Some(Ok(_)) = ws.next().await {}
+                });
+            }
+        });
+        (url, took)
+    }
+
+    #[tokio::test]
+    async fn a_relay_connection_that_went_dead_is_opened_again_and_a_quiet_one_is_kept() {
+        let ((dead, reopened), (quiet, kept)) = (quiet_relay(true).await, quiet_relay(false).await);
+        let beat = Beat { ping: Duration::from_millis(200), silent: Duration::from_millis(1000) };
+        let mut pool = Pool::beating(&[dead, quiet], json!({ "kinds": [KIND] }), WAIT, beat);
+        assert!(pool.ready(WAIT).await);
+        let count = |n: &std::sync::atomic::AtomicUsize| n.load(std::sync::atomic::Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(&reopened) < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(count(&reopened) >= 2, "the dead one is tried again");
+        assert_eq!(count(&kept), 1, "the one that answers pings stays, silent or not");
     }
 
     #[tokio::test]
