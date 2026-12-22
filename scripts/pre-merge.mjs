@@ -39,8 +39,10 @@ export function onGithub(cwd, head, tree, pr) {
   if (spawnSync('git', ['merge-base', '--is-ancestor', MAIN, head], { cwd }).status !== 0) return false;
   if (git(cwd, 'diff', '--name-only', MAIN, tree, '--', CI)) return false;
   return JOBS.every((job) => {
+    // The newest run of each counts: editing the PR's text cancels the jobs and starts them again on the same head.
     const runs = (pr.statusCheckRollup ?? []).filter((c) => c.workflowName === 'ci' && c.name === job);
-    return runs.length > 0 && runs.every((c) => c.conclusion === 'SUCCESS');
+    const newest = runs.reduce((a, b) => (a && a.startedAt > b.startedAt ? a : b), null);
+    return newest?.conclusion === 'SUCCESS' && runs.every((c) => c.status === 'COMPLETED');
   });
 }
 

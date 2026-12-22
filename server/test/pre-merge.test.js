@@ -44,15 +44,22 @@ test('a merge is covered once its own tree passed, and not before', () => {
 });
 
 test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from this repo only', () => {
-  const pr = (conclusions, more) => ({ isCrossRepository: false, statusCheckRollup: Object.entries(conclusions).map(([name, conclusion]) => ({ name, workflowName: 'ci', conclusion })), ...more });
+  const check = (name, conclusion, startedAt = '2026-12-22T10:00:00Z') => ({ name, workflowName: 'ci', conclusion, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', startedAt });
+  const pr = (conclusions, more) => ({ isCrossRepository: false, statusCheckRollup: Object.entries(conclusions).map(([name, conclusion]) => check(name, conclusion)), ...more });
+  const later = '2026-12-22T10:05:00Z';
   const green = { linux: 'SUCCESS', windows: 'SUCCESS' };
   branch('gh');
   const head = commit('g.js', 'fine\n');
   assert.equal(uncovered(repo, head, pr(green)), null);
   for (const [what, given] of [
     ['windows still running', pr({ linux: 'SUCCESS', windows: '' })], ['windows failed', pr({ linux: 'SUCCESS', windows: 'FAILURE' })], ['no windows job', pr({ linux: 'SUCCESS' })],
-    ['a fork', pr(green, { isCrossRepository: true })], ['no checks', pr({})], ['another workflow', pr({}, { statusCheckRollup: ['linux', 'windows'].map((name) => ({ name, workflowName: 'other', conclusion: 'SUCCESS' })) })],
+    ['a fork', pr(green, { isCrossRepository: true })], ['no checks', pr({})], ['another workflow', pr({}, { statusCheckRollup: ['linux', 'windows'].map((name) => ({ ...check(name, 'SUCCESS'), workflowName: 'other' })) })],
+    ['passed, then cancelled', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'CANCELLED', later), check('windows', 'SUCCESS')] })],
+    ['passed, and running again', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'SUCCESS'), check('windows', '', later)] })],
   ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
+  // Cancelled by an edit of the PR's text, then run again: in either order.
+  const again = [check('windows', 'CANCELLED'), check('windows', 'SUCCESS', later)];
+  for (const runs of [again, again.toReversed()]) assert.equal(uncovered(repo, head, pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), ...runs] })), null);
   // A PR that changes the workflow could have it test nothing.
   mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
   const changed = commit('.github/workflows/ci.yml', 'jobs: {}\n');
