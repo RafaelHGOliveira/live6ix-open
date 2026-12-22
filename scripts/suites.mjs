@@ -1,7 +1,7 @@
 // The suites scripts/pre-merge.mjs runs before a merge: the Sandcastle loop's (SUITE in .sandcastle/main.mts), plus the
 // Windows App's, which that Linux host can't run. A new suite step goes in both.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, utimesSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 
@@ -46,12 +46,14 @@ export function runSuites(root, suites, say) {
     say(`pre-merge: ${name}`);
     const env = { ...process.env, PATH, ...(cmd === 'cargo' && { CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(main, dir, 'target') }) };
     // app-core is its own workspace root, so cargo gives every worktree's the same unit and tells them apart by mtime
-    // alone: without this, a checkout older than the last build passes on another worktree's binaries. (app/ takes
-    // app-core from outside its workspace, by its absolute path, which sets its units apart.)
+    // alone: without this, a checkout older than the last build passes on another worktree's binaries. app/ takes
+    // app-core from outside its workspace, by its absolute path, which sets its units apart, all but build.rs's.
     if (cmd === 'cargo' && dir === 'app-core' && !cleaned) {
       cleaned = true;
-      if (spawnSync('cargo', ['clean', '--locked', '-p', 'screen-share-core'], { cwd: join(root, dir), env, stdio: ['ignore', 'ignore', 'inherit'] }).status !== 0) return 'app-core: cargo clean failed';
+      const r = spawnSync('cargo', ['clean', '--locked', '-p', 'screen-share-core'], { cwd: join(root, dir), env, stdio: ['ignore', 'ignore', 'inherit'] });
+      if (r.status !== 0) return `app-core: cargo clean could not run (${r.error?.message ?? 'is another build using target/?'}): try again`;
     }
+    if (cmd === 'cargo' && dir === 'app') utimesSync(join(root, dir, 'build.rs'), new Date(), new Date());
     const r = spawnSync(cmd, args, { cwd: join(root, dir), env, stdio: ['ignore', 'inherit', 'inherit'] });
     if (r.status !== 0) return `${name} failed${r.error ? `: ${r.error.message}` : ''}`;
   }
