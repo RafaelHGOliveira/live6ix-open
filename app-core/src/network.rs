@@ -74,6 +74,14 @@ pub(crate) const NO_HELLO: u16 = 4400;
 /// Kicked or banned (after `removed`): the page shows why and doesn't reconnect.
 pub(crate) const REMOVED: u16 = 4403;
 pub(crate) const FULL: u16 = 4429;
+/// It sent too much or took in too little (RFC 6455's registry: try again later): the page reconnects.
+pub(crate) const BUSY: u16 = 1013;
+/// What waits for one Viewer at most: the room says a few things a second at its busiest.
+pub(crate) const QUEUE: usize = 256;
+/// Messages from one Viewer. The page sends a report every 2 s, its chat (5 per 5 s) and its
+/// `capabilities` when they change, and each of these may go to the whole room.
+const MESSAGES: usize = 100;
+const MESSAGES_WINDOW: Duration = Duration::from_secs(10);
 /// How long `end` waits for the Viewers to get their `ended`.
 const END_WAIT: Duration = Duration::from_secs(1);
 /// How long a page has to close its side after the App's last message, within `END_WAIT`.
@@ -172,7 +180,10 @@ struct Ban {
 
 struct Socket {
     id: u64,
-    out: mpsc::UnboundedSender<Out>,
+    /// What waits to be sent to it, `QUEUE` at most; none once it fell behind, and its socket closes.
+    out: Option<mpsc::Sender<Out>>,
+    /// Its messages, `MESSAGES` per `MESSAGES_WINDOW`.
+    rate: RateLimit,
     /// Its last `capabilities`: none until the Name gate let it in. Its tab stays the first one's.
     declared: Option<Declared>,
     ip: IpAddr,
@@ -183,9 +194,21 @@ struct Socket {
     removed: bool,
 }
 
+impl Socket {
+    /// To its queue. One too many: the page would miss a `state` or a chat message for good, so it
+    /// goes and comes back to the whole of it.
+    fn send(&mut self, out: Out) {
+        if self.out.as_ref().is_some_and(|to| to.try_send(out).is_err()) {
+            self.out = None;
+        }
+    }
+}
+
 /// What the room sends one Viewer, whichever its transport.
 pub(crate) enum Out {
     Text(String),
+    /// Its queue overflowed: it closes with `BUSY`.
+    Behind,
     /// The Live ends: `ended`, then the socket closes.
     End,
     /// Kicked (`false`) or banned (`true`): `removed`, then the socket closes with `REMOVED`.
@@ -288,8 +311,8 @@ impl Network {
 
     /// End stream: every Viewer gets `ended` (the App closed) and its socket closes, within `END_WAIT`.
     pub async fn end(self) {
-        for socket in &self.shared.hub.lock().unwrap().sockets {
-            let _ = socket.out.send(Out::End);
+        for socket in &mut self.shared.hub.lock().unwrap().sockets {
+            socket.send(Out::End);
         }
         let deadline = tokio::time::Instant::now() + END_WAIT;
         while !self.shared.hub.lock().unwrap().sockets.is_empty() && tokio::time::Instant::now() < deadline {
@@ -342,13 +365,15 @@ pub struct Room(Arc<Shared>);
 
 impl Room {
     /// A Viewer past its `hello` joins from `ip`: what the room sends it comes on `out`.
-    pub(crate) fn join(&self, out: mpsc::UnboundedSender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
+    pub(crate) fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
         self.0.join(out, ip, browser)
     }
 
     /// One of its messages, as the socket's.
-    pub(crate) fn take(&self, id: u64, text: &str) {
-        self.0.take(id, text);
+    /// False: it is to close with `BUSY`.
+    #[must_use]
+    pub(crate) fn take(&self, id: u64, text: &str) -> bool {
+        self.0.take(id, text)
     }
 
     pub(crate) fn leave(&self, id: u64) {
@@ -455,8 +480,8 @@ async fn forward(mut events: mpsc::UnboundedReceiver<Event>, shared: Arc<Shared>
                     media.on_air(on_air(&state));
                 }
                 if text != hub.state {
-                    for socket in &hub.sockets {
-                        let _ = socket.out.send(Out::Text(text.clone()));
+                    for socket in &mut hub.sockets {
+                        socket.send(Out::Text(text.clone()));
                     }
                     hub.state = text;
                 }
@@ -484,7 +509,7 @@ impl Shared {
 
     /// A Viewer joins: `hello_ok` with its WHEP token, the `state`, the chat so far and the `count`.
     /// Refused when a ban matches its IP or Browser mark, or when the Live is full.
-    fn join(&self, out: mpsc::UnboundedSender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
+    fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
         let mut hub = self.hub.lock().unwrap();
         if hub.bans.iter().any(|b| b.ip == ip || (browser.is_some() && b.browser == browser)) {
             return Err(Refused::Banned);
@@ -497,11 +522,11 @@ impl Shared {
         let hello_ok = serde_json::json!({ "type": "hello_ok", "token": token }).to_string();
         let history = serde_json::json!({ "type": "chat_history", "messages": history }).to_string();
         for text in [hello_ok, hub.state.clone(), history, room::viewer_count(&hub.room, None)] {
-            let _ = out.send(Out::Text(text));
+            let _ = out.try_send(Out::Text(text)); // an empty queue takes the four
         }
         hub.next += 1;
         let id = hub.next;
-        hub.sockets.push(Socket { id, out, declared: None, ip, browser, token, removed: false });
+        hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false });
         Ok(id)
     }
 
@@ -536,10 +561,20 @@ impl Shared {
 
     /// A Viewer's message: its `capabilities` (the Name gate passed), its `playback` report while it
     /// declares `watching` (issue #29), or its chat; anything else is ignored, and everything from a
-    /// socket being removed.
-    fn take(&self, id: u64, text: &str) {
+    /// socket being removed. False when it sent too many or fell behind: its socket is to close.
+    fn take(&self, id: u64, text: &str) -> bool {
         let mut hub = self.hub.lock().unwrap();
-        let Some(index) = hub.sockets.iter().position(|socket| socket.id == id && !socket.removed) else { return };
+        let Some(index) = hub.sockets.iter().position(|socket| socket.id == id && !socket.removed) else { return true };
+        let socket = &mut hub.sockets[index];
+        if socket.out.is_none() || !socket.rate.allow(MESSAGES, MESSAGES_WINDOW, Instant::now()) {
+            return false;
+        }
+        self.heard(&mut hub, index, text);
+        true
+    }
+
+    fn heard(&self, hub: &mut Hub, index: usize, text: &str) {
+        let id = hub.sockets[index].id;
         if let Some(report) = Report::parse(text) {
             if let Some(declared) = hub.sockets[index].declared.as_ref().filter(|d| d.watching) {
                 let _ = self.commands.send(Command::Report { socket: id, tab: declared.tab.clone(), report });
@@ -548,7 +583,7 @@ impl Shared {
         }
         if let Some(said) = chat_send(text) {
             if let Some(text) = said {
-                self.viewer_says(&mut hub, index, text);
+                self.viewer_says(hub, index, text);
             }
             return;
         }
@@ -562,7 +597,7 @@ impl Shared {
             sessions.alone = None;
         }
         hub.sockets[index].declared = Some(declared);
-        self.changed(&mut hub);
+        self.changed(hub);
     }
 
     /// When what the Viewers declare changed: the session hears it, every Viewer gets its `count`.
@@ -574,9 +609,9 @@ impl Shared {
         }
         let _ = self.commands.send(Command::Room(room.clone()));
         hub.room = room;
-        for socket in hub.sockets.iter().filter(|socket| !socket.removed) {
-            let tab = socket.declared.as_ref().map(|d| d.tab.as_str());
-            let _ = socket.out.send(Out::Text(room::viewer_count(&hub.room, tab)));
+        for socket in hub.sockets.iter_mut().filter(|socket| !socket.removed) {
+            let count = room::viewer_count(&hub.room, socket.declared.as_ref().map(|d| d.tab.as_str()));
+            socket.send(Out::Text(count));
         }
     }
 
@@ -599,8 +634,8 @@ impl Shared {
             hub.chat.pop_front();
         }
         let text = wire(&Event::Chat(entry.for_viewers()));
-        for socket in hub.sockets.iter().filter(|socket| !socket.removed) {
-            let _ = socket.out.send(Out::Text(text.clone()));
+        for socket in hub.sockets.iter_mut().filter(|socket| !socket.removed) {
+            socket.send(Out::Text(text.clone()));
         }
         let _ = self.commands.send(Command::Chat(entry));
     }
@@ -666,7 +701,7 @@ impl Shared {
         }
         for &i in &out {
             hub.sockets[i].removed = true;
-            let _ = hub.sockets[i].out.send(Out::Removed(ban));
+            hub.sockets[i].send(Out::Removed(ban));
         }
         let cut: Vec<String> = tabs.iter().flat_map(|t| take_sessions(&mut hub.sessions, t)).collect();
         cut_sessions(hub.media.as_ref(), cut);
@@ -831,7 +866,7 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         close(&mut ws, NO_HELLO).await;
         return;
     };
-    let (out_tx, mut out) = mpsc::unbounded_channel();
+    let (out_tx, mut out) = mpsc::channel(QUEUE);
     let id = match shared.join(out_tx, ip, browser) {
         Ok(id) => id,
         Err(Refused::Banned) => return remove(&mut ws, true).await,
@@ -861,28 +896,38 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
                     remove(&mut sink, banned).await;
                     break;
                 }
-                Some(Out::End) | None => {
+                Some(Out::End) => {
                     let _ = sink.send(Message::Text(r#"{"type":"ended","reason":"app_closed"}"#.into())).await;
                     close(&mut sink, 1000).await;
+                    break;
+                }
+                Some(Out::Behind) | None => {
+                    close(&mut sink, BUSY).await;
                     break;
                 }
             }
         }
     };
+    // True: it sent too much or fell behind.
     let reads = async {
         // Anything counts as life, the browser's own answer to a ping first of all.
         while let Ok(Some(Ok(message))) = tokio::time::timeout(shared.limits.silent, stream.next()).await {
             match message {
-                Message::Text(text) => shared.take(id, &text),
+                Message::Text(text) if !shared.take(id, &text) => return true,
                 Message::Close(_) => break,
                 _ => {}
             }
         }
+        false
     };
-    let last_word = tokio::select! {
-        _ = writes => true,
-        _ = reads => false,
+    let (mut last_word, busy) = tokio::select! {
+        _ = writes => (true, false),
+        busy = reads => (false, busy),
     };
+    if busy {
+        // It may be one that doesn't read: the close code is a courtesy.
+        last_word = tokio::time::timeout(LAST_WORD_WAIT, close(&mut sink, BUSY)).await.is_ok();
+    }
     if last_word {
         // Until the page closes too: with something of its own on the way (a report, the answer to a
         // ping), closing first would reset the connection and lose the `ended` or `removed` just sent.
@@ -1260,6 +1305,57 @@ mod tests {
         for at in [IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
             assert!(closes(&mut raw(&network, at).await, quick).await, "{at}: one total over both listeners");
         }
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_sends_too_much_is_closed_and_a_page_at_its_busiest_is_not() {
+        let (network, _events, _commands) = started().await;
+        let mut page = viewer(&network).await;
+        send(&mut page, &fixture("capabilities")).await;
+        // Ten seconds of a page's reports and chat, at once.
+        for _ in 0..10 {
+            send(&mut page, &fixture("playback")).await;
+            send(&mut page, r#"{"type":"chat_send","text":"hi"}"#).await;
+        }
+        assert_eq!(until(&mut page, |m| m["type"] == "chat").await["text"], "hi");
+        let mut flood = connect(&network, Ipv4Addr::new(127, 0, 0, 2)).await;
+        send(&mut flood, &fixture("hello-viewer")).await;
+        for n in 0..=MESSAGES {
+            let _ = flood.send(tungstenite::Message::Text(fixture("capabilities").replace("Dalua", &format!("n{n}")).into())).await;
+        }
+        assert_eq!(until(&mut flood, |_| false).await, serde_json::json!({ "close": BUSY }));
+        send(&mut page, r#"{"type":"chat_send","text":"still here"}"#).await;
+        assert!(until(&mut page, |m| m["type"] == "count" && m["watching"] == 1).await.get("close").is_none(), "the others stay");
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_stopped_reading_holds_at_most_a_queue_and_is_closed() {
+        let (network, events, mut commands) = started().await;
+        // Its socket's own buffers small, so the listener's writes soon wait.
+        let tcp = tokio::net::TcpSocket::new_v4().unwrap();
+        tcp.set_recv_buffer_size(4096).unwrap();
+        let tcp = tcp.connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), network.port())).await.unwrap();
+        let url = format!("ws://127.0.0.1:{}/api/ws/{}", network.port(), network.secret());
+        let (mut stuck, _) = tokio_tungstenite::client_async(url, tokio_tungstenite::MaybeTlsStream::Plain(tcp)).await.unwrap();
+        send(&mut stuck, &fixture("hello-viewer")).await;
+        send(&mut stuck, &fixture("capabilities")).await;
+        assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room.len() == 1));
+        let text = "x".repeat(room::MAX_CHAT);
+        let waiting = || network.shared.hub.lock().unwrap().sockets.first().map(|s| s.out.as_ref().map(|out| QUEUE - out.capacity()));
+        let mut most = 0;
+        for _ in 0..200_000 {
+            events.send(Event::ToRoom(ToRoom::Say { text: text.clone() })).unwrap();
+            match waiting() {
+                Some(Some(n)) => most = most.max(n),
+                _ => break,
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(waiting(), Some(None), "its queue is gone, not growing (at most {most} waited)");
+        // Whatever it says next closes it; silent, `SILENT` does.
+        send(&mut stuck, &fixture("playback")).await;
+        let left = async { while !matches!(commands.recv().await, Some(Command::Room(room)) if room.is_empty()) {} };
+        tokio::time::timeout(Duration::from_secs(10), left).await.expect("out of the room");
     }
 
     #[tokio::test]
