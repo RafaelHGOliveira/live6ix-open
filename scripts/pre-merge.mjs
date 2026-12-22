@@ -1,8 +1,9 @@
-// The suites before a merge: what lands on main is what was tested. GitHub runs only the Linux ones (ci.yml).
+// The suites before a merge: what lands on main is what was tested, here or on GitHub (ci.yml).
 //   node scripts/pre-merge.mjs              in the branch's checkout, committed, with origin/main merged in: runs the
 //                                           suites of what it changes (scripts/suites.mjs) and records its tree
 //   node scripts/pre-merge.mjs --check [n]  exit 0 when the tree that merging PR n (default: this branch's) puts on
-//                                           main is recorded, or nothing it changes has a suite; else 1, and why
+//                                           main is recorded, or passed on GitHub (`onGithub`), or nothing it
+//                                           changes has a suite; else 1, and why
 // The record is <git dir>/suites-passed/<tree>: local, shared by the clone's worktrees, and any new commit on either
 // side makes another tree. Test: pre-merge.test
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -25,12 +26,32 @@ function landing(cwd, head) {
   return { tree, suites: suitesFor(git(cwd, 'rev-parse', '--show-toplevel'), changed) };
 }
 
+const CI = ':/.github/workflows/ci.yml'; // from the root, whatever folder `cwd` is
+const JOBS = ['linux', 'windows'];
+
+// Whether both of ci.yml's jobs passed on `tree`, what merging the PR (gh's `isCrossRepository` and
+// `statusCheckRollup`) at `head` puts on main. They ran on the merge with the main of that moment: that is this
+// tree for sure only when the head has main's tip in it (equal trees alone aren't enough: main may have had a
+// commit then that it took back since). A PR from a fork, or one that changes ci.yml, could pass by testing
+// nothing: those run here.
+export function onGithub(cwd, head, tree, pr) {
+  if (!pr || pr.isCrossRepository || git(cwd, 'rev-parse', `${head}^{tree}`) !== tree) return false;
+  if (spawnSync('git', ['merge-base', '--is-ancestor', MAIN, head], { cwd }).status !== 0) return false;
+  if (git(cwd, 'diff', '--name-only', MAIN, tree, '--', CI)) return false;
+  return JOBS.every((job) => {
+    // The newest run of each counts: editing the PR's text cancels the jobs and starts them again on the same head.
+    const runs = (pr.statusCheckRollup ?? []).filter((c) => c.workflowName === 'ci' && c.name === job);
+    const newest = runs.reduce((a, b) => (a && a.startedAt > b.startedAt ? a : b), null);
+    return newest?.conclusion === 'SUCCESS' && runs.every((c) => c.status === 'COMPLETED');
+  });
+}
+
 // Why merging `head` isn't covered, or null when it is.
-export function uncovered(cwd, head) {
+export function uncovered(cwd, head, pr) {
   const { tree, suites } = landing(cwd, head);
   // A conflict is GitHub's to refuse.
-  if (!tree || !suites.length || existsSync(recordOf(cwd, tree))) return null;
-  return `no suite run is recorded for what this merge puts on main (due: ${suites.map((s) => s.name).join(', ')}). In the branch's checkout: git fetch origin, git merge origin/main if it is behind, commit and push, then node scripts/pre-merge.mjs (minutes: run it in the background), then merge.`;
+  if (!tree || !suites.length || existsSync(recordOf(cwd, tree)) || onGithub(cwd, head, tree, pr)) return null;
+  return `no suite run is recorded for what this merge puts on main (due: ${suites.map((s) => s.name).join(', ')}). In the branch's checkout: git fetch origin, git merge origin/main if it is behind, commit and push, then wait for ci's linux and windows jobs on GitHub (not for a fork's PR, nor one that changes ci.yml), or node scripts/pre-merge.mjs (minutes: run it in the background), then merge.`;
 }
 
 // Runs the suites on the checkout at `cwd` and records its tree. Returns what is wrong, or null.
@@ -61,10 +82,10 @@ function main(args) {
     git(cwd, 'fetch', '-q', 'origin', 'main');
     return runAndRecord(cwd);
   }
-  const pr = JSON.parse(execFileSync('gh', ['pr', 'view', ...args.slice(1, 2), '--json', 'baseRefName,headRefOid'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const pr = JSON.parse(execFileSync('gh', ['pr', 'view', ...args.slice(1, 2), '--json', 'baseRefName,headRefOid,isCrossRepository,statusCheckRollup'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   if (pr.baseRefName !== 'main') return null;
   git(cwd, 'fetch', '-q', 'origin', 'main', pr.headRefOid);
-  return uncovered(cwd, pr.headRefOid);
+  return uncovered(cwd, pr.headRefOid, pr);
 }
 
 const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
