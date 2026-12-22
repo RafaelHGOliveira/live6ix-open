@@ -1,5 +1,7 @@
 # The Release zip holds one program: the App, which carries FFmpeg inside itself
 
+*Update (2026-12-22): since ADR 0008, after 0.8.2, the App no longer runs elevated.*
+
 ADR 0002's sibling layout ends here (issue #78, the last step of the spec in issue #72). Since ADR 0005 `ffmpeg.exe` is LGPL v2.1 or later, since ADR 0006 there is no MediaMTX, and since issue #77 a release build carries the pinned `ffmpeg.exe` inside itself and unpacks it to `%LOCALAPPDATA%\Live6ix\bin\ffmpeg.exe`. So the zip of every release after v0.7.0 holds `live6ix-open.exe` and nothing else that runs: beside it only Live6ix's license with its additional permission, the third-party notices, FFmpeg's license and the pointer to FFmpeg's Corresponding Source. It stays a zip, and not the bare exe, so that those texts travel with the program, and because the zip is what the App's update downloads.
 
 What follows from it:

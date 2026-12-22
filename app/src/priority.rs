@@ -19,7 +19,7 @@ const GPU_REALTIME: i32 = 5;
 /// D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, allowed unelevated (R9).
 const GPU_HIGH: i32 = 4;
 
-/// This process runs elevated: only when the Broadcaster ran it as administrator, or an elevated 0.8.0
+/// This process runs elevated: only when the Broadcaster ran it as administrator, or an elevated 0.8.2
 /// or older has just updated itself to it.
 pub fn elevated() -> bool {
     unsafe {
