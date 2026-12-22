@@ -75,6 +75,22 @@ pub(crate) const REMOVED: u16 = 4403;
 pub(crate) const FULL: u16 = 4429;
 /// How long `end` waits for the Viewers to get their `ended`.
 const END_WAIT: Duration = Duration::from_secs(1);
+/// How long a tab's WHEP sessions go on with no Viewer socket: the page keeps the video through a
+/// reconnection (its waits are 1, 2, 4 and 8 s), but someone in no list, whom no Kick shows, isn't
+/// left watching.
+const ALONE: Duration = Duration::from_secs(20);
+
+/// The listener's waits and limits: the App's (`default`), or a test's shorter ones.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    alone: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { alone: ALONE }
+    }
+}
 
 /// The running listener. Dropping it stops serving; `end` tells the Viewers first.
 pub struct Network {
@@ -89,6 +105,7 @@ pub struct Network {
 struct Shared {
     secret: String,
     commands: mpsc::UnboundedSender<Command>,
+    limits: Limits,
     hub: Mutex<Hub>,
 }
 
@@ -110,7 +127,19 @@ struct Hub {
     chat_rate: HashMap<IpAddr, RateLimit>,
     signaling: HashMap<IpAddr, RateLimit>,
     /// The WHEP sessions of each tab, the least recently used tab first.
-    sessions: Vec<(String, Vec<String>)>,
+    sessions: Vec<Sessions>,
+}
+
+/// A tab's WHEP sessions, and whose they are: they outlive its socket for a while (`ALONE`), and a Kick
+/// or a Ban still finds them.
+struct Sessions {
+    tab: String,
+    name: String,
+    ip: IpAddr,
+    browser: Option<String>,
+    ids: Vec<String>,
+    /// Since when the tab has no socket; none while it has one.
+    alone: Option<Instant>,
 }
 
 /// A ban, and what it matches: the IP and the Browser mark never leave the App.
@@ -155,6 +184,10 @@ impl Network {
     /// Viewers' declarations go to the session as `Command::Room`, and what the Host pages hear of
     /// the room as `Command::Chat`, `Bans` and `Kicked`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {
+        Network::limited(port, events, commands, Limits::default()).await
+    }
+
+    async fn limited(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>, limits: Limits) -> std::io::Result<Network> {
         let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
             Err(_) if port != 0 => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?,
             bound => bound?,
@@ -173,7 +206,7 @@ impl Network {
             signaling: HashMap::new(),
             sessions: Vec::new(),
         };
-        let shared = Arc::new(Shared { secret: base32(SECRET_CHARS), commands, hub: Mutex::new(hub) });
+        let shared = Arc::new(Shared { secret: base32(SECRET_CHARS), commands, limits, hub: Mutex::new(hub) });
         let app = Router::new()
             .route("/{secret}", get(viewer_page))
             .route("/{secret}/static/{file}", get(static_file))
@@ -450,10 +483,33 @@ impl Shared {
         Ok(id)
     }
 
-    fn leave(&self, id: u64) {
+    fn leave(self: &Arc<Shared>, id: u64) {
         let mut hub = self.hub.lock().unwrap();
-        hub.sockets.retain(|socket| socket.id != id);
+        let Some(at) = hub.sockets.iter().position(|socket| socket.id == id) else { return };
+        let gone = hub.sockets.remove(at);
         self.changed(&mut hub);
+        let Some(tab) = gone.declared.map(|d| d.tab) else { return };
+        if hub.sockets.iter().any(|socket| socket.declared.as_ref().is_some_and(|d| d.tab == tab)) {
+            return;
+        }
+        let Some(sessions) = hub.sessions.iter_mut().find(|s| s.tab == tab) else { return };
+        sessions.alone = Some(Instant::now());
+        let (shared, wait) = (Arc::downgrade(self), self.limits.alone);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(shared) = shared.upgrade() {
+                shared.cut_alone(&tab);
+            }
+        });
+    }
+
+    /// The tab's WHEP sessions end when it has had no socket for `Limits::alone`.
+    fn cut_alone(&self, tab: &str) {
+        let mut hub = self.hub.lock().unwrap();
+        if hub.sessions.iter().any(|s| s.tab == tab && s.alone.is_some_and(|since| since.elapsed() >= self.limits.alone)) {
+            let cut = take_sessions(&mut hub.sessions, tab);
+            cut_sessions(hub.media.as_ref(), cut);
+        }
     }
 
     /// A Viewer's message: its `capabilities` (the Name gate passed), its `playback` report while it
@@ -479,6 +535,9 @@ impl Shared {
         // The page's tab is a constant for its life: a later one can't move what a Kick finds.
         if let Some(tab) = pinned {
             declared.tab = tab;
+        }
+        if let Some(sessions) = hub.sessions.iter_mut().find(|s| s.tab == declared.tab) {
+            sessions.alone = None;
         }
         hub.sockets[index].declared = Some(declared);
         self.changed(&mut hub);
@@ -546,15 +605,22 @@ impl Shared {
     /// Every socket of the tab out now, with `removed`; their WHEP sessions cut; the Host pages hear
     /// `kicked`. A Ban also keeps the IP and the Browser mark out for the rest of the Live, and takes
     /// the same browser's other tabs; the IP alone takes nobody already in (a home network shares
-    /// one). A tab with no socket left does nothing.
+    /// one). A tab with neither a socket nor a WHEP session left does nothing: one whose socket is
+    /// gone may still be watching (`Sessions`).
     fn kick(&self, hub: &mut Hub, tab: &str, ban: bool) {
         let mut out: Vec<usize> = (0..hub.sockets.len()).filter(|&i| !hub.sockets[i].removed && hub.sockets[i].declared.as_ref().is_some_and(|d| d.tab == tab)).collect();
-        let Some(&first) = out.first() else { return };
-        let name = hub.sockets[first].declared.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        let (name, ip) = if let Some(&first) = out.first() {
+            (hub.sockets[first].declared.as_ref().map(|d| d.name.clone()).unwrap_or_default(), hub.sockets[first].ip)
+        } else if let Some(left) = hub.sessions.iter().find(|s| s.tab == tab && !s.ids.is_empty()) {
+            (left.name.clone(), left.ip)
+        } else {
+            return;
+        };
         let mut tabs = vec![tab.to_string()];
         if ban {
-            let browser = out.iter().find_map(|&i| hub.sockets[i].browser.clone());
-            hub.bans.push(Ban { public: PublicBan { id: token(), name: name.clone(), at: epoch_ms() }, ip: hub.sockets[first].ip, browser: browser.clone() });
+            let left = hub.sessions.iter().find(|s| s.tab == tab).and_then(|s| s.browser.clone());
+            let browser = out.iter().find_map(|&i| hub.sockets[i].browser.clone()).or(left);
+            hub.bans.push(Ban { public: PublicBan { id: token(), name: name.clone(), at: epoch_ms() }, ip, browser: browser.clone() });
             if hub.bans.len() > MAX_BANS {
                 hub.bans.remove(0);
             }
@@ -568,6 +634,11 @@ impl Shared {
                     && !tabs.contains(other)
                 {
                     tabs.push(other.clone());
+                }
+            }
+            for other in hub.sessions.iter().filter(|s| browser.is_some() && s.browser == browser) {
+                if !tabs.contains(&other.tab) {
+                    tabs.push(other.tab.clone());
                 }
             }
         }
@@ -587,55 +658,64 @@ impl Shared {
     async fn whep(&self, token: &str, sdp: Vec<u8>) -> Whep {
         let media = self.hub.lock().unwrap().media.clone();
         let Some(media) = media else { return Whep::refused(StatusCode::NOT_FOUND) };
-        if self.tab_of(token).is_none() {
+        if !self.admits(token) {
             return Whep::refused(StatusCode::FORBIDDEN);
         }
         let Ok(sdp) = String::from_utf8(sdp) else { return Whep::refused(StatusCode::BAD_REQUEST) };
         match media.offer(sdp).await {
             Ok(session) => {
-                let Some(tab) = self.tab_of(token) else {
+                if !self.record_session(token, session.id.clone()) {
                     cut_sessions(Some(&media), vec![session.id]);
                     return Whep::refused(StatusCode::FORBIDDEN);
-                };
-                self.record_session(tab, session.id.clone());
+                }
                 Whep { status: 201, sdp: Some(session.sdp), session: Some(session.id) }
             }
             Err(status) => Whep::refused(StatusCode::from_u16(status).ok().filter(|s| s.is_client_error() || s.is_server_error()).unwrap_or(StatusCode::BAD_GATEWAY)),
         }
     }
 
-    /// The tab of an open Viewer socket past the Name gate whose token this is.
-    fn tab_of(&self, token: &str) -> Option<String> {
-        let hub = self.hub.lock().unwrap();
-        let socket = hub.sockets.iter().find(|socket| !token.is_empty() && same_secret(token, &socket.token) && !socket.removed)?;
-        socket.declared.as_ref().map(|d| d.tab.clone())
+    /// Whether this is the token of an open Viewer socket past the Name gate.
+    fn admits(&self, token: &str) -> bool {
+        self.hub.lock().unwrap().of_token(token).is_some()
     }
 
-    /// A WHEP session under its tab, for a Kick; a tab's ninth is cut.
-    fn record_session(&self, tab: String, session: String) {
+    /// A WHEP session under the tab whose socket has this token, for a Kick; a tab's ninth is cut, and
+    /// those of a tab too many. False when the token admits nobody any more.
+    fn record_session(&self, token: &str, session: String) -> bool {
         let mut hub = self.hub.lock().unwrap();
-        let mut sessions = take_sessions(&mut hub.sessions, &tab);
-        sessions.push(session);
-        let extra = sessions.len().saturating_sub(SESSIONS_PER_TAB);
-        let cut: Vec<String> = sessions.drain(..extra).collect();
-        hub.sessions.push((tab, sessions));
+        let Some((socket, declared)) = hub.of_token(token) else { return false };
+        let mut now = Sessions { tab: declared.tab.clone(), name: declared.name.clone(), ip: socket.ip, browser: socket.browser.clone(), ids: Vec::new(), alone: None };
+        now.ids = take_sessions(&mut hub.sessions, &now.tab);
+        now.ids.push(session);
+        let extra = now.ids.len().saturating_sub(SESSIONS_PER_TAB);
+        let mut cut: Vec<String> = now.ids.drain(..extra).collect();
+        hub.sessions.push(now);
         if hub.sessions.len() > MAX_TABS {
-            hub.sessions.remove(0);
+            cut.extend(hub.sessions.remove(0).ids);
         }
         cut_sessions(hub.media.as_ref(), cut);
+        true
     }
 
     /// A session the page hung up on: nothing left to cut.
     fn forget_session(&self, session: &str) {
-        for (_, sessions) in &mut self.hub.lock().unwrap().sessions {
-            sessions.retain(|s| s != session);
+        for sessions in &mut self.hub.lock().unwrap().sessions {
+            sessions.ids.retain(|s| s != session);
         }
     }
 }
 
-fn take_sessions(by_tab: &mut Vec<(String, Vec<String>)>, tab: &str) -> Vec<String> {
-    match by_tab.iter().position(|(t, _)| t == tab) {
-        Some(i) => by_tab.remove(i).1,
+impl Hub {
+    /// The open Viewer socket past the Name gate whose token this is, and what it declared.
+    fn of_token(&self, token: &str) -> Option<(&Socket, &Declared)> {
+        let socket = self.sockets.iter().find(|socket| !token.is_empty() && same_secret(token, &socket.token) && !socket.removed)?;
+        Some((socket, socket.declared.as_ref()?))
+    }
+}
+
+fn take_sessions(by_tab: &mut Vec<Sessions>, tab: &str) -> Vec<String> {
+    match by_tab.iter().position(|s| s.tab == tab) {
+        Some(i) => by_tab.remove(i).ids,
         None => Vec::new(),
     }
 }
@@ -1044,6 +1124,127 @@ mod tests {
         send_frames(33);
         send_frames(66);
         assert!(live.packets_for(Duration::from_millis(400)).await.is_empty(), "nothing reaches the kicked Viewer's session any more");
+    }
+
+    /// A listener with these limits and a hub streaming H.264 on loopback, FFmpeg's part played here.
+    struct OnAir {
+        network: Network,
+        events: mpsc::UnboundedSender<Event>,
+        commands: mpsc::UnboundedReceiver<Command>,
+        video: crate::media::tests::Ffmpeg,
+        ms: u64,
+        _media: crate::media::Media,
+    }
+
+    impl OnAir {
+        async fn new(limits: Limits) -> OnAir {
+            use crate::media::{Ingest, Media, Settings};
+            let (events, from_session) = mpsc::unbounded_channel();
+            let (to_session, commands) = mpsc::unbounded_channel();
+            let network = Network::limited(0, from_session, to_session.clone(), limits).await.unwrap();
+            let ingest = Ingest::bind().unwrap();
+            let ports = ingest.ports();
+            let media = Media::start(Settings::loopback(), ingest, None, to_session).unwrap();
+            network.set_media(media.handle());
+            media.handle().on_air(Some(Codec::H264));
+            OnAir { network, events, commands, video: crate::media::tests::Ffmpeg::video(ports, 1), ms: 0, _media: media }
+        }
+
+        /// A Viewer's socket past the Name gate, under this tab and Browser mark, and its WHEP token.
+        async fn socket(&self, tab: &str, browser: &str) -> (Ws, String) {
+            let mut ws = connect(&self.network, Ipv4Addr::LOCALHOST).await;
+            send(&mut ws, &serde_json::json!({ "type": "hello", "role": "viewer", "browser": browser }).to_string()).await;
+            let token = next(&mut ws).await["token"].as_str().unwrap().to_string();
+            send(&mut ws, &fixture("capabilities").replace("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", tab)).await;
+            until(&mut ws, |m| m["type"] == "count" && m["watching"].as_u64() > Some(0)).await;
+            (ws, token)
+        }
+
+        /// A WHEP session with that token, connected.
+        async fn watch(&self, token: &str) -> crate::media::tests::Client {
+            use crate::media::tests::{Offer as ViewerOffer, Wants};
+            let (base, secret) = parts(&self.network);
+            let offer = ViewerOffer::new(Wants::media()).await;
+            let answer = client().post(format!("{base}/{secret}/direct?token={token}")).body(offer.sdp.clone()).send().await.unwrap();
+            assert_eq!(answer.status(), 201);
+            let mut live = offer.answered(&answer.text().await.unwrap());
+            live.connected().await;
+            live
+        }
+
+        /// Whether the media reaches that session now.
+        async fn reaches(&mut self, live: &mut crate::media::tests::Client) -> bool {
+            live.packets_for(Duration::from_millis(50)).await;
+            for (n, payload) in crate::media::tests::key_frame(Codec::H264).iter().enumerate() {
+                self.video.send(self.ms, n == 2, payload);
+            }
+            self.ms += 33;
+            !live.packets_for(Duration::from_millis(400)).await.is_empty()
+        }
+
+        fn kick(&self, tab: &str, ban: bool) {
+            self.events.send(Event::ToRoom(ToRoom::Kick { id: tab.into(), ban })).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn media_with_no_viewer_socket_ends_after_the_grace_and_a_reconnection_within_it_keeps_it() {
+        let alone = Duration::from_millis(1500);
+        let mut air = OnAir::new(Limits { alone, ..Limits::default() }).await;
+        let (left, token) = air.socket("tab-left", "mark-1").await;
+        let mut left_media = air.watch(&token).await;
+        let (back, token) = air.socket("tab-back", "mark-2").await;
+        let mut back_media = air.watch(&token).await;
+        drop((left, back));
+        let _again = air.socket("tab-back", "mark-2").await;
+        assert!(air.reaches(&mut left_media).await && air.reaches(&mut back_media).await, "the video goes on through a reconnection");
+        tokio::time::sleep(alone).await;
+        assert!(!air.reaches(&mut left_media).await, "nobody in the room any more: cut");
+        assert!(air.reaches(&mut back_media).await, "the one that came back keeps its session");
+    }
+
+    #[tokio::test]
+    async fn a_kick_and_a_ban_find_the_media_whose_socket_is_gone() {
+        let mut air = OnAir::new(Limits::default()).await;
+        let (kicked, token) = air.socket("tab-kicked", "mark-1").await;
+        let mut kicked_media = air.watch(&token).await;
+        let (hidden, token) = air.socket("tab-hidden", "mark-2").await;
+        let mut hidden_media = air.watch(&token).await;
+        let (_seen, _) = air.socket("tab-seen", "mark-2").await;
+        drop((kicked, hidden));
+        while air.network.shared.hub.lock().unwrap().sockets.len() > 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(air.reaches(&mut kicked_media).await && air.reaches(&mut hidden_media).await, "both still watch");
+        air.kick("tab-kicked", false);
+        air.kick("tab-seen", true);
+        let mut told = Vec::new();
+        while told.len() < 2 {
+            if let Command::Kicked { ids, ban, .. } = tokio::time::timeout(Duration::from_secs(5), air.commands.recv()).await.expect("in time").unwrap() {
+                told.push((ids, ban));
+            }
+        }
+        assert_eq!(told, [(vec!["tab-kicked".to_string()], false), (vec!["tab-seen".to_string(), "tab-hidden".to_string()], true)]);
+        assert!(!air.reaches(&mut kicked_media).await, "the Kick cut it");
+        assert!(!air.reaches(&mut hidden_media).await, "the Ban took the same browser's other tab");
+    }
+
+    #[tokio::test]
+    async fn a_tab_too_many_takes_the_oldest_one_s_media_with_it() {
+        let mut air = OnAir::new(Limits::default()).await;
+        let (_ws, token) = air.socket("tab-oldest", "mark-1").await;
+        let mut oldest = air.watch(&token).await;
+        {
+            let mut hub = air.network.shared.hub.lock().unwrap();
+            for n in 1..MAX_TABS {
+                hub.sessions.push(Sessions { tab: format!("t{n}"), name: String::new(), ip: IpAddr::V4(Ipv4Addr::LOCALHOST), browser: None, ids: Vec::new(), alone: None });
+            }
+        }
+        assert!(air.reaches(&mut oldest).await);
+        let (_ws, token) = air.socket("tab-newest", "mark-2").await;
+        let mut newest = air.watch(&token).await;
+        assert!(!air.reaches(&mut oldest).await, "forgotten, so cut: no Kick would find it");
+        assert!(air.reaches(&mut newest).await);
     }
 
     fn events_kick(events: &mpsc::UnboundedSender<Event>) {
