@@ -202,7 +202,8 @@ const LINUX = process.platform === 'linux';
 const BUILD_ONLY = /(?<=\n## Rust crates used only to build it\n)[\s\S]*?(?=\n## Not covered yet\n)/;
 const committed = existsSync(OUT) ? readFileSync(OUT, 'utf8').replace(/\r\n/g, '\n') : '';
 const kept = committed.match(BUILD_ONLY)?.[0];
-const here = LINUX || kept === undefined ? doc : doc.replace(BUILD_ONLY, () => kept);
+if (!LINUX && kept === undefined) fail(`${OUT} is missing or has no build-only list, which only Linux writes: restore it from git first`);
+const here = LINUX ? doc : doc.replace(BUILD_ONLY, () => kept);
 const lists = LINUX ? `${buildOnly.length} build-only` : 'the build-only list is checked on Linux only';
 if (process.argv.includes('--check')) {
   if (committed !== here) fail(`${OUT} is out of date: run node scripts/third-party-notices.mjs`);

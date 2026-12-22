@@ -41,9 +41,17 @@ export function runSuites(root, suites, say) {
   // A worktree builds into the main checkout's target/, where the dependencies are built already.
   const main = dirname(resolve(root, execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: root, encoding: 'utf8' }).trim()));
   const PATH = `${process.env.PATH}${delimiter}${cargoBin}`;
+  let cleaned = false;
   for (const { name, dir, cmd, args } of suites) {
     say(`pre-merge: ${name}`);
     const env = { ...process.env, PATH, ...(cmd === 'cargo' && { CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(main, dir, 'target') }) };
+    // app-core is its own workspace root, so cargo gives every worktree's the same unit and tells them apart by mtime
+    // alone: without this, a checkout older than the last build passes on another worktree's binaries. (app/ takes
+    // app-core from outside its workspace, by its absolute path, which sets its units apart.)
+    if (cmd === 'cargo' && dir === 'app-core' && !cleaned) {
+      cleaned = true;
+      if (spawnSync('cargo', ['clean', '--locked', '-p', 'screen-share-core'], { cwd: join(root, dir), env, stdio: ['ignore', 'ignore', 'inherit'] }).status !== 0) return 'app-core: cargo clean failed';
+    }
     const r = spawnSync(cmd, args, { cwd: join(root, dir), env, stdio: ['ignore', 'inherit', 'inherit'] });
     if (r.status !== 0) return `${name} failed${r.error ? `: ${r.error.message}` : ''}`;
   }

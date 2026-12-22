@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { runSuites, suitesFor } from './suites.mjs';
 
 const MAIN = 'origin/main';
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).trim();
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).trim();
 const recordOf = (cwd, tree) => join(resolve(cwd, git(cwd, 'rev-parse', '--git-common-dir')), 'suites-passed', tree);
 
 // The tree that merging `head` puts on main (null on a conflict) and the suites of what it changes there.
@@ -38,7 +38,10 @@ export function runAndRecord(cwd, say = console.error) {
   const { tree, suites } = landing(cwd, 'HEAD');
   const own = () => git(cwd, 'rev-parse', 'HEAD^{tree}');
   // Line endings that autocrlf changed are no edit.
-  const dirty = () => [git(cwd, 'diff', '--ignore-cr-at-eol', 'HEAD') && 'uncommitted changes', git(cwd, 'ls-files', '--others', '--exclude-standard', ':/') && 'untracked files'].filter(Boolean).join(' and ');
+  const dirty = () => {
+    const stray = git(cwd, 'ls-files', '--others', '--exclude-standard', ':/').split('\n').filter(Boolean);
+    return [git(cwd, 'diff', '--ignore-cr-at-eol', 'HEAD') && 'uncommitted changes', stray.length && `untracked files (${stray.slice(0, 5).join(', ')})`].filter(Boolean).join(' and ');
+  };
   if (!tree) return `HEAD conflicts with ${MAIN}: merge it in first`;
   if (tree !== own()) return `HEAD is behind ${MAIN}: git merge ${MAIN} first, so that what runs here is what lands`;
   if (dirty()) return `the checkout has ${dirty()}: the suites would test something else than the commit`;
