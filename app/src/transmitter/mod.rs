@@ -1,16 +1,16 @@
 //! Transmitter (spec 3.1, 5): FFmpeg + audio, supervised and restarted.
 pub mod args;
 pub mod control;
-pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, Publish, Settings, Status, policy};
+pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, Publish, Settings, Status, kill, policy};
 pub mod process;
 
 use crate::audio::engine;
 use crate::job::Job;
 use crate::on_air::Sound;
-use crate::protocol::{Encoder, StreamConfig};
+use crate::protocol::{Encoder, Source, StreamConfig};
 use policy::{Action, Bottleneck, Ended, RestartPolicy, StatsMeter, UploadWatch, classify};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
 
@@ -119,6 +119,28 @@ async fn run(
     }
 }
 
+/// How long a run waits for its monitor: a driver reset or a wake takes every monitor off the list
+/// for a moment, which isn't the monitor gone.
+const MONITOR_WAIT: Duration = Duration::from_secs(8);
+
+/// What gfxcapture captures now, looked up for every run: a retry after a monitor went must not air
+/// the one that took its number. Without it for `limit` the source is gone, as a closed window.
+async fn find_source(look: impl Fn() -> Option<Source>, limit: Duration, stop: &mut watch::Receiver<bool>) -> Result<Source, Ended> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(source) = look() {
+            return Ok(source);
+        }
+        if Instant::now() >= deadline {
+            return Err(Ended::WindowClosed);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(limit / 16) => {}
+            _ = stop.changed() => return Err(Ended::Requested),
+        }
+    }
+}
+
 /// One FFmpeg run, from spawn to exit.
 #[allow(clippy::too_many_arguments)]
 async fn once(
@@ -134,9 +156,14 @@ async fn once(
     if *stop.borrow() {
         return Ok(Ended::Requested);
     }
+    let source = match find_source(|| crate::inventory::capture_source(&config.source), MONITOR_WAIT, stop).await {
+        Ok(source) => source,
+        Err(ended) => return Ok(ended),
+    };
+    let source_size = crate::inventory::source_size(&config.source);
     // The latest bitrate: a retry starts with what the channel last set, or was about to.
     let kbps = *bitrate.borrow_and_update();
-    let config = &StreamConfig { bitrate_kbps: kbps, ..config.clone() };
+    let config = &StreamConfig { source, bitrate_kbps: kbps, ..config.clone() };
     let control = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     // The media hub's ports on loopback (issue #76); Replay only (issue #49) sends the Stream nowhere.
     let stream = s.stream.map(|Publish { video, audio }| args::Rtp { video, audio });
@@ -150,7 +177,6 @@ async fn once(
         None => None,
     };
     let target = args::Target { stream, control: control.local_addr()?.port(), replay: replay_port };
-    let source_size = crate::inventory::source_size(&config.source);
     // The stream's zero (spec 5.1): one per FFmpeg run, before the spawn.
     let t0 = crate::audio::timeline::T0::now();
     let latency = crate::encoders::latency_flags(&encoder.encoder);
@@ -215,7 +241,7 @@ async fn once(
     let mut send_wait: Option<f64> = None;
     let exit = loop {
         tokio::select! {
-            r = child.wait() => break r?,
+            r = child.wait() => break Some(r?),
             Some(p) = progress.recv() => {
                 if !streaming && p.frame > 0 {
                     streaming = true;
@@ -252,13 +278,34 @@ async fn once(
                 audio.take();
                 // Closing stdin does not end FFmpeg while gfxcapture keeps feeding video, so it is
                 // killed; the hub's ingest then goes quiet at once.
-                child.kill().await?;
-                break child.wait().await?;
+                break kill(&mut child).await;
             }
         }
     };
     drop(audio);
     writer.abort();
     let tail = tail.lock().unwrap().text();
-    Ok(classify(exit.code(), requested, &tail))
+    Ok(classify(exit.and_then(|e| e.code()), requested, &tail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_monitor_missing_for_a_moment_is_waited_for_and_a_stop_ends_the_wait() {
+        let limit = Duration::from_millis(320);
+        let (stop, mut stopped) = watch::channel(false);
+        let looks = std::cell::Cell::new(0);
+        let back_on_the_third = || {
+            looks.set(looks.get() + 1);
+            (looks.get() == 3).then_some(Source::Monitor { index: 1 })
+        };
+        assert_eq!(find_source(back_on_the_third, limit, &mut stopped).await, Ok(Source::Monitor { index: 1 }), "a driver reset");
+        assert_eq!(find_source(|| None, limit, &mut stopped).await, Err(Ended::WindowClosed), "unplugged");
+        stop.send(true).unwrap();
+        let asked = Instant::now();
+        assert_eq!(find_source(|| None, Duration::from_secs(60), &mut stopped).await, Err(Ended::Requested));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
 }

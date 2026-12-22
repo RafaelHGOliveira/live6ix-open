@@ -4,22 +4,28 @@ use crate::view::{self, Close, Event, View};
 pub use screen_share_core::window::AppWindow;
 use screen_share_core::window::show;
 use slint::ComponentHandle;
-use crate::{console, paths, ui};
+use crate::{console, paths, replay, ui, update};
+use std::any::Any;
 use std::cell::RefCell;
+use std::fs::File;
+use std::os::windows::io::IntoRawHandle;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, mpsc as std_mpsc};
 use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetUpdateRect, MONITOR_DEFAULTTONULL, MonitorFromPoint};
+use windows::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
 
-/// Threads whose panic doesn't end the window: the audio probe catches its own, and a chime
-/// player's loses one chime.
-pub const SURVIVABLE: [&str; 2] = [crate::audio::engine::PROBE_THREAD, crate::chime::THREAD];
+/// Threads whose panic doesn't end the window: the audio probe and the captures catch their own, and
+/// a chime player's loses one chime.
+pub const SURVIVABLE: [&str; 3] = [crate::audio::engine::PROBE_THREAD, crate::audio::engine::CAPTURE_THREAD, crate::chime::THREAD];
 
 /// Whether a panic on `thread` ends the window: not on a survivable thread, and not in the media hub's
 /// tasks, whose supervisor starts them again and has the session warn (`media::supervise`).
@@ -43,6 +49,9 @@ thread_local! {
 
 /// Runs `core` on its own thread and the window on this one; returns `core`'s exit code.
 pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
+    if !cfg!(debug_assertions) {
+        log_to_file();
+    }
     let app = AppWindow::new().expect("window");
     app.set_window_title("Live6ix".into());
     let (update_tx, update_rx) = std_mpsc::channel::<bool>();
@@ -63,7 +72,12 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         if fatal_panic(std::thread::current().name()) {
             ui::fatal(&view::panic_message(&text));
         }
-        default_hook(info);
+        if cfg!(debug_assertions) {
+            default_hook(info);
+        } else {
+            let at = info.location().map(|l| l.to_string()).unwrap_or_default();
+            eprintln!("{}", panic_line(std::thread::current().name(), &at, payload));
+        }
     }));
 
     let weak = app.as_weak();
@@ -100,7 +114,7 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         let mut close = Close::Wait;
         update(&weak.unwrap(), |v| close = v.close_requested());
         match close {
-            Close::Exit => std::process::exit(0),
+            Close::Exit => leave(),
             Close::End => end(),
             Close::Confirm | Close::Wait => {}
         }
@@ -134,8 +148,43 @@ pub fn run(core: impl FnOnce() -> ExitCode + Send + 'static) -> ExitCode {
         })
         .expect("core thread");
     slint::run_event_loop().expect("event loop");
+    replay::wait_for_saves(); // the End screen's Close, with a Clip still being saved
     // A panic elsewhere can leave the core waiting forever: Close must not wait for it.
     if core.is_finished() { core.join().unwrap_or(ExitCode::FAILURE) } else { ExitCode::FAILURE }
+}
+
+/// The window has no console, so what the App prints to stderr (`eprintln!`) goes to a file a person
+/// can send, `live6ix.log` beside config.json. Release builds only. Nothing printed there may name a
+/// link, the Link secret, the room key, a token, a Viewer's name or address, or a window's title.
+/// stdout, which carries the links in a terminal, stays closed.
+fn log_to_file() {
+    let updated = std::env::var_os(update::UPDATED_FROM).is_some();
+    let Ok(file) = start_log(&paths::config_path().with_file_name("live6ix.log"), updated) else { return };
+    let handle = HANDLE(file.into_raw_handle()); // open until the process goes
+    let _ = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
+    let t = unsafe { GetLocalTime() };
+    eprintln!("Live6ix {} started {:04}-{:02}-{:02} {:02}:{:02}:{:02}", env!("CARGO_PKG_VERSION"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+}
+
+/// A fresh log at `path`; the run before's becomes `<path>.1` and the one before that goes. A copy
+/// the updater restarted (`updated`) goes on in the log of the one that opened: it is the same start,
+/// and the run before's may be a crash's.
+fn start_log(path: &Path, updated: bool) -> std::io::Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if updated {
+        return File::options().append(true).create(true).open(path);
+    }
+    let _ = std::fs::rename(path, path.with_extension("log.1"));
+    File::create(path)
+}
+
+/// A panic in the log. A message made at run time (an `unwrap`, a failed slice) can hold the value it
+/// failed on, a link or a Viewer's address among them: only a literal one is written.
+fn panic_line(thread: Option<&str>, at: &str, payload: &(dyn Any + Send)) -> String {
+    let text = payload.downcast_ref::<&'static str>().copied().unwrap_or("a message left out, it can hold private data");
+    format!("panic: thread {}, {at}: {text}", thread.unwrap_or("unnamed"))
 }
 
 fn update(app: &AppWindow, change: impl FnOnce(&mut View)) {
@@ -146,10 +195,20 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut View)) {
 }
 
 /// End stream: the session ends through the shutdown channel, as the Ctrl handler does, then
-/// leave. `run()` usually returns first and the event loop quits on its own.
+/// leave. `run()` usually returns first and the event loop quits on its own; a Clip still being saved
+/// keeps both waiting for it.
 fn end() {
     std::thread::spawn(|| {
         console::end_and_wait();
+        replay::wait_for_saves();
+        std::process::exit(0);
+    });
+}
+
+/// No session to end: leaves, once a Clip still being saved is whole.
+fn leave() {
+    std::thread::spawn(|| {
+        replay::wait_for_saves();
         std::process::exit(0);
     });
 }
@@ -278,8 +337,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_audio_probe_and_the_chime_player_survive_a_panic() {
+    fn each_start_has_its_own_log_and_the_one_before_stays() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ss-window-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = dir.join("live6ix-open").join("live6ix.log");
+        // The updater's restart opens it while the process that opened first still holds it.
+        let open: Vec<File> = [("first ", false), ("crash ", false), ("third ", false), ("updated", true)]
+            .iter()
+            .map(|(line, updated)| {
+                let mut file = start_log(&log, *updated).unwrap();
+                file.write_all(line.as_bytes()).unwrap();
+                file
+            })
+            .collect();
+        assert_eq!(std::fs::read(&log).unwrap(), b"third updated");
+        assert_eq!(std::fs::read(log.with_extension("log.1")).unwrap(), b"crash ", "an update right after it doesn't lose it");
+        assert_eq!(std::fs::read_dir(log.parent().unwrap()).unwrap().count(), 2);
+        drop(open);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_has_where_a_panic_was_and_its_message_only_when_it_is_a_literal() {
+        assert_eq!(panic_line(Some("core"), "src/main.rs:1:2", &"tokio runtime"), "panic: thread core, src/main.rs:1:2: tokio runtime");
+        let made = String::from("byte index 9 is out of bounds of `http://203.0.113.7:8190/abc`");
+        let line = panic_line(None, "src/lib.rs:3:4", &made);
+        assert!(line.starts_with("panic: thread unnamed, src/lib.rs:3:4: ") && !line.contains("203.0.113.7") && !line.contains("abc"), "{line}");
+    }
+
+    #[test]
+    fn the_audio_threads_and_the_chime_player_survive_a_panic() {
         assert!(!view::panic_is_fatal(Some(crate::audio::engine::PROBE_THREAD), &SURVIVABLE));
+        assert!(!view::panic_is_fatal(Some(crate::audio::engine::CAPTURE_THREAD), &SURVIVABLE));
         assert!(!view::panic_is_fatal(Some(crate::chime::THREAD), &SURVIVABLE));
         assert!(view::panic_is_fatal(Some("core"), &SURVIVABLE));
     }

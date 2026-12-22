@@ -1,6 +1,7 @@
 //! Inventory (spec 3.1): monitors, windows, apps with audio, microphone, process loopback and
 //! encoders tested on the real path. Stays in memory; never logged.
 use crate::audio::engine;
+use crate::config::connector;
 use crate::encoders::{CANDIDATES, Candidate, probe_args, should_probe};
 use crate::job::Job;
 use crate::protocol::{App, Codec, Encoder, Inventory, Microphone, Monitor, Source, Window};
@@ -8,6 +9,7 @@ use crate::transmitter::process::CREATE_NO_WINDOW;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_MODE_INFO,
@@ -49,9 +51,11 @@ pub fn apps_from(sessions: &[(u32, String)], own_pid: u32) -> Vec<App> {
     apps
 }
 
-/// "\\.\DISPLAY1" → friendly name ("27QHD240"), from DisplayConfig.
-fn display_names() -> HashMap<String, String> {
-    let mut names = HashMap::new();
+/// "\\.\DISPLAY1" → each screen on it (several when duplicated), from DisplayConfig: its device path
+/// (`\\?\DISPLAY#<model>#<connector>#…`, the same after it goes and comes back) and its friendly name
+/// ("27QHD240", empty without one), in the paths' order.
+fn display_names() -> HashMap<String, Vec<(String, String)>> {
+    let mut names: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let (mut path_count, mut mode_count) = (0u32, 0u32);
     unsafe {
         if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count).is_err() {
@@ -82,11 +86,90 @@ fn display_names() -> HashMap<String, String> {
         }
         let friendly = String::from_utf16_lossy(&target.monitorFriendlyDeviceName).trim_end_matches('\0').to_string();
         let gdi = String::from_utf16_lossy(&source.viewGdiDeviceName).trim_end_matches('\0').to_string();
-        if !friendly.is_empty() {
-            names.insert(gdi, friendly);
+        let device = String::from_utf16_lossy(&target.monitorDevicePath).trim_end_matches('\0').to_string();
+        if !device.is_empty() {
+            names.entry(gdi).or_default().push((device, friendly));
         }
     }
+    names.values_mut().for_each(|screens| screens.sort());
     names
+}
+
+/// A monitor this run of the App has seen. Its place in `KNOWN` is its `Monitor::index` until the
+/// App closes: Windows numbers the ones on now, so when one goes the next takes its number, and a
+/// Restart would air a monitor the Broadcaster didn't pick.
+#[derive(Default)]
+struct Known {
+    /// "\\.\DISPLAY1"; empty once another monitor has the name.
+    gdi: String,
+    /// Its device paths. The first is the screen itself and stays; the others are what a KVM or a wake
+    /// made of it, or the screens it was duplicated on when first seen. Empty while DisplayConfig
+    /// hasn't told any: the name stands in.
+    devices: Vec<String>,
+}
+
+static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+
+impl Known {
+    /// The screen itself is on a display with the screens `devices`.
+    fn is_on(&self, devices: &[&str]) -> bool {
+        self.devices.first().is_some_and(|d| devices.contains(&d.as_str()))
+    }
+
+    fn has_one_of(&self, devices: &[&str]) -> bool {
+        self.devices.iter().any(|d| devices.contains(&d.as_str()))
+    }
+
+    /// The display `gdi` with the screens `devices` is this one, still under its name: a screen of
+    /// its own on it, or another reading of the same connector. With no paths to go by, the name.
+    fn still(&self, gdi: &str, devices: &[&str]) -> bool {
+        let same_connector = || self.devices.iter().filter_map(|d| connector(d)).any(|c| devices.iter().any(|d| connector(d) == Some(c)));
+        self.gdi == gdi && (self.devices.is_empty() || devices.is_empty() || self.has_one_of(devices) || same_connector())
+    }
+}
+
+/// The place in `known` of each display on now, given by its name and its screens' device paths. The
+/// screen itself decides (of two duplicated, the one under the display's name); Windows can give its
+/// name to another. Only then the name, and last any path it has had.
+fn places(known: &mut Vec<Known>, displays: &[(&str, Vec<&str>)]) -> Vec<usize> {
+    type Rule = fn(&Known, &str, &[&str]) -> bool;
+    let rules: [Rule; 4] = [|k, gdi, devices| k.gdi == gdi && k.is_on(devices), |k, _, devices| k.is_on(devices), Known::still, |k, _, devices| k.has_one_of(devices)];
+    let mut places: Vec<Option<usize>> = vec![None; displays.len()];
+    for rule in rules {
+        for (i, (gdi, devices)) in displays.iter().enumerate() {
+            if places[i].is_none() {
+                places[i] = (0..known.len()).find(|&at| !places.contains(&Some(at)) && rule(&known[at], gdi, devices));
+            }
+        }
+    }
+    let places: Vec<usize> = places
+        .into_iter()
+        .map(|at| {
+            at.unwrap_or_else(|| {
+                known.push(Known::default());
+                known.len() - 1
+            })
+        })
+        .collect();
+    for ((gdi, devices), &at) in displays.iter().zip(&places) {
+        for k in known.iter_mut().filter(|k| k.gdi == *gdi) {
+            k.gdi.clear();
+        }
+        known[at].gdi = gdi.to_string();
+        // A screen it is duplicated onto later is another one: its path isn't kept.
+        let keep = devices.len() == 1 || known[at].devices.is_empty();
+        for device in devices {
+            for (_, k) in known.iter_mut().enumerate().filter(|(i, k)| *i != at && !k.devices.is_empty()) {
+                let itself = k.devices.remove(0);
+                k.devices.retain(|d| d != device);
+                k.devices.insert(0, itself);
+            }
+            if keep && !known[at].devices.iter().any(|d| d == device) {
+                known[at].devices.push(device.to_string());
+            }
+        }
+    }
+    places
 }
 
 unsafe extern "system" fn on_monitor(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
@@ -102,23 +185,41 @@ unsafe extern "system" fn on_monitor(monitor: HMONITOR, _: HDC, _: *mut RECT, da
     TRUE
 }
 
-/// Same order as gfxcapture's `monitor_idx` (checked 2026-10-04: idx 0 = 2560×1440, idx 1 = portrait).
-fn monitors() -> Vec<Monitor> {
+/// The monitors on now, each with its place in Windows's list, gfxcapture's `monitor_idx` (same order,
+/// checked 2026-10-04: idx 0 = 2560×1440, idx 1 = portrait). `Monitor::index` is `KNOWN`'s instead: the
+/// two agree until a monitor goes or comes. Indexes past 15 don't exist (LIMITS.md).
+fn monitors() -> Vec<(u32, Monitor)> {
     let mut list: Vec<(String, i32, i32)> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(on_monitor), LPARAM(&mut list as *mut _ as isize));
     }
     let names = display_names();
-    list.into_iter()
-        .enumerate()
-        .take(16)
-        .map(|(i, (device, width, height))| Monitor {
-            index: i as u32,
-            name: names.get(&device).cloned().unwrap_or_else(|| format!("Display {}", i + 1)),
-            width,
-            height,
+    // An empty name is one that went while it was being listed.
+    let list: Vec<(usize, (String, i32, i32))> = list.into_iter().enumerate().filter(|(_, (gdi, ..))| !gdi.is_empty()).collect();
+    let screens = |gdi: &str| names.get(gdi).map_or(&[][..], |screens| screens);
+    let displays: Vec<(&str, Vec<&str>)> = list.iter().map(|(_, (gdi, ..))| (gdi.as_str(), screens(gdi).iter().map(|(device, _)| device.as_str()).collect())).collect();
+    let mut known = KNOWN.lock().unwrap();
+    let places = places(&mut known, &displays);
+    list.iter()
+        .zip(places)
+        .map(|((place, (gdi, width, height)), at)| {
+            // Of duplicated screens, the one it had first.
+            let on = known[at].devices.iter().find_map(|d| screens(gdi).iter().find(|(device, _)| device == d));
+            let (device, friendly) = on.cloned().unwrap_or_default();
+            let name = if friendly.is_empty() { format!("Display {}", at + 1) } else { friendly };
+            (*place as u32, Monitor { index: at as u32, name, width: *width, height: *height, device })
         })
+        .filter(|(_, m)| m.index < 16)
         .collect()
+}
+
+/// `source` as gfxcapture takes it now (`args::selector`): a monitor's `Monitor::index` becomes its
+/// place in Windows's list. None: that monitor is gone, and no other one stands in for it.
+pub fn capture_source(source: &Source) -> Option<Source> {
+    match source {
+        Source::Monitor { index } => monitors().into_iter().find(|(_, m)| m.index == *index).map(|(place, _)| Source::Monitor { index: place }),
+        other => Some(other.clone()),
+    }
 }
 
 /// Alt-Tab's rule: a tool window is not one a person picks (Windows 11's taskbar Start button,
@@ -157,7 +258,7 @@ pub fn hwnd(id: &str) -> Option<HWND> {
 /// when it is gone.
 pub fn source_size(source: &Source) -> Option<(u32, u32)> {
     let (w, h) = match source {
-        Source::Monitor { index } => monitors().into_iter().find(|m| m.index == *index).map(|m| (m.width, m.height))?,
+        Source::Monitor { index } => monitors().into_iter().find(|(_, m)| m.index == *index).map(|(_, m)| (m.width, m.height))?,
         Source::Window { id } => {
             let hwnd = hwnd(id)?;
             let mut r = RECT::default();
@@ -256,7 +357,7 @@ fn lists() -> Lists {
         .filter_map(|pid| exe_of.get(&pid).map(|exe| (pid, exe.clone())))
         .collect();
     Lists {
-        monitors: monitors(),
+        monitors: monitors().into_iter().map(|(_, m)| m).collect(),
         windows: windows(&exe_of),
         apps: apps_from(&sessions, std::process::id()),
         microphone: engine::microphone_available(),
@@ -390,6 +491,71 @@ mod tests {
     fn hwnd_is_hex_with_8_digits() {
         assert_eq!(format_hwnd(0xA12F4), "0x000A12F4");
         assert_eq!(format_hwnd(0x1_2345_6789), "0x123456789");
+    }
+
+    #[test]
+    fn a_monitor_keeps_its_index_when_others_go_and_come() {
+        let mut known = Vec::new();
+        let mut list = |on: &[(&str, &str)]| -> Vec<usize> { places(&mut known, &on.iter().map(|&(gdi, device)| (gdi, Vec::from_iter(Some(device).filter(|d| !d.is_empty())))).collect::<Vec<_>>()) };
+        assert_eq!(list(&[("D1", "left"), ("D2", "middle"), ("D3", "right")]), [0, 1, 2], "the first listing is Windows's order");
+        assert_eq!(list(&[("D2", "middle"), ("D3", "right")]), [1, 2], "the first one off: nobody takes 0");
+        assert_eq!(list(&[("D1", "middle"), ("D2", "right")]), [1, 2], "Windows renamed them");
+        assert_eq!(list(&[("D3", "tv"), ("D1", "middle"), ("D2", "right")]), [3, 1, 2], "a new one is new");
+        assert_eq!(list(&[("D1", ""), ("D2", ""), ("D3", "")]), [1, 2, 3], "DisplayConfig failing goes by the name");
+        assert_eq!(list(&[("D4", "left"), ("D1", "middle")]), [0, 1], "the first one is back");
+        let mut known = Vec::new();
+        let mut one = |gdi, devices: &[&'static str]| places(&mut known, &[(gdi, devices.to_vec())]);
+        assert_eq!((one("D1", &[]), one("D1", &["left"]), one("D2", &["left"])), (vec![0], vec![0], vec![0]), "a path learned later");
+    }
+
+    #[test]
+    fn a_duplicated_or_newly_read_screen_is_still_the_same_monitor() {
+        const MAIN: &str = r"\\?\DISPLAY#AAA0002#1&2b3c&0&UID102#{e6f0}";
+        const MAIN_BY_KVM: &str = r"\\?\DISPLAY#Default_Monitor#1&2b3c&0&UID102#{e6f0}";
+        const SIDE: &str = r"\\?\DISPLAY#AAA0003#1&2b3c&0&UID101#{e6f0}";
+        const TV: &str = r"\\?\DISPLAY#AAA0001#1&2b3c&0&UID103#{e6f0}";
+        let mut known = Vec::new();
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![MAIN])]), [0, 1]);
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV, MAIN])]), [0, 1], "duplicated onto a TV whose path sorts first");
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D3", vec![TV]), ("D2", vec![MAIN])]), [0, 2, 1], "extended: the TV is the new one");
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![MAIN_BY_KVM])]), [0, 1], "a KVM changed the model on the same connector");
+        assert_eq!(places(&mut known, &[("D2", vec![MAIN])]), [1], "and gave it back");
+        // The TV takes the name the side monitor had, on its own connector: not the side monitor.
+        assert_eq!(places(&mut known, &[("D1", vec![TV]), ("D2", vec![MAIN])]), [2, 1]);
+        let other = r"\\?\DISPLAY#AAA0004#1&2b3c&0&UID104#{e6f0}";
+        assert_eq!(places(&mut known, &[("D1", vec![other]), ("D2", vec![MAIN])]), [3, 1], "nor a new one");
+
+        // The main one picked (1), duplicated onto the TV and extended again, with the names swapped.
+        let start = || {
+            let mut known = Vec::new();
+            assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![MAIN])]), [0, 1]);
+            known
+        };
+        let mut known = start();
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV, MAIN])]), [0, 1]);
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV]), ("D3", vec![MAIN])]), [0, 2, 1], "the main one is 1 under any name");
+        let mut known = start();
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV, MAIN])]), [0, 1]);
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV])]), [0, 2], "the TV isn't it with the main one off");
+        // The two known screens duplicated, then the TV under the name the main one had.
+        let mut known = start();
+        assert_eq!(places(&mut known, &[("D1", vec![MAIN, SIDE])]), [0]);
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV])]), [0, 2]);
+        assert_eq!(places(&mut known, &[("D1", vec![SIDE]), ("D2", vec![TV]), ("D3", vec![MAIN])]), [0, 2, 1], "the main one is back");
+        // First seen duplicated: one of the two stands for it, and takes the number along.
+        let mut known = Vec::new();
+        assert_eq!(places(&mut known, &[("D1", vec![TV, MAIN])]), [0]);
+        assert_eq!(places(&mut known, &[("D1", vec![MAIN]), ("D2", vec![TV])]), [1, 0], "whichever has the name");
+    }
+
+    #[test]
+    fn a_monitor_that_is_gone_captures_nothing() {
+        assert_eq!(capture_source(&Source::Monitor { index: 15 }), None);
+        let window = Source::Window { id: "0x10".into() };
+        assert_eq!(capture_source(&window), Some(window), "a window's id is its own");
+        for (place, m) in monitors() {
+            assert_eq!(capture_source(&Source::Monitor { index: m.index }), Some(Source::Monitor { index: place }));
+        }
     }
 
     #[test]

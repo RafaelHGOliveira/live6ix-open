@@ -35,6 +35,10 @@ pub fn show(app: &AppWindow, v: &View) {
     app.set_host_shown(v.host_shown());
     app.set_warning(v.warning.as_deref().unwrap_or("").into());
     app.set_end_message(v.end_message.as_str().into());
+    let [question, keep, end] = v.confirm();
+    app.set_confirm_question(question.into());
+    app.set_confirm_keep(keep.into());
+    app.set_confirm_end(end.into());
     app.set_confirming(v.confirming);
     app.set_ending(v.ending);
 }

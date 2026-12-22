@@ -186,20 +186,35 @@ pub const FLOOR_SHARE: f64 = 0.5;
 pub const RAISE_SHARE: f64 = 0.10;
 /// A step up waits this long of clean steps.
 pub const RAISE_AFTER: Duration = Duration::from_secs(30);
+/// A step up that saturates doubles the wait before its level is tried again, up to this.
+pub const RAISE_AFTER_MAX: Duration = Duration::from_secs(240);
+/// A step up saturated when a step down follows it within this: a full upload showed 6 to 45 s after
+/// the step in live6ix, and the Viewers' reports add a few seconds.
+pub const RAISE_HELD: Duration = Duration::from_secs(60);
 
 /// Auto-lower (live-bitrate spec 2): fast down when the Broadcaster's upload saturates, slow back
-/// up to the Ceiling, from the Viewers' reports alone (`reports::Reports::saturated`, issue #29). Values land on 100 kbit/s, as the page's field shows them.
+/// up to the Ceiling, from the Viewers' reports alone (`reports::Reports::saturated`, issue #29). A
+/// level that saturated right after a step up is tried again later each time (each try freezes the
+/// Viewers); the levels under it keep `RAISE_AFTER`. A step down with no step up before it says the
+/// level isn't the cause (a hiccup of the network), and the back-off goes. Values land on 100 kbit/s,
+/// as the page's field shows them.
 pub struct AutoLower {
     ceiling: u32,
     current: u32,
     lowered_at: Option<Instant>,
     /// The first of the clean steps in a row.
     clean_since: Option<Instant>,
+    /// The last step up, until it held or saturated.
+    raised_at: Option<Instant>,
+    /// The level the last step up saturated at, and the wait since the last step down before going
+    /// near it or over it again.
+    level_saturated: Option<u32>,
+    retry_after: Duration,
 }
 
 impl AutoLower {
     pub fn new(ceiling: u32) -> Self {
-        AutoLower { ceiling, current: ceiling, lowered_at: None, clean_since: None }
+        AutoLower { ceiling, current: ceiling, lowered_at: None, clean_since: None, raised_at: None, level_saturated: None, retry_after: RAISE_AFTER }
     }
 
     /// A manual bitrate: it goes on air at once and the controller starts over from it.
@@ -214,13 +229,25 @@ impl AutoLower {
     /// One stats step; `Some` is the bitrate to put on air. `saturated`: most Viewers degrade
     /// (`Some(true)`), they don't (`Some(false)`), nobody reports (None, which never steps).
     pub fn update(&mut self, now: Instant, saturated: Option<bool>) -> Option<u32> {
-        if !saturated? {
+        let saturated = saturated?;
+        if self.raised_at.is_some_and(|t| now.duration_since(t) >= RAISE_HELD) {
+            self.raised_at = None;
+            if self.level_saturated.is_some_and(|s| self.current >= s) {
+                (self.level_saturated, self.retry_after) = (None, RAISE_AFTER); // the upload takes it now
+            }
+        }
+        if !saturated {
             let since = *self.clean_since.get_or_insert(now);
-            if self.current >= self.ceiling || now.duration_since(since) < RAISE_AFTER {
+            let step = self.ceiling as f64 * RAISE_SHARE;
+            let next = round_100(self.current as f64 + step).min(self.ceiling);
+            // Within a step of the one that saturated is as good as it: the climbs don't land on the same levels.
+            let near = self.level_saturated.is_some_and(|s| next as f64 + step > s as f64);
+            let early = near && self.lowered_at.is_some_and(|t| now.duration_since(t) < self.retry_after);
+            if self.current >= self.ceiling || early || now.duration_since(since) < RAISE_AFTER {
                 return None;
             }
-            self.clean_since = Some(now);
-            self.current = round_100(self.current as f64 + self.ceiling as f64 * RAISE_SHARE).min(self.ceiling);
+            (self.clean_since, self.raised_at) = (Some(now), Some(now));
+            self.current = next;
             return Some(self.current);
         }
         self.clean_since = None;
@@ -228,6 +255,13 @@ impl AutoLower {
         let too_soon = self.lowered_at.is_some_and(|t| now.duration_since(t) < LOWER_MIN_INTERVAL);
         if too_soon || self.current <= floor {
             return None;
+        }
+        if self.raised_at.take().is_some() {
+            self.level_saturated = Some(self.current);
+            self.retry_after = (self.retry_after * 2).min(RAISE_AFTER_MAX);
+        } else if self.lowered_at.is_some_and(|t| now.duration_since(t) >= RAISE_AFTER) {
+            // Sooner than that it is the same saturation, still draining after the first step down.
+            (self.level_saturated, self.retry_after) = (None, RAISE_AFTER);
         }
         self.lowered_at = Some(now);
         self.current = round_100(self.current as f64 * LOWER_FACTOR).max(floor);
@@ -650,6 +684,105 @@ mod tests {
         assert_eq!(a.update(t0 + Duration::from_secs(100), Some(false)), None);
         assert_eq!(a.update(t0 + Duration::from_secs(130), Some(false)), Some(8000), "lands exactly on the Ceiling");
         assert_eq!(a.update(t0 + Duration::from_secs(160), Some(false)), None, "and stays");
+    }
+
+    /// `seconds` of a Live from `from`, on an upload that takes `limit` kbit/s and shows it is full
+    /// `lag` seconds after a level over it went on air: every (second, bitrate) put on air.
+    fn live(a: &mut AutoLower, t0: Instant, from: u64, seconds: u64, limit: u32, lag: u64) -> Vec<(u64, u32)> {
+        let (mut changes, mut over_since) = (Vec::new(), None);
+        for s in (from..from + seconds).step_by(2) {
+            let since = (a.current() > limit).then(|| *over_since.get_or_insert(s));
+            if since.is_none() {
+                over_since = None;
+            }
+            if let Some(kbps) = a.update(t0 + Duration::from_secs(s), Some(since.is_some_and(|o| s - o >= lag))) {
+                changes.push((s, kbps));
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn a_level_that_saturates_is_tried_again_later_each_time() {
+        let mut a = AutoLower::new(8000);
+        let changes = live(&mut a, Instant::now(), 0, 24 * 60, 6500, 6);
+        // Each step down is a try the Viewers saw.
+        let mut before = 8000;
+        let mut downs = Vec::new();
+        for &(s, kbps) in &changes {
+            if kbps < before {
+                downs.push(s);
+            }
+            before = kbps;
+        }
+        let gaps: Vec<u64> = downs.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.windows(2).all(|g| g[0] <= g[1] + 2), "closer again: {gaps:?}");
+        assert!(gaps[3..].iter().all(|&g| g >= RAISE_AFTER_MAX.as_secs()), "{gaps:?}");
+    }
+
+    /// An hour at an 8000 Ceiling on an upload that takes `limit` (full `lag` s after a level over it,
+    /// and for `drain` s after each step down), with 2 s spikes of most Viewers degrading where `spike`
+    /// says: the mean bitrate of the second half hour and the steps down in the hour.
+    fn hour(limit: u32, lag: u64, drain: u64, mut spike: impl FnMut(u64) -> bool) -> (u32, usize) {
+        let (t0, mut a) = (Instant::now(), AutoLower::new(8000));
+        let (mut over_since, mut draining, mut sum, mut downs) = (None, 0, 0, 0);
+        for s in (0..3600).step_by(2) {
+            let before = a.current();
+            over_since = if before > limit { over_since.or(Some(s)) } else { None };
+            let full = over_since.is_some_and(|o| s - o >= lag) || s < draining || spike(s);
+            if a.update(t0 + Duration::from_secs(s), Some(full)).is_some_and(|k| k < before) {
+                downs += 1;
+                draining = if before > limit { s + drain } else { draining };
+            }
+            sum += if s >= 1800 { a.current() } else { 0 };
+        }
+        (sum / 900, downs)
+    }
+
+    #[test]
+    fn spikes_on_an_upload_with_room_dont_hold_the_bitrate_down() {
+        let every = |period: u64| hour(u32::MAX, 0, 0, |s| s > 0 && s % period == 0).0;
+        // Climbing every 30 s for good averages 7067, 7378 and 7627; a back-off that spikes feed, 4000 at 120 s.
+        assert!(every(120) >= 6500, "{}", every(120));
+        assert!(every(180) >= 7300, "{}", every(180));
+        assert!(every(300) >= 7600, "{}", every(300));
+        // About one every 120 s, at random: 6644 without a back-off, 4251 with the one they feed.
+        let runs: Vec<u32> = (1..=40u64)
+            .map(|seed| {
+                let mut x = seed * 7919;
+                let spike = move |_| {
+                    x = (x * 1_103_515_245 + 12_345) % (1 << 31);
+                    x < (1 << 31) / 60
+                };
+                hour(u32::MAX, 0, 0, spike).0
+            })
+            .collect();
+        let mean = runs.iter().sum::<u32>() / runs.len() as u32;
+        assert!(mean >= 6000, "{mean}: {runs:?}");
+    }
+
+    #[test]
+    fn a_full_upload_is_tried_a_few_times_an_hour_even_when_it_drains_slowly() {
+        // Steps down in the hour; climbing every 30 s for good has 52, 43, 39 and, two per try, 56 and 50.
+        for (lag, drain, most) in [(6, 0, 18), (20, 0, 18), (44, 0, 20), (6, 6, 34), (20, 6, 34)] {
+            let (mean, downs) = hour(6500, lag, drain, |_| false);
+            assert!(downs <= most, "lag {lag}, drain {drain}: {downs} steps down");
+            assert!(mean >= 5600, "lag {lag}, drain {drain}: {mean}");
+        }
+    }
+
+    #[test]
+    fn the_levels_under_the_one_that_saturated_come_back_at_the_usual_pace_and_one_that_holds_clears_it() {
+        let t0 = Instant::now();
+        let mut a = AutoLower::new(8000);
+        let changes = live(&mut a, t0, 0, 400, 6500, 6);
+        assert_eq!(a.level_saturated, Some(6600), "{changes:?}");
+        assert!(a.retry_after > RAISE_AFTER);
+        let low = a.current();
+        // The upload has room again: straight up to the level that saturated, a wait there, then free.
+        let changes = live(&mut a, t0, 400, 1200, 20_000, 6);
+        assert_eq!(a.current(), 8000, "from {low}: {changes:?}");
+        assert_eq!((a.level_saturated, a.retry_after), (None, RAISE_AFTER), "it held");
     }
 
     #[test]

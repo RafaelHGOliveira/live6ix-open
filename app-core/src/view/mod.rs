@@ -53,7 +53,7 @@ pub enum Tone {
 /// What the X does (spec 5).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Close {
-    /// Live or restarting: ask first.
+    /// Live, restarting or Replay only: ask first (`View::confirm`).
     Confirm,
     /// On the Card: end the session through the shutdown channel, no question.
     End,
@@ -68,6 +68,8 @@ pub enum Close {
 pub const STOPPED_HINT: &str = "Pick what to share on the control page";
 /// Under `ui_text::PAUSED`: the Live and its link stay (issue #130).
 pub const PAUSED_HINT: &str = "The link still works; Resume on the control page";
+/// What the X asks in Replay only: nobody is watching, and what goes with the App is the buffer.
+pub const CLOSE_REPLAY: &str = "Close Live6ix? The Replay minutes you haven't saved will be lost.";
 
 #[derive(Debug, Default)]
 pub struct View {
@@ -193,7 +195,7 @@ impl View {
             return Close::Wait;
         }
         match (self.screen, self.state) {
-            (Screen::Card, Some(StreamState::Streaming | StreamState::Restarting)) => {
+            (Screen::Card, Some(StreamState::Streaming | StreamState::Restarting | StreamState::Replay)) => {
                 self.confirming = true;
                 Close::Confirm
             }
@@ -202,6 +204,14 @@ impl View {
                 Close::End
             }
             _ => Close::Exit,
+        }
+    }
+
+    /// The confirm's question, its button that keeps the App open and the one that ends.
+    pub fn confirm(&self) -> [&'static str; 3] {
+        match self.state {
+            Some(StreamState::Replay) => [CLOSE_REPLAY, "Keep it open", "Close"],
+            _ => ["End the stream? Your friends will be disconnected.", "Keep streaming", "End stream"],
         }
     }
 
@@ -412,6 +422,19 @@ mod tests {
         v.end_stream();
         assert!(!v.confirming && v.ending);
         assert_eq!(v.close_requested(), Close::Wait, "a second X while ending does nothing");
+    }
+
+    #[test]
+    fn close_in_replay_only_asks_about_the_replay() {
+        let mut v = View::default();
+        live(&mut v);
+        assert_eq!(v.confirm(), ["End the stream? Your friends will be disconnected.", "Keep streaming", "End stream"]);
+        v.apply(Event::Status { state: StreamState::Replay, text: "◆ Replay active".into() });
+        assert_eq!(v.close_requested(), Close::Confirm, "the buffer goes with the App");
+        assert!(v.confirming && !v.ending);
+        assert_eq!(v.confirm(), ["Close Live6ix? The Replay minutes you haven't saved will be lost.", "Keep it open", "Close"]);
+        v.end_stream();
+        assert!(v.ending);
     }
 
     #[test]

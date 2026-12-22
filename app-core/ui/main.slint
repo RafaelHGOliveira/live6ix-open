@@ -152,6 +152,9 @@ export component AppWindow inherits Window {
     in property <bool> host-shown;
     in property <string> warning;
     in property <string> end-message;
+    in property <string> confirm-question;
+    in property <string> confirm-keep;
+    in property <string> confirm-end;
     in property <bool> confirming;
     in property <bool> ending;
 
@@ -342,7 +345,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
             alignment: center;
             Text {
-                text: root.ending ? "Ending…" : "End the stream? Your friends will be disconnected.";
+                text: root.ending ? "Ending…" : root.confirm-question;
                 color: Palette.text;
                 wrap: word-wrap;
                 horizontal-alignment: center;
@@ -351,11 +354,11 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 alignment: center;
                 Button {
-                    label: "Keep streaming";
+                    label: root.confirm-keep;
                     clicked => { root.keep-streaming(); }
                 }
                 Button {
-                    label: "End stream";
+                    label: root.confirm-end;
                     primary: true;
                     clicked => { root.end-stream(); }
                 }

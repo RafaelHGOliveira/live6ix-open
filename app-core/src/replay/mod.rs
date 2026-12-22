@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::iter::once;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// A stretch with less new content than this (its Overlap not counted) gets no Clip, and a save
@@ -30,6 +30,55 @@ const FOLDER_GONE: &str = "the Clips folder is gone";
 /// Blocks further apart than this have a hole between them (a stalled pipe, RB1), which holds nothing:
 /// audio and video together come every few tens of ms.
 const HOLE_MS: i64 = 1000;
+/// How long closing the App waits for a save in flight: ten minutes at 16 Mbit/s is about 1.2 GB,
+/// some 12 s on a hard disk.
+pub const SAVE_WAIT: Duration = Duration::from_secs(30);
+
+/// The saves in flight in this process: one outlives the session that asked for it, and whatever
+/// closes the App has to wait for it.
+static IN_FLIGHT: Mutex<usize> = Mutex::new(0);
+static ENDED: Condvar = Condvar::new();
+
+/// A save in flight, from the request to its result.
+pub struct InFlight(());
+
+impl InFlight {
+    pub fn new() -> Self {
+        *in_flight() += 1;
+        InFlight(())
+    }
+}
+
+impl Default for InFlight {
+    fn default() -> Self {
+        InFlight::new()
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        *in_flight() -= 1;
+        ENDED.notify_all();
+    }
+}
+
+fn in_flight() -> MutexGuard<'static, usize> {
+    IN_FLIGHT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Before the process goes: a save's remux needs the runtime and its FFmpeg dies with the App, which
+/// left half a Clip. Blocks until none is in flight, `SAVE_WAIT` at most.
+pub fn wait_for_saves() {
+    let _ = ENDED.wait_timeout_while(in_flight(), SAVE_WAIT, |saves| *saves > 0);
+}
+
+/// `wait_for_saves`, off the async workers.
+pub async fn finish_saves() {
+    let saving = *in_flight() > 0;
+    if saving {
+        let _ = tokio::task::spawn_blocking(wait_for_saves).await;
+    }
+}
 
 /// What a stretch's Clip is named after.
 #[derive(Debug, Clone, PartialEq)]
