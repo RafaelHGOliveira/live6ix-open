@@ -1,5 +1,6 @@
 //! The addresses the media hub offers Viewers (spec 2026-10-08-direct-mode-design.md 5, issue #76):
-//! those of the adapters carrying the PC's real network.
+//! those of the adapters carrying the PC's real network. And the router of that network, which the
+//! Reach module asks for its mappings.
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -15,6 +16,7 @@ struct Adapter {
     if_type: u32,
     up: bool,
     gateway: bool,
+    gateways: Vec<IpAddr>,
     addresses: Vec<IpAddr>,
 }
 
@@ -36,6 +38,25 @@ fn usable(ip: &IpAddr) -> bool {
 /// The addresses of the adapters the hub may offer, or `None` when Windows can't say (then the one its
 /// default route leaves from).
 pub fn lan_addresses() -> Option<Vec<IpAddr>> {
+    Some(pick(&adapters()?).into_iter().flat_map(|a| a.addresses.iter().copied()).collect())
+}
+
+/// The router of the network this PC is on as `lan`, for NAT-PMP and PCP: `None` when Windows names none.
+pub fn gateway(lan: Ipv4Addr) -> Option<Ipv4Addr> {
+    gateway_of(&adapters()?, lan)
+}
+
+/// The first IPv4 gateway of the adapter that has the address `lan`.
+fn gateway_of(adapters: &[Adapter], lan: Ipv4Addr) -> Option<Ipv4Addr> {
+    let on = adapters.iter().find(|a| a.addresses.contains(&IpAddr::V4(lan)))?;
+    on.gateways.iter().find_map(|g| match g {
+        IpAddr::V4(v4) if !v4.is_unspecified() => Some(*v4),
+        _ => None,
+    })
+}
+
+/// This PC's adapters, or `None` when Windows can't say.
+fn adapters() -> Option<Vec<Adapter>> {
     let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size: u32 = 16 * 1024;
     for _ in 0..3 {
@@ -62,16 +83,24 @@ pub fn lan_addresses() -> Option<Vec<IpAddr>> {
                 }
                 unicast = u.Next;
             }
+            let mut gateways = Vec::new();
+            let mut gateway = a.FirstGatewayAddress;
+            while !gateway.is_null() {
+                let g = unsafe { &*gateway };
+                gateways.extend(unsafe { ip_of(g.Address.lpSockaddr) });
+                gateway = g.Next;
+            }
             adapters.push(Adapter {
                 name: if a.FriendlyName.is_null() { String::new() } else { String::from_utf16_lossy(unsafe { a.FriendlyName.as_wide() }) },
                 if_type: a.IfType,
                 up: a.OperStatus == IfOperStatusUp,
                 gateway: !a.FirstGatewayAddress.is_null(),
+                gateways,
                 addresses,
             });
             cur = a.Next;
         }
-        return Some(pick(&adapters).into_iter().flat_map(|a| a.addresses.iter().copied()).collect());
+        return Some(adapters);
     }
     None
 }
@@ -102,7 +131,20 @@ mod tests {
     use super::*;
 
     fn a(name: &str, if_type: u32, up: bool, gateway: bool) -> Adapter {
-        Adapter { name: name.into(), if_type, up, gateway, addresses: vec![] }
+        Adapter { name: name.into(), if_type, up, gateway, gateways: vec![], addresses: vec![] }
+    }
+
+    #[test]
+    fn the_gateway_is_the_one_of_the_adapter_with_the_lan_address() {
+        let on = |name: &str, gateways: &[&str], addresses: &[&str]| Adapter {
+            gateways: gateways.iter().map(|g| g.parse().unwrap()).collect(),
+            addresses: addresses.iter().map(|g| g.parse().unwrap()).collect(),
+            ..a(name, 6, true, !gateways.is_empty())
+        };
+        let list = [on("vEthernet", &[], &["172.20.0.1"]), on("Ethernet", &["10.9.9.1"], &["10.9.9.4"]), on("Wi-Fi", &["fe80::1", "192.168.1.254"], &["fd00::7", "192.168.1.20"])];
+        assert_eq!(gateway_of(&list, Ipv4Addr::new(192, 168, 1, 20)), Some(Ipv4Addr::new(192, 168, 1, 254)));
+        assert_eq!(gateway_of(&list, Ipv4Addr::new(172, 20, 0, 1)), None, "an adapter with none");
+        assert_eq!(gateway_of(&list, Ipv4Addr::new(192, 168, 1, 21)), None, "no such adapter");
     }
 
     fn names(list: &[Adapter]) -> Vec<&str> {
@@ -142,5 +184,6 @@ mod tests {
         let addresses = lan_addresses().expect("GetAdaptersAddresses failed");
         println!("lan_addresses: {addresses:?}");
         assert!(addresses.iter().all(usable));
+        println!("gateway: {:?}", gateway(crate::network::lan_ip()));
     }
 }

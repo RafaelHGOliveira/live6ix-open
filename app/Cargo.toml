@@ -1,6 +1,6 @@
 [package]
 name = "live6ix"
-version = "0.8.0"
+version = "0.8.2"
 edition = "2024"
 
 # The library keeps the name screen_share, as in live6ix.

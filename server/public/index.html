@@ -41,7 +41,7 @@
 <script type="module" src="/static/page.js"></script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<svg class="symbols" width="0" height="0" aria-hidden="true">
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
@@ -150,6 +150,7 @@
           </div>
           <p id="reach" class="help" role="status"></p>
           <p id="reach-step" class="help"></p>
+          <p id="link-ip" class="help">Anyone with the link can find out your IP address. Send it only to people you trust.</p>
         </div>
         <div id="live-controls" class="buttons live-controls">
           <button type="button" id="start" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Start</span></button>

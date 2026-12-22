@@ -1,22 +1,25 @@
 // The Punched path's Viewer side (issue #33), on the Rendezvous page: the static Viewer page
 // published on GitHub Pages, whose link carries the Link secret and the room key in its fragment.
 // The page signals to the App over several public Nostr relays at once, every payload sealed with
-// AES-256-GCM under the room key (the App's reach/punched.rs speaks the same), and then talks to
-// the App's own peer, one WebRTC connection that carries both the data channel, in place of the
-// Viewer socket, and the media, in place of the WHEP POST (issue #76). A relay sees the room's tag,
-// the ciphertext and this page's ephemeral public key, never the key, the Link secret, an SDP or a
-// name.
+// AES-256-GCM under a key only the App and this page have (`sealingKey`; the App's reach/punched.rs
+// speaks the same), and then talks to the App's own peer, one WebRTC connection that carries both
+// the data channel, in place of the Viewer socket, and the media, in place of the WHEP POST
+// (issue #76). A relay sees the room's tag, the ciphertext and this page's ephemeral public key,
+// never the room key, the Link secret, an SDP or a name. The room key only seals to the App: another
+// Viewer, who has it too, can't open this page's offer, whose SDP has this Viewer's IP address, nor
+// answer it in the App's place.
 //
-// Nostr's Schnorr signatures come from noble-secp256k1.js: @noble/secp256k1 3.2.0 (npm), its
-// index.js unchanged, MIT License, Paul Miller (its first line). Its SHA-256 is pinned in
-// server/test/rendezvous.test.js.
-import { schnorr, utils } from './noble-secp256k1.js';
+// Nostr's Schnorr signatures and the key agreement come from noble-secp256k1.js:
+// @noble/secp256k1 3.2.0 (npm), its index.js unchanged, MIT License, Paul Miller (its first line).
+// Its SHA-256 is pinned in server/test/rendezvous.test.js.
+import { getSharedSecret, Point, schnorr, utils } from './noble-secp256k1.js';
 
 // Ephemeral events, which relays pass on and never store (reach/punched.rs KIND).
 export const KIND = 25050;
-// What the payloads speak: one published page serves every App release. 2: the one offer carries
-// the data channel and the media (issue #76); version 1 sent the media in a second offer.
-export const VERSION = 2;
+// What the payloads speak: one published page serves every App release. 3: each Viewer's payloads are
+// sealed under its own key; up to 2 they were under one key every link holder had. 2: the one offer
+// carries the data channel and the media (issue #76); version 1 sent the media in a second offer.
+export const VERSION = 3;
 // The tag the offers carry the room's tag in.
 export const TAG = 'x';
 // An offer goes again this often until its answer comes (LIMITS.md, "The Punched path"): ephemeral
@@ -35,6 +38,7 @@ export const VERSION_CODE = 4426;
 // Viewer is the one to reload, not the broadcaster to update.
 export const VERSION_NEWER_CODE = 4427;
 const TAG_DOMAIN = 'live6ix rendezvous tag:';
+const SEAL_DOMAIN = 'live6ix rendezvous seal:';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -56,29 +60,40 @@ export function unb64url(text) {
   }
 }
 
-// The fragment of a Punched link: `#<Link secret>.<room key>`, 26 characters of [a-z2-7] and 256
-// bits of base64url. Anything else is no link.
+// The fragment of a Punched link: `#<Link secret>.<room key>`, 26 characters of [a-z2-7] and the 44 of
+// base64url of the App's public key for the Live, a compressed secp256k1 point with an even y.
+// Anything else is no link.
 export function parseFragment(hash) {
-  const m = /^#?([a-z2-7]{26})\.([A-Za-z0-9_-]{43})$/.exec(hash ?? '');
-  if (!m || unb64url(m[2])?.length !== 32) return null;
+  const m = /^#?([a-z2-7]{26})\.([A-Za-z0-9_-]{44})$/.exec(hash ?? '');
+  const key = m && unb64url(m[2]);
+  if (key?.[0] !== 2) return null;
+  try { Point.fromBytes(key); } catch { return null; }
   return { secret: m[1], key: m[2] };
 }
 
+// The link of an App up to version 2 of the payloads: its key was 32 bytes that opened every Viewer's
+// offer, IP address and all, to whoever had the link. This page sends nothing under one: it asks for
+// the App to be updated.
+export const isOldLink = (hash) => /^#[a-z2-7]{26}\.[A-Za-z0-9_-]{43}$/.test(hash ?? '');
+
 // The secret and the key leave the address bar at once and stay only in this tab, so a reload
-// still joins and nothing else (history, a shared screenshot of the bar) keeps them.
+// still joins and nothing else (history, a shared screenshot of the bar) keeps them. An old link is
+// kept too, for a reload to say the same, and gives `{ old: true }`: no secret or key to join with.
 const STORED = 'rendezvous';
 export function takeFragment(loc = location, hist = history, store = globalThis.sessionStorage) {
+  const read = (hash) => parseFragment(hash) ?? (isOldLink(hash) ? { old: true } : null);
   if (loc.hash.length > 1) {
-    const room = parseFragment(loc.hash);
+    const room = read(loc.hash);
+    const [secret, key] = loc.hash.slice(1).split('.');
     hist.replaceState(null, '', loc.pathname + loc.search);
     if (room) {
-      try { store.setItem(STORED, JSON.stringify(room)); } catch {}
+      try { store.setItem(STORED, JSON.stringify({ secret, key })); } catch {}
       return room;
     }
   }
   try {
     const kept = JSON.parse(store.getItem(STORED));
-    return kept ? parseFragment(`#${kept.secret}.${kept.key}`) : null;
+    return kept ? read(`#${kept.secret}.${kept.key}`) : null;
   } catch {
     return null;
   }
@@ -92,10 +107,19 @@ export async function roomTag(key) {
   return hex(new Uint8Array(await subtle().digest('SHA-256', input)));
 }
 
+// What seals the payloads of the page whose secret key is `secretKey`, both ways (Sealing::new):
+// SHA-256 of SEAL_DOMAIN, the x of the point it and the room key agree on (ECDH), and both x-only
+// public keys, the page's first.
+export async function sealingKey(secretKey, roomKey) {
+  const agreed = getSharedSecret(secretKey, roomKey).slice(1);
+  const input = new Uint8Array([...enc.encode(SEAL_DOMAIN), ...agreed, ...schnorr.getPublicKey(secretKey), ...roomKey.slice(1)]);
+  return new Uint8Array(await subtle().digest('SHA-256', input));
+}
+
 const aesKey = (key) => subtle().importKey('raw', key, 'AES-GCM', false, ['encrypt', 'decrypt']);
 
 // `value` as JSON, sealed with AES-256-GCM under a fresh random nonce: base64url of the nonce, the
-// ciphertext and the tag (RoomKey::seal).
+// ciphertext and the tag (Sealing::seal).
 export async function seal(key, value) {
   const nonce = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const sealed = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: nonce }, await aesKey(key), enc.encode(JSON.stringify(value))));
@@ -179,12 +203,13 @@ export async function loadRelays() {
 // passes, as an AbortError, which page.js reads as `unanswered`. The tests pass a fake WebSocket
 // and a shorter resend.
 export function rendezvous({ relays, secret, key }, WebSocketImpl, resendMs = RESEND_MS) {
-  const raw = unb64url(key);
+  const roomKey = unb64url(key);
   const secretKey = newSecretKey();
   const waiting = new Map();
-  const tag = roomTag(raw);
+  const tag = roomTag(roomKey);
+  const sealing = sealingKey(secretKey, roomKey);
   const pool = relayPool(relays, { kinds: [KIND], '#p': [publicKey(secretKey)], limit: 0 }, async (event) => {
-    const answer = await open(raw, event.content);
+    const answer = await open(await sealing, event.content);
     if (answer?.type === 'answer') waiting.get(answer.id)?.(answer);
   }, WebSocketImpl);
   async function ask(fields, { signal, ms = ANSWER_MS } = {}) {
@@ -194,7 +219,7 @@ export function rendezvous({ relays, secret, key }, WebSocketImpl, resendMs = RE
       let timer = null;
       // Sealed again each time: a new event, which a relay that saw the last doesn't drop as a
       // duplicate; the App knows the offer again by its id.
-      const send = async () => pool.publish(await nostrEvent(secretKey, [[TAG, room]], await seal(raw, { v: VERSION, type: 'offer', id, secret, ...fields })));
+      const send = async () => pool.publish(await nostrEvent(secretKey, [[TAG, room]], await seal(await sealing, { v: VERSION, type: 'offer', id, secret, ...fields })));
       const done = (fn, value) => {
         waiting.delete(id);
         clearInterval(timer);

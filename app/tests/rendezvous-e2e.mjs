@@ -149,7 +149,7 @@ try {
   const link = (await printed((e) => e.type === 'link' && e.url.startsWith(rendezvous), STEP_MS, 'the Punched link')).url;
   const [secret, key] = new URL(link).hash.slice(1).split('.');
   assert.match(secret, /^[a-z2-7]{26}$/, 'the Link secret');
-  assert.match(key, /^[A-Za-z0-9_-]{43}$/, 'the room key');
+  assert.match(key, /^[A-Za-z0-9_-]{44}$/, 'the room key');
   console.log('the Punched link');
 
   const control = await hostSocket(host);

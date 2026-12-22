@@ -39,13 +39,23 @@ pub fn stun_answer(id: &[u8; 12], at: SocketAddrV4) -> Vec<u8> {
 /// A STUN server that says every request came from `seen`: a Broadcaster behind a NAT, seen from
 /// outside. Its `host:port`, for `Settings::stun`.
 pub async fn stun(seen: SocketAddrV4) -> String {
+    stun_moving(Arc::new(Mutex::new(Some(seen)))).await
+}
+
+/// The same with an address the test changes meanwhile; none: the internet is gone, no answer.
+pub async fn stun_moving(seen: Arc<Mutex<Option<SocketAddrV4>>>) -> String {
     let (socket, addr) = udp().await;
     tokio::spawn(async move {
         let mut buf = [0u8; 1500];
         while let Ok((n, from)) = socket.recv_from(&mut buf).await {
-            if n >= 20 && buf[..2] == BINDING_REQUEST.to_be_bytes() && buf[4..8] == MAGIC.to_be_bytes() {
+            let at = *seen.lock().unwrap();
+            if let Some(at) = at
+                && n >= 20
+                && buf[..2] == BINDING_REQUEST.to_be_bytes()
+                && buf[4..8] == MAGIC.to_be_bytes()
+            {
                 let id: [u8; 12] = buf[8..20].try_into().unwrap();
-                let _ = socket.send_to(&stun_answer(&id, seen), from).await;
+                let _ = socket.send_to(&stun_answer(&id, at), from).await;
             }
         }
     });
@@ -126,12 +136,19 @@ pub struct FakeRouter {
     pub gateway: SocketAddr,
     pub pcp6: SocketAddr,
     pub log: Arc<Mutex<Vec<String>>>,
+    /// What NAT-PMP's and PCP's port answers from: its WAN address and what it speaks.
+    now: Arc<Mutex<(Ipv4Addr, Speaks)>>,
     _quiet: Vec<Arc<UdpSocket>>,
 }
 
 impl FakeRouter {
     pub fn log(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
+    }
+
+    /// From now on, over NAT-PMP and PCP (IPv4): another WAN address, or other grants.
+    pub fn becomes(&self, wan: Ipv4Addr, speaks: Speaks) {
+        *self.now.lock().unwrap() = (wan, speaks);
     }
 }
 
@@ -150,9 +167,12 @@ pub async fn router(wan: Ipv4Addr, speaks: Speaks) -> FakeRouter {
     };
     let (socket, gateway) = udp().await;
     let seen = log.clone();
+    let now = Arc::new(Mutex::new((wan, speaks)));
+    let current = now.clone();
     tokio::spawn(async move {
         let mut buf = [0u8; 1100];
         while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+            let (wan, speaks) = *current.lock().unwrap();
             if let Some(answer) = gateway_answer(&buf[..n], wan, speaks, &seen) {
                 let _ = socket.send_to(&answer, from).await;
             }
@@ -174,7 +194,7 @@ pub async fn router(wan: Ipv4Addr, speaks: Speaks) -> FakeRouter {
             }
         }
     });
-    FakeRouter { ssdp, gateway, pcp6, log, _quiet: quiet }
+    FakeRouter { ssdp, gateway, pcp6, log, now, _quiet: quiet }
 }
 
 fn transport(udp: bool) -> &'static str {

@@ -1140,8 +1140,24 @@ mod tests {
                         }
                     }
                     Some(Ok(Message::Close(frame))) => return serde_json::json!({ "close": frame.map(|f| u16::from(f.code)) }),
+                    Some(Ok(Message::Ping(_))) => {}
                     other => panic!("the socket ended: {other:?}"),
                 }
+            }
+        }
+        /// `time` more on the faked clock, `ws` giving a sign of life first, as a browser does.
+        async fn advance(ws: &mut Ws, time: Duration) {
+            ws.send(Message::Pong(Vec::new().into())).await.unwrap();
+            for wait in [time, Duration::ZERO] {
+                // The runtime looks at its sockets every 61 turns while it has work, and they aren't on
+                // the faked clock.
+                for turn in 0..500 {
+                    tokio::task::yield_now().await;
+                    if turn % 50 == 0 {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                tokio::time::advance(wait).await;
             }
         }
         async fn host_count(seen: &mut mpsc::UnboundedReceiver<control::Event>, watching: u32) -> HostCount {
@@ -1187,7 +1203,8 @@ mod tests {
             until(&mut stays, |m| m["type"] == "count" && m["watching"] == 1).await;
             host_count(&mut seen, 1).await;
             tokio::time::pause();
-            tokio::time::advance(crate::on_air::UPGRADE_WAIT - Duration::from_secs(1)).await;
+            advance(&mut stays, crate::on_air::UPGRADE_WAIT / 2).await;
+            advance(&mut stays, crate::on_air::UPGRADE_WAIT / 2 - Duration::from_secs(1)).await;
             for _ in 0..50 {
                 tokio::task::yield_now().await;
             }
@@ -1205,8 +1222,10 @@ mod tests {
             stays
         };
         let ((), mut stays) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(session_loop(&env, job.clone(), Control { commands, events }, &mut shutdown), script) }).await.expect("End stream ended the session");
-        network.end().await;
-        assert_eq!(until(&mut stays, |m| m["type"] == "ended").await, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the End reaches the Viewer");
+        // Read while the Live ends, as a page does: answering an old ping after the App closed the socket
+        // would reset it, and what it had sent last would be lost.
+        let ((), ended) = tokio::join!(network.end(), until(&mut stays, |m| m["type"] == "ended"));
+        assert_eq!(ended, serde_json::from_str::<serde_json::Value>(&fixture("ended")).unwrap(), "the End reaches the Viewer");
         assert_eq!(until(&mut stays, |_| false).await, serde_json::json!({ "close": 1000 }));
     }
 

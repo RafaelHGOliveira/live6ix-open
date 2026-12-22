@@ -28,6 +28,10 @@ The App tries to reach friends anywhere by itself. For a few seconds after it op
 - "Friends anywhere can try; some networks may not connect": Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data.
 - "Only people on this Wi-Fi can watch": Send the link to people on this Wi-Fi. To reach friends elsewhere, try again from another internet connection.
 
+The App keeps checking while it is open. If your internet address changes during a live, the old link stops working and the Card and the Host page show a new one within a few minutes: send it to your friends again.
+
+**Your IP address.** The video goes straight from your PC to each friend's browser, with no server in between, so your friends' browsers have to know your internet address (IP). As the Host page says: "Anyone with the link can find out your IP address. Send it only to people you trust." Your PC sees each Viewer's address too, but Viewers don't see each other's. To set the connection up, both sides ask public servers (STUN, and Nostr relays on some networks), which see their addresses but not the video, the names or the chat. On those networks the link opens a page on GitHub, which sees the address of whoever opens it.
+
 ## Clips
 
 With Replay on, the App keeps the last minutes of your screen in memory, and saving a Clip writes an MP4 to the `Live6ix` folder in your Videos folder (wherever Windows keeps it). The Host page lets you choose another folder.

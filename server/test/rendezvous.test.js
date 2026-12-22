@@ -3,17 +3,31 @@
 // relay in app-core), and the static build GitHub Pages serves.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createECDH, createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { schnorr } from '../public/noble-secp256k1.js';
-import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, VERSION_NEWER_CODE, parseFragment, takeFragment, seal, open, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
+import { KIND, VERSION, TAG, RESEND_MS, RECONNECT_MS, VERSION_CODE, VERSION_NEWER_CODE, parseFragment, isOldLink, takeFragment, seal, open, sealingKey, roomTag, unb64url, b64url, nostrEvent, newSecretKey, publicKey, relayPool, rendezvous, channelControl, attachMedia, hex } from '../public/rendezvous.js';
 import { build, rendezvousHtml } from '../../scripts/build-rendezvous.mjs';
 import { fixture } from './helpers.js';
 
 const SECRET = 'abcdefghijklmnopqrstuvwxyz';
-const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const unhex = (text) => Uint8Array.from(Buffer.from(text, 'hex'));
+// The room's keypair: the App keeps ROOM, the link carries KEY.
+const ROOM = unhex(fixture('rendezvous-sealed').room);
+const KEY = fixture('rendezvous-sealed').key;
+// A link's key up to version 2.
+const OLD_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+
+// What the App seals `pubkey`'s payloads with, by Node's own ECDH, as Keys::sealing computes it.
+function appSealing(room, pubkey) {
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(room);
+  const agreed = ecdh.computeSecret(Buffer.from(`02${pubkey}`, 'hex'));
+  const roomX = ecdh.getPublicKey(null, 'compressed').subarray(1);
+  return new Uint8Array(createHash('sha256').update('live6ix rendezvous seal:').update(agreed).update(pubkey, 'hex').update(roomX).digest());
+}
 
 test('the vendored noble-secp256k1 is @noble/secp256k1 3.2.0\'s index.js, unchanged', () => {
   const file = readFileSync(new URL('../public/noble-secp256k1.js', import.meta.url));
@@ -24,9 +38,31 @@ test('the vendored noble-secp256k1 is @noble/secp256k1 3.2.0\'s index.js, unchan
 test('a Punched link\'s fragment: the Link secret, a dot, the room key; nothing else', () => {
   assert.deepEqual(parseFragment(`#${SECRET}.${KEY}`), { secret: SECRET, key: KEY });
   assert.deepEqual(parseFragment(`${SECRET}.${KEY}`), { secret: SECRET, key: KEY });
-  for (const bad of ['', '#', `#${SECRET}`, `#${SECRET}.`, `#${SECRET}.${KEY}x`, `#${SECRET.slice(1)}.${KEY}`, `#${SECRET.toUpperCase()}.${KEY}`, `#${SECRET}.${KEY.slice(1)}`, `#${SECRET}.${KEY.replace('A', '+')}`, `#${SECRET}-${KEY}`]) {
+  for (const bad of ['', '#', `#${SECRET}`, `#${SECRET}.`, `#${SECRET}.${KEY}x`, `#${SECRET.slice(1)}.${KEY}`, `#${SECRET.toUpperCase()}.${KEY}`, `#${SECRET}.${KEY.slice(1)}`, `#${SECRET}.${KEY.replace('A', '+')}`, `#${SECRET}-${KEY}`, `#${SECRET}.B${KEY.slice(1)}`, `#${SECRET}.${b64url(new Uint8Array(33).fill(0xff, 1).fill(2, 0, 1))}`]) {
     assert.equal(parseFragment(bad), null, bad);
   }
+});
+
+test('a link of an App up to version 2 joins nothing and says to update the App: under its key any link holder read the offers', () => {
+  const old = `#${SECRET}.${OLD_KEY}`;
+  assert.equal(parseFragment(old), null, 'no offer goes under it');
+  assert.equal(isOldLink(old), true);
+  for (const other of ['', '#', `#${SECRET}.${KEY}`, '#nonsense']) assert.equal(isOldLink(other), false, other);
+  // The tab joined another Live before, by a link of today's.
+  const store = new Map([['rendezvous', JSON.stringify({ secret: SECRET, key: KEY })]]);
+  const session = { setItem: (k, v) => store.set(k, v), getItem: (k) => store.get(k) ?? null };
+  const take = (hash) => {
+    const loc = { hash, pathname: '/live6ix-open/', search: '' };
+    // As a browser does: the fragment is gone from `location` once it left the address bar.
+    return takeFragment(loc, { replaceState: () => { loc.hash = ''; } }, session);
+  };
+  assert.deepEqual(take(old), { old: true }, 'and gives no secret or key to join with');
+  assert.deepEqual(take(''), { old: true }, 'a reload says the same, and doesn\'t go back to the earlier Live');
+  assert.deepEqual(take(`#${SECRET}.${KEY}`), { secret: SECRET, key: KEY }, 'the new link in the same tab joins');
+  assert.deepEqual(take(''), { secret: SECRET, key: KEY });
+  const page = readFileSync(new URL('../public/page.js', import.meta.url), 'utf8');
+  assert.ok(page.includes('const oldLink = room?.old ?? false;'));
+  assert.ok(page.includes("textContent: oldLink ? VIEWER_FINAL[punched.VERSION_CODE] : 'Invalid link.'"));
 });
 
 test('the secret and the key leave the address bar at once and stay in this tab only', () => {
@@ -45,8 +81,9 @@ test('the secret and the key leave the address bar at once and stay in this tab 
 
 test('the page\'s encryption is the App\'s: rendezvous-sealed.json opens on both sides', async () => {
   const f = fixture('rendezvous-sealed');
-  const key = unb64url(f.key);
-  assert.equal(await roomTag(key), f.tag, 'the same tag');
+  assert.equal(await roomTag(unb64url(f.key)), f.tag, 'the same tag');
+  const key = await sealingKey(unhex(f.viewer), unb64url(f.key));
+  assert.deepEqual(key, appSealing(ROOM, f.event.pubkey), 'both sides agree on the same key');
   assert.deepEqual(await open(key, f.by_app), f.plain, 'what the App sealed opens here');
   assert.deepEqual(await open(key, f.by_page), f.plain);
   const other = unb64url(b64url(new Uint8Array(32).fill(7)));
@@ -106,10 +143,11 @@ function fakeRelays(answer) {
   return { Socket, seen, setDown: (urls) => { down = new Set(urls); } };
 }
 
-// An App's side for the fake relays: it opens offers under KEY and answers the ones with SECRET.
-const app = (key, reply, asked = []) => async (event) => {
+// An App's side for the fake relays: it opens the offers sealed to ROOM and answers the ones with SECRET.
+const app = (reply, asked = []) => async (event) => {
+  const key = appSealing(ROOM, event.pubkey);
   const offer = await open(key, event.content);
-  if (!offer || offer.secret !== SECRET || event.tags[0][1] !== await roomTag(key)) return null;
+  if (!offer || offer.secret !== SECRET || event.tags[0][1] !== await roomTag(unb64url(KEY))) return null;
   asked.push(offer);
   const answer = reply(offer);
   if (!answer) return null;
@@ -117,19 +155,42 @@ const app = (key, reply, asked = []) => async (event) => {
 };
 
 test('an offer goes sealed to every relay, and its answer comes back; one relay down is no matter', async () => {
-  const key = unb64url(KEY);
   const asked = [];
-  const relays = fakeRelays(app(key, (offer) => ({ data: `answer to ${offer.data}` }), asked));
+  const relays = fakeRelays(app((offer) => ({ data: `answer to ${offer.data}` }), asked));
   relays.setDown(['wss://down.invalid']);
   const rv = rendezvous({ relays: ['wss://down.invalid', 'wss://one.invalid', 'wss://two.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await new Promise((r) => setTimeout(r, 10));
   const answer = await rv.ask({ data: 'v=0 offer' });
-  assert.deepEqual({ ...answer, id: undefined }, { v: 2, type: 'answer', id: undefined, data: 'answer to v=0 offer' });
+  assert.deepEqual({ ...answer, id: undefined }, { v: 3, type: 'answer', id: undefined, data: 'answer to v=0 offer' });
   assert.equal(asked.length, 2, 'both relays up carried it');
   assert.deepEqual(new Set(relays.seen.map((s) => s.url)), new Set(['wss://one.invalid', 'wss://two.invalid']));
   for (const { text } of relays.seen) {
     for (const what of [KEY, SECRET, 'v=0', 'offer']) assert.ok(!text.includes(what), `a relay saw ${what}`);
   }
+  rv.close();
+});
+
+test('another Viewer, with the same link, reads no offer (its SDP has an IP address) and can\'t answer it', async () => {
+  const roomKey = unb64url(KEY);
+  const mine = newSecretKey();
+  // What the link and a relay give: the room key, the event with the page's public key, and own keys.
+  const forged = [];
+  const eavesdropper = async (event) => {
+    const theirs = Uint8Array.from([2, ...unhex(event.pubkey)]);
+    const tries = [await sealingKey(mine, roomKey), await sealingKey(mine, theirs), appSealing(mine, event.pubkey), roomKey.slice(1), unhex(event.pubkey)];
+    for (const key of tries) assert.equal(await open(key, event.content), null, 'it read the offer');
+    assert.equal((await open(appSealing(ROOM, event.pubkey), event.content)).data, 'v=0 203.0.113.7', 'the App reads it');
+    const { id } = await open(appSealing(ROOM, event.pubkey), event.content); // even told the offer's id
+    const key = tries[forged.length % tries.length];
+    forged.push(key);
+    return nostrEvent(mine, [['p', event.pubkey]], await seal(key, { v: VERSION, type: 'answer', id, data: 'forged' }));
+  };
+  const relays = fakeRelays(eavesdropper);
+  const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket, 40);
+  await new Promise((r) => setTimeout(r, 10));
+  const got = await rv.ask({ data: 'v=0 203.0.113.7' }, { ms: 1500 }).then((answer) => answer, (e) => e.name);
+  assert.equal(got, 'AbortError', 'no forged answer is taken');
+  assert.ok(forged.length >= 5, `each way was tried: ${forged.length}`);
   rv.close();
 });
 
@@ -177,9 +238,8 @@ test('one connection carries the data channel and the media: one offer, no secon
   const { Peer, made } = fakePeers();
   globalThis.RTCPeerConnection = Peer;
   t.after(() => { delete globalThis.RTCPeerConnection; });
-  const key = unb64url(KEY);
   const asked = [];
-  const relays = fakeRelays(app(key, (offer) => ({ data: `v=0 answer to ${offer.data}` }), asked));
+  const relays = fakeRelays(app((offer) => ({ data: `v=0 answer to ${offer.data}` }), asked));
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await sleep(10);
   const closes = [];
@@ -188,7 +248,7 @@ test('one connection carries the data channel and the media: one offer, no secon
   const [pc] = made;
   assert.deepEqual(pc.transceivers, [{ kind: 'audio', direction: 'recvonly' }, { kind: 'video', direction: 'recvonly' }], 'the media\'s m-lines are in the data channel\'s offer');
   assert.equal(pc.channel.label, 'room');
-  assert.deepEqual(asked.map((offer) => ({ v: offer.v, type: offer.type, data: offer.data, media: offer.media, token: offer.token })), [{ v: 2, type: 'offer', data: 'v=0 offer audio+video', media: undefined, token: undefined }], 'one offer, with no WHEP token');
+  assert.deepEqual(asked.map((offer) => ({ v: offer.v, type: offer.type, data: offer.data, media: offer.media, token: offer.token })), [{ v: 3, type: 'offer', data: 'v=0 offer audio+video', media: undefined, token: undefined }], 'one offer, with no WHEP token');
   assert.deepEqual(pc.remote, { type: 'answer', sdp: 'v=0 answer to v=0 offer audio+video' });
   assert.equal(control.pc(), pc, 'the media attaches to this connection');
 
@@ -218,8 +278,7 @@ test('the media is let go when its connection ends, and the next connection\'s i
   const { Peer, made } = fakePeers();
   globalThis.RTCPeerConnection = Peer;
   t.after(() => { delete globalThis.RTCPeerConnection; });
-  const key = unb64url(KEY);
-  const relays = fakeRelays(app(key, (offer) => ({ data: `v=0 answer to ${offer.data}` }), []));
+  const relays = fakeRelays(app((offer) => ({ data: `v=0 answer to ${offer.data}` }), []));
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await sleep(10);
   const order = [];
@@ -262,10 +321,10 @@ test('an App of another version: the page says so in plain words', async (t) => 
   const { Peer, made } = fakePeers();
   globalThis.RTCPeerConnection = Peer;
   t.after(() => { delete globalThis.RTCPeerConnection; });
-  const key = unb64url(KEY);
   // The App's version, as the next offer is answered: an older App first, then a newer one.
   const apps = [VERSION - 1, VERSION + 1];
   const relays = fakeRelays(async (event) => {
+    const key = appSealing(ROOM, event.pubkey);
     const offer = await open(key, event.content);
     return nostrEvent(newSecretKey(), [['p', event.pubkey]], await seal(key, { v: apps.shift(), type: 'answer', id: offer.id }));
   });
@@ -314,6 +373,9 @@ test('the Rendezvous page builds as a static site with every file it needs, all 
     const html = readFileSync(join(out, 'index.html'), 'utf8');
     assert.match(html, /<html lang="en" data-rendezvous>/, 'page.js takes the fragment');
     assert.match(html, /<meta name="referrer" content="no-referrer">/);
+    const policy = (text) => text.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)?.[1] ?? '';
+    assert.match(policy(html), /default-src 'none'; script-src 'self'; .*connect-src 'self' ws:\/\/127\.0\.0\.1:7000; /, 'the relays it was built with');
+    assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<link') && html.indexOf('Content-Security-Policy') < html.indexOf('<script'), 'before what it rules');
     assert.ok(existsSync(join(out, '.nojekyll')));
     const refs = references(html);
     assert.ok(refs.includes('static/page.js') && refs.includes('static/style.css'), refs.join(' '));
@@ -337,11 +399,22 @@ test('the Rendezvous page builds as a static site with every file it needs, all 
     assert.deepEqual(readdirSync(join(out, 'static')).sort(), public_.sort(), 'every file of the Viewer page');
     assert.deepEqual(JSON.parse(readFileSync(join(out, 'static', 'rendezvous.json'), 'utf8')).relays, ['ws://127.0.0.1:7000/'], 'the e2e\'s local relay');
     build(out);
+    const builtIn = JSON.parse(readFileSync(new URL('../public/rendezvous.json', import.meta.url), 'utf8')).relays;
+    assert.ok(policy(readFileSync(join(out, 'index.html'), 'utf8')).includes(`connect-src 'self' ${builtIn.join(' ')};`), 'every built-in relay');
     assert.deepEqual(JSON.parse(readFileSync(join(out, 'static', 'rendezvous.json'), 'utf8')), JSON.parse(readFileSync(new URL('../public/rendezvous.json', import.meta.url), 'utf8')), 'the published page: the built-in relays, the App\'s');
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
   assert.throws(() => rendezvousHtml('<html>'), /no <html lang="en">/);
+});
+
+test('nothing in the page is inline: its Content-Security-Policy refuses it', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const inline of [/<[^>]+\sstyle=/, /<style\b/, /<script(?![^>]*\ssrc=)/, /<[^>]+\son\w+=/, /(?:src|href)="(?:https?:|\/\/|javascript:)/]) assert.ok(!html.split('\n').some((line) => inline.test(line) && !/<a\b[^>]*href="https:/.test(line)), `${inline}`);
+  for (const name of readdirSync(new URL('../public/', import.meta.url)).filter((n) => n.endsWith('.js'))) {
+    const js = readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8');
+    assert.ok(!/setAttribute\(\s*['"]style|\.cssText|\beval\(|new Function|createObjectURL/.test(js), name);
+  }
 });
 
 test('the built-in relays: at least three public ones, and the Rendezvous page on this repo\'s GitHub Pages', () => {
