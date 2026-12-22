@@ -165,12 +165,14 @@ function askPassphrase(prompt) {
   });
 }
 
-const encrypted = (pem) => pem.includes('ENCRYPTED');
+// Whether anyone can use the key without its passphrase.
+const inTheClear = (pem) => { try { return !!createPrivateKey(pem); } catch { return false; } };
 
 // The private key of the local PEM file `path`.
 export async function loadKey(path, ask = askPassphrase) {
   const pem = read(path, '--key');
-  const key = createPrivateKey(encrypted(pem) ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
+  const encrypted = pem.includes('ENCRYPTED');
+  const key = createPrivateKey(encrypted ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error(`--key is a ${key.asymmetricKeyType} key, not Ed25519`);
   return key;
 }
@@ -257,7 +259,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   // A test key: a dry run, whose draft is the only thing that goes up.
   const dryRun = have !== (shippedKey ?? appKey({}));
   // The real key in the clear: whoever copies the file can sign an update that every App installs.
-  if (!dryRun && !encrypted(read(opts.key, '--key'))) throw new Error(`${opts.key} has no passphrase: give it one first (docs/release.md, "Storing it"): not signing`);
+  if (!dryRun && inTheClear(read(opts.key, '--key'))) throw new Error(`${opts.key} has no passphrase: give it one first (docs/release.md, "Storing it"): not signing`);
   if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
   // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
   if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: build the App as 0.0.1 (docs/release.md, the dry run), or add --no-upload`);

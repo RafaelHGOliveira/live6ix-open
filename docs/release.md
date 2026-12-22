@@ -25,7 +25,8 @@ The script refuses to sign when:
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
 - the zip holds any file but the ones checked, or one that differs from what was checked;
-- the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key).
+- the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key);
+- the key is `UPDATE_KEY`'s own and its file has no passphrase ("Storing it", below).
 
 It refuses to upload when the source release already exists but doesn't carry the `ffmpeg-source.tar` just checked, or isn't a published pre-release. Both pins, the exe's and the tar's, come from the same CI run, and the FFmpeg build is reproducible.
 
@@ -69,11 +70,11 @@ node <repo>\scripts\release.mjs public-key --key live6ix-update-key.pem
 - The script refuses to sign with a `.pem` that has no passphrase (the dry run's test key aside). To give it one, in the key's folder:
 
   ```powershell
-  openssl pkey -aes-256-cbc -in live6ix-update-key.pem -out live6ix-update-key.new.pem
+  openssl pkcs8 -topk8 -v2 aes-256-cbc -iter 600000 -in live6ix-update-key.pem -out live6ix-update-key.new.pem
   node <repo>\scripts\release.mjs public-key --key live6ix-update-key.new.pem
   ```
 
-  The second command must ask for the passphrase and print `UPDATE_KEY`'s 64 hex digits. Then put the new file in the old one's place, and in place of every backup made without a passphrase. The key itself is the same, so the Apps notice nothing.
+  Use a passphrase without accents: some builds of `openssl` read those differently from Node. The second command must ask for the passphrase and print `UPDATE_KEY`'s 64 hex digits. Then put the new file in the old one's place, and in place of every backup made without a passphrase. The key itself is the same, so the Apps notice nothing. A deleted copy may still be recovered from a USB drive or an SSD: if a copy without a passphrase ever left your hands or was synced, treat the key as leaked (below).
 
 ### Losing it
 

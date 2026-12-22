@@ -450,6 +450,9 @@ test('UPDATE_KEY\'s own key without a passphrase signs nothing; a dry run\'s tes
     await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, env), /test-key\.pem has no passphrase.*not signing/);
     assert.deepEqual(calls, [], 'nothing was fetched');
     assert.ok(!existsSync(join(opts.work, MANIFEST)));
+    // The word alone proves nothing.
+    writeFileSync(opts.key, `Not ENCRYPTED\n${readFileSync(opts.key, 'utf8')}`);
+    await assert.rejects(release(opts, env), /has no passphrase/);
     const out = await release(opts, { ...env, shippedKey: 'ab'.repeat(32) });
     assert.equal(out.dryRun, true);
   } finally {
