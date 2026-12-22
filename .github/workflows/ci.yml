@@ -5,17 +5,21 @@
 name: ci
 on:
   pull_request:
-    # `edited`: a PR moved to another base is another merge to test.
+    # `edited`: a PR moved to another base is another merge to test. An edit of its title or text is none: its run
+    # skips both jobs, in a group of its own so that it cancels nothing, and under another name, because a skipped
+    # `linux` or `windows` counts as passed for main's required checks, over a failure on the same commit too.
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && '-text' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'text edit' || 'linux' }}
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -44,6 +48,8 @@ jobs:
         run: cargo test --locked
         working-directory: app-core
   windows:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'text edit' || 'windows' }}
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
