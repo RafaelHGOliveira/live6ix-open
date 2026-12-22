@@ -376,7 +376,7 @@ impl Reach {
         let task = tokio::spawn(async move {
             let (mut quitting, mut misses) = (quitting, 0);
             loop {
-                let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease };
+                let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease, quit: quitting.clone() };
                 // `hold` leaves the Reach Checking when it returns for a new network, and as it was
                 // when it returns to try the same one again.
                 if hold(ports, (&secret, &key), &settings, &mut lan, &mut misses, &gateways, &tx, &mut quitting).await {
@@ -1094,6 +1094,19 @@ mod tests {
         mapped(&held.until(|s| s.reach == Scope::Anywhere).await);
         assert_eq!(held.scopes(), [Scope::Lan, Scope::Anywhere], "the tries that found nothing said nothing");
         held.reach.stop().await;
+    }
+
+    #[tokio::test]
+    async fn quitting_while_the_router_is_looked_for_asks_it_for_no_mapping() {
+        // UPnP silent: after the checks' answer, `map` waits for an IGD before it asks for a mapping.
+        let router = stand_ins::router(PUBLIC, GRANTS).await;
+        let reach = on(&router).await;
+        logged(&router, &["nat-pmp address"]).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = tokio::time::Instant::now();
+        reach.stop().await;
+        assert!(mapping_requests(&router).is_empty(), "{:?}", router.log());
+        assert!(started.elapsed() < Duration::from_millis(800), "at once: {:?}", started.elapsed());
     }
 
     #[tokio::test]
