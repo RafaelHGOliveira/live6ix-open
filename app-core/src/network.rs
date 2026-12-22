@@ -18,6 +18,7 @@
 //! data channel (`channel`, issue #33), which carries the same messages. One room, one limit, one
 //! chat, the same bans and rate limits.
 use crate::control::{Command, Event};
+use crate::door::{self, Door, Guests, Peer};
 use crate::media::{self, Handle};
 use crate::local::{base32, close, not_found, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
@@ -80,15 +81,26 @@ const END_WAIT: Duration = Duration::from_secs(1);
 /// left watching.
 const ALONE: Duration = Duration::from_secs(20);
 
+/// How long a connection has for a whole request (its body too), from its start or the last answer: an
+/// open port gets connections that never ask for anything, with no link.
+const REQUEST_WAIT: Duration = Duration::from_secs(15);
+/// Connections at once, and from one address (`door::Guests`). The 15 Viewers may all be behind one:
+/// a browser opens 6 for the page's files, beside the Viewer socket.
+const CONNECTIONS: usize = 640;
+const CONNECTIONS_PER_IP: usize = 160;
+
 /// The listener's waits and limits: the App's (`default`), or a test's shorter ones.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     alone: Duration,
+    request: Duration,
+    connections: usize,
+    per_ip: usize,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { alone: ALONE }
+        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP }
     }
 }
 
@@ -214,16 +226,17 @@ impl Network {
             .route("/{secret}/direct/{session}", delete(hang_up))
             .route("/api/ws/{secret}", get(socket))
             .method_not_allowed_fallback(|| async { not_found() })
+            .layer(axum::middleware::from_fn(door::timed))
             .with_state(shared.clone());
-        let server6 = ipv6_listener(addr.port()).map(|listener| {
-            let app = app.clone();
+        let guests = Guests::new(limits.connections, limits.per_ip);
+        let serve = |listener| {
+            let (door, app) = (Door::new(listener, guests.clone(), limits.request), app.clone());
             tokio::spawn(async move {
-                let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+                let _ = axum::serve(door, app.into_make_service_with_connect_info::<Peer>()).await;
             })
-        });
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
-        });
+        };
+        let server6 = ipv6_listener(addr.port()).map(serve);
+        let server = serve(listener);
         let forward = tokio::spawn(forward(events, shared.clone()));
         Ok(Network { addr, shared, server, server6, forward })
     }
@@ -753,7 +766,7 @@ async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Pa
 /// A Viewer's WHEP offer, to the media hub (`Shared::whep`) with the `?token=` of its open Viewer socket;
 /// the answer comes back with a `Location` under the Link secret. Past the address's signaling
 /// rate, 429.
-async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, uri: Uri, body: Bytes) -> Response {
+async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<Peer>, Path(secret): Path<String>, uri: Uri, body: Bytes) -> Response {
     if !shared.ours(&secret) {
         return not_found();
     }
@@ -770,7 +783,7 @@ async fn offer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo
 }
 
 /// A Viewer leaving: its WHEP session ends in the hub.
-async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path((secret, session)): Path<(String, String)>) -> Response {
+async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<Peer>, Path((secret, session)): Path<(String, String)>) -> Response {
     if !shared.ours(&secret) || !media::valid_session(&session) {
         return not_found();
     }
@@ -784,7 +797,7 @@ async fn hang_up(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectIn
     StatusCode::OK.into_response()
 }
 
-async fn socket(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(secret): Path<String>, upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Response {
+async fn socket(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<Peer>, Path(secret): Path<String>, upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Response {
     let (true, Ok(upgrade)) = (shared.ours(&secret), upgrade) else { return not_found() };
     if !shared.signal(peer.ip()) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -1124,6 +1137,95 @@ mod tests {
         send_frames(33);
         send_frames(66);
         assert!(live.packets_for(Duration::from_millis(400)).await.is_empty(), "nothing reaches the kicked Viewer's session any more");
+    }
+
+    /// A plain connection to the listener from `from`, with nothing sent yet.
+    async fn raw(network: &Network, from: IpAddr) -> tokio::net::TcpStream {
+        let (tcp, to) = match from {
+            IpAddr::V4(_) => (tokio::net::TcpSocket::new_v4().unwrap(), IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            IpAddr::V6(_) => (tokio::net::TcpSocket::new_v6().unwrap(), IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        };
+        tcp.bind(SocketAddr::new(from, 0)).unwrap();
+        tcp.connect(SocketAddr::new(to, network.port())).await.unwrap()
+    }
+
+    /// Whether the listener closes the connection within `wait`, whatever it answers first.
+    async fn closes(tcp: &mut tokio::net::TcpStream, wait: Duration) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 4096];
+        let end = async { while matches!(tcp.read(&mut buf).await, Ok(n) if n > 0) {} };
+        tokio::time::timeout(wait, end).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_finishes_its_request_is_closed_and_a_socket_or_a_live_request_is_not() {
+        use tokio::io::AsyncWriteExt;
+        let request = Duration::from_millis(1000);
+        let (_events, from_session) = mpsc::unbounded_channel();
+        let (commands, _heard) = mpsc::unbounded_channel();
+        let network = Network::limited(0, from_session, commands, Limits { request, ..Limits::default() }).await.unwrap();
+        let secret = network.secret().to_string();
+        let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
+        send(&mut ws, &fixture("hello-viewer")).await;
+        for at in [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
+            // Nothing sent, half a header, a body that never comes, and one answered then left idle.
+            for sent in ["".to_string(), "GET / HTTP/1.1\r\nHost: x\r\nX-".into(), format!("POST /{}/direct HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\nv=0", "a".repeat(26)), format!("GET /{secret} HTTP/1.1\r\nHost: x\r\n\r\n")] {
+                let mut tcp = raw(&network, at).await;
+                tcp.write_all(sent.as_bytes()).await.unwrap();
+                assert!(!closes(&mut tcp, request / 2).await, "{at} {sent:?}: not at once");
+                assert!(closes(&mut tcp, Duration::from_secs(5)).await, "{at} {sent:?}: closed");
+            }
+            // A header a byte at a time doesn't buy more time.
+            let mut tcp = raw(&network, at).await;
+            let started = Instant::now();
+            while tcp.write_all(b"G").await.is_ok() && started.elapsed() < Duration::from_secs(5) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(started.elapsed() < Duration::from_secs(4), "{at}: a slow header is closed too");
+        }
+        // All that time and more, the Viewer socket with nothing to say stayed open.
+        send(&mut ws, &fixture("capabilities")).await;
+        assert_eq!(until(&mut ws, |m| m["type"] == "count" && m["watching"] == 1).await["watching"], 1);
+    }
+
+    #[tokio::test]
+    async fn connections_past_the_limits_are_closed_unanswered_and_15_viewers_behind_one_address_fit() {
+        let (_events, from_session) = mpsc::unbounded_channel();
+        let (commands, _heard) = mpsc::unbounded_channel();
+        let network = Network::start(0, from_session, commands).await.unwrap();
+        let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        // What 15 pages open at once: six connections each for the files, and the Viewer socket.
+        let mut files = Vec::new();
+        for _ in 0..MAX_VIEWERS * 6 {
+            files.push(raw(&network, here).await);
+        }
+        let mut viewers = Vec::new();
+        for _ in 0..MAX_VIEWERS {
+            let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
+            send(&mut ws, &fixture("hello-viewer")).await;
+            assert_eq!(next(&mut ws).await["type"], "hello_ok");
+            viewers.push(ws);
+        }
+        let quick = Duration::from_secs(2);
+        for _ in files.len() + viewers.len()..CONNECTIONS_PER_IP {
+            files.push(raw(&network, here).await);
+        }
+        assert!(closes(&mut raw(&network, here).await, quick).await, "one too many from an address");
+        let mut other = raw(&network, IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))).await;
+        assert!(!closes(&mut other, Duration::from_millis(300)).await, "another address keeps its own count");
+        files.truncate(10);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!closes(&mut raw(&network, here).await, Duration::from_millis(300)).await, "one that left makes room");
+
+        let (_events, from_session) = mpsc::unbounded_channel();
+        let (commands, _heard) = mpsc::unbounded_channel();
+        let network = Network::limited(0, from_session, commands, Limits { connections: 2, ..Limits::default() }).await.unwrap();
+        let _four = raw(&network, here).await;
+        let _six = raw(&network, IpAddr::V6(Ipv6Addr::LOCALHOST)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for at in [IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
+            assert!(closes(&mut raw(&network, at).await, quick).await, "{at}: one total over both listeners");
+        }
     }
 
     /// A listener with these limits and a hub streaming H.264 on loopback, FFmpeg's part played here.
