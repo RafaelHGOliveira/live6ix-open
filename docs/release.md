@@ -75,12 +75,19 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 ## A release, step by step
 
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
-2. **FFmpeg.** Run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
-3. **Build the App** with that run's `ffmpeg.exe` inside it (issue #77), from a clean checkout of `main`. Download the artifacts into a new folder, name the exe in `LIVE6IX_EMBED_FFMPEG` (a full path; its `LICENSE.txt` stays beside it), then build in `app/`:
+2. **FFmpeg.** While the pins in `app/ffmpeg/` haven't changed, the build is the last release's: reuse its artifacts, kept in the main checkout as `build\ffmpeg-<the exe pin's first 8 digits>\` (`ffmpeg-exe\` and `ffmpeg-source\`), and go to step 3. The script checks both hashes again. If that folder is gone, `ffmpeg-source.tar` is on its source release, but the exe is only in a run's artifacts.
+
+   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
+   Keep a new build for the releases after it: download it into the main checkout's `build\ffmpeg-<8 digits>\`.
 
    ```powershell
-   gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D build\ffmpeg-ci
-   $env:LIVE6IX_EMBED_FFMPEG = "$PWD\build\ffmpeg-ci\ffmpeg-exe\ffmpeg.exe"
+   gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D <main checkout>\build\ffmpeg-<8 digits>
+   ```
+3. **Build the App** with that `ffmpeg.exe` inside it (issue #77), from a clean checkout of `main`. Name the exe in `LIVE6IX_EMBED_FFMPEG` (a full path; its `LICENSE.txt` stays beside it), then build in `app/`:
+
+   ```powershell
+   $ff = "<main checkout>\build\ffmpeg-<8 digits>"
+   $env:LIVE6IX_EMBED_FFMPEG = "$ff\ffmpeg-exe\ffmpeg.exe"
    cargo build --release --locked     # in app\
    ```
 
@@ -88,11 +95,26 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 4. **Run the script** from the repo's root:
 
    ```powershell
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe build\ffmpeg-ci\ffmpeg-exe --ffmpeg-source build\ffmpeg-ci\ffmpeg-source --key <path>\live6ix-update-key.pem
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --key <path>\live6ix-update-key.pem
    ```
 
+   The passphrase is asked on a terminal, which an agent doesn't have. An agent runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it: that opens a window where Rafael types the passphrase, and exits with the script's code. The passphrase goes nowhere else.
+
    It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`. Download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only program in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+
+   Then check that the zip's App runs by itself, with no FFmpeg around. A release build asks for administrator rights; `RunAsInvoker` runs it without them, and `inventory` opens no window and no port, so an agent can do this:
+
+   ```powershell
+   $t = New-Item -ItemType Directory "$env:TEMP\live6ix teste ção"
+   Expand-Archive build\release-<version>\Live6ix-<version>.zip "$t\app"
+   $env:__COMPAT_LAYER = 'RunAsInvoker'; $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
+   $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+   & "$t\app\live6ix-open.exe" inventory | Out-String     # lists the PC's encoders, exit code 0
+   (Get-FileHash "$t\local\bin\ffmpeg.exe").Hash          # app/ffmpeg/ffmpeg.exe.sha256
+   ```
+
+   Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only program in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet.
 7. **Announce** it from the repo's root:
 

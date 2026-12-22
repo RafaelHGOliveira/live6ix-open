@@ -9,7 +9,7 @@
 // Shipped is what live6ix-open.exe links: its normal dependencies, not through a proc-macro. Build-only
 // is the rest outside dev-dependencies (build scripts, proc-macros, slint-build's compiler): listed,
 // their texts left out; cargo tree resolves build scripts' dependencies for the machine it runs on,
-// so the suite's Linux host gives the committed file. Each shipped crate gives every license,
+// so the suite's Linux host gives the committed file, and any other OS checks all but that list. Each shipped crate gives every license,
 // notice and copyright file its package carries, and those app/notices/sources.txt adds; each text
 // appears once.
 import { execFileSync } from 'node:child_process';
@@ -196,10 +196,19 @@ Each text once, after what carries it.
 ${[...texts].sort((a, b) => cmp(a[1][0], b[1][0])).map(([body, who]) =>
   `\n### ${who[0]}${who.length > 1 ? ` and ${who.length - 1} more` : ''}\n\n${who.map(w => `- ${w}`).join('\n')}\n\n${fence(body)}text\n${body}\n${fence(body)}\n`).join('')}`;
 
+// The committed file is Linux's. Elsewhere the build-only list comes out different: --check leaves it out, and a
+// rewrite keeps the committed one.
+const LINUX = process.platform === 'linux';
+const BUILD_ONLY = /(?<=\n## Rust crates used only to build it\n)[\s\S]*?(?=\n## Not covered yet\n)/;
+const committed = existsSync(OUT) ? readFileSync(OUT, 'utf8').replace(/\r\n/g, '\n') : '';
+const kept = committed.match(BUILD_ONLY)?.[0];
+const here = LINUX || kept === undefined ? doc : doc.replace(BUILD_ONLY, () => kept);
+const lists = LINUX ? `${buildOnly.length} build-only` : 'the build-only list is checked on Linux only';
 if (process.argv.includes('--check')) {
-  if (!existsSync(OUT) || readFileSync(OUT, 'utf8') !== doc) fail(`${OUT} is out of date: run node scripts/third-party-notices.mjs`);
-  console.log(`${OUT}: up to date (${ship.length} crates shipped, ${buildOnly.length} build-only)`);
+  if (committed !== here) fail(`${OUT} is out of date: run node scripts/third-party-notices.mjs`);
+  console.log(`${OUT}: up to date (${ship.length} crates shipped, ${lists})`);
 } else {
-  writeFileSync(OUT, doc);
-  console.log(`${OUT}: written (${ship.length} crates shipped, ${buildOnly.length} build-only)`);
+  writeFileSync(OUT, here);
+  console.log(`${OUT}: written (${ship.length} crates shipped, ${lists})`);
+  if (!LINUX) console.log('After a change to the crates, run it on Linux too: the build-only list was kept as committed.');
 }
