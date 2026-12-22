@@ -371,7 +371,7 @@ impl Reach {
     /// Starts the checks at once; the Reach is Checking, with no link, until they end. The room
     /// key of the Punched link is new with each module, as the Link secret is with each Live.
     pub fn start(ports: Ports, secret: String, settings: Settings) -> Reach {
-        let key = RoomKey::new();
+        let room = punched::Keys::new();
         let mut lan = (settings.lan)();
         let (tx, state) = watch::channel(State::checking());
         let (quit, quitting) = watch::channel(false);
@@ -381,7 +381,7 @@ impl Reach {
                 let gateways = mapped::Gateways { ssdp: settings.ssdp, gateway: gateway(&settings, lan), pcp6: settings.pcp6, lan, wait: settings.wait, lease: settings.lease, quit: quitting.clone() };
                 // `hold` leaves the Reach Checking when it returns for a new network, and as it was
                 // when it returns to try the same one again.
-                if hold(ports, (&secret, &key), &settings, &mut lan, &mut kept, &gateways, &tx, &mut quitting).await {
+                if hold(ports, (&secret, &room), &settings, &mut lan, &mut kept, &gateways, &tx, &mut quitting).await {
                     return;
                 }
             }
@@ -448,7 +448,7 @@ async fn routed(ports: Ports, checks: &Checks, g: &mapped::Gateways, tried: &mut
 /// again now and then and take its place once granted, and give it back when lost. With no Path, until
 /// it is time to try again. True: quit.
 #[allow(clippy::too_many_arguments)]
-async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings, lan: &mut Ipv4Addr, kept: &mut Kept, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
+async fn hold(ports: Ports, (secret, room): (&str, &punched::Keys), settings: &Settings, lan: &mut Ipv4Addr, kept: &mut Kept, g: &mapped::Gateways, tx: &watch::Sender<State>, quitting: &mut watch::Receiver<bool>) -> bool {
     let checks = tokio::select! {
         checks = check(settings, *lan) => checks,
         _ = quitting.changed() => return true,
@@ -467,7 +467,7 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
         // An earlier turn's goes first: both would answer each offer.
         kept.rendezvous = None;
         kept.rendezvous = tokio::select! {
-            opened = punched::open(&settings.relays, key, secret, offers.clone(), settings.wait) => opened,
+            opened = punched::open(&settings.relays, room, secret, offers.clone(), settings.wait) => opened,
             _ = quitting.changed() => return true,
         };
         punched = kept.rendezvous.is_some();
@@ -485,7 +485,7 @@ async fn hold(ports: Ports, (secret, key): (&str, &RoomKey), settings: &Settings
         return false;
     }
     let lan_link = link(*lan, ports.network, secret);
-    let punched_link = punched.then(|| Link { path: Path::Punched, url: punched_link(&settings.rendezvous, secret, key) });
+    let punched_link = punched.then(|| Link { path: Path::Punched, url: punched_link(&settings.rendezvous, secret, &room.room_key()) });
     let publish = |held: &Option<mapped::Held>, tried: &[Path], checks: &Checks| {
         advertise(held.as_ref().map(mapped::Held::public));
         let internet = held.as_ref().map(|h| {
@@ -1358,10 +1358,10 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/../docs/protocol/reach-punched.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
         let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(Ipv4Addr::new(100, 72, 1, 9)), verdict: Verdict::Cgnat, ipv6: None };
         let lan = "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".to_string();
-        let key = RoomKey::from_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+        let key = RoomKey::from_text("Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji").unwrap();
         let internet = Link { path: Path::Punched, url: punched_link("https://rafaelhgoliveira.github.io/live6ix-open/", "abcdefghijklmnopqrstuvwxyz", &key) };
         let state = State::checked(lan, Some(internet), vec![Path::Punched], checks);
-        assert_eq!(state.link(), Some("https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), "the Rendezvous page, the secret and the key in the fragment");
+        assert_eq!(state.link(), Some("https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji"), "the Rendezvous page, the secret and the key in the fragment");
         assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
     }
 

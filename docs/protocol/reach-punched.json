@@ -5,7 +5,7 @@
   "step": "Send the link. If a friend can't connect, ask them to switch between Wi-Fi and mobile data.",
   "tried": ["punched"],
   "links": [
-    { "path": "punched", "url": "https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" },
+    { "path": "punched", "url": "https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji" },
     { "path": "lan", "url": "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz" }
   ],
   "checks": {

@@ -22,6 +22,7 @@ const $ = (id) => document.getElementById(id);
 // one WebRTC connection to the App carries the data channel and the media.
 const punched = document.documentElement.hasAttribute('data-rendezvous') ? await import('./rendezvous.js') : null;
 const room = punched?.takeFragment() ?? null;
+const oldLink = room?.old ?? false;
 const id = punched ? room?.secret ?? '' : location.pathname.slice(1);
 const STORED_KEY = `key:${id}`;
 const RETRY_MS = [1000, 2000, 4000, 8000, 15000];
@@ -1381,8 +1382,8 @@ function hostMode(key) {
 }
 
 // ---------------------------------------------------------------- init
-if (!validId(id)) {
-  document.querySelector('main').replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Invalid link.' }));
+if (oldLink || !validId(id)) {
+  document.querySelector('main').replaceChildren(Object.assign(document.createElement('p'), { textContent: oldLink ? VIEWER_FINAL[punched.VERSION_CODE] : 'Invalid link.' }));
 } else if (punched) {
   viewerMode(); // the Rendezvous page has no Host page
 } else {
