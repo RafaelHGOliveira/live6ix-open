@@ -474,11 +474,20 @@ test('an encrypted key file asks its passphrase', async () => {
 });
 
 test('UPDATE_KEY\'s own key without a passphrase signs nothing; a dry run\'s test key needs none', async () => {
-  const { opts, env, calls, done } = setup({ encrypted: false });
+  const { opts, env, calls, privateKey, done } = setup({ encrypted: false });
   try {
     await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, env), /test-key\.pem has no passphrase.*not signing/);
+    await assert.rejects(release({ ...opts, app: undefined, appRun: '42' }, env), /has no passphrase/);
     assert.deepEqual(calls, [], 'nothing was fetched');
     assert.ok(!existsSync(join(opts.work, MANIFEST)));
+    // An empty passphrase is none, and a clear key after an encrypted one is still there to copy.
+    const clear = readFileSync(opts.key, 'utf8');
+    const encrypted = (passphrase) => privateKey.export({ format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase });
+    writeFileSync(opts.key, encrypted(''));
+    await assert.rejects(release(opts, { ...env, ask: async () => '' }), /has no passphrase/);
+    writeFileSync(opts.key, encrypted('test passphrase') + clear);
+    await assert.rejects(release(opts, env), /a second key in the file/);
+    writeFileSync(opts.key, clear);
     // The word alone proves nothing.
     writeFileSync(opts.key, `Not ENCRYPTED\n${readFileSync(opts.key, 'utf8')}`);
     await assert.rejects(release(opts, env), /has no passphrase/);

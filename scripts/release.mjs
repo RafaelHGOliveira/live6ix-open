@@ -167,8 +167,11 @@ function askPassphrase(prompt) {
   });
 }
 
-// Whether anyone can use the key without its passphrase.
-const inTheClear = (pem) => { try { return !!createPrivateKey(pem); } catch { return false; } };
+// Whether anyone can use a key of the file without a passphrase: it has none, or an empty one, or the file
+// holds a second key, which nothing here reads and may be in the clear.
+const inTheClear = (pem) => (`${pem}`.match(/-----BEGIN [A-Z ]*PRIVATE KEY-----/g) ?? []).length > 1 || [undefined, ''].some((passphrase) => {
+  try { return !!createPrivateKey({ key: pem, format: 'pem', passphrase }); } catch { return false; }
+});
 
 // The private key of the local PEM file `path`.
 export async function loadKey(path, ask = askPassphrase) {
@@ -268,16 +271,16 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const wanted = appPublicKey ?? appKey();
   const have = publicHex(key);
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
+  // A test key: a dry run, whose draft is the only thing that goes up.
+  const dryRun = have !== (shippedKey ?? appKey({}));
+  // The real key in the clear: whoever copies the file can sign an update that every App installs.
+  if (!dryRun && inTheClear(read(opts.key, '--key'))) throw new Error(`${opts.key} has no passphrase (or an empty one, or a second key in the file): give it one first (docs/release.md, "Storing it"): not signing`);
   if (opts.appRun) {
     head = head ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
     opts = { ...opts, app: appOfRun(opts.appRun, join(work, 'app-run'), head, exec) };
   }
   const app = read(opts.app, '--app');
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
-  // A test key: a dry run, whose draft is the only thing that goes up.
-  const dryRun = have !== (shippedKey ?? appKey({}));
-  // The real key in the clear: whoever copies the file can sign an update that every App installs.
-  if (!dryRun && inTheClear(read(opts.key, '--key'))) throw new Error(`${opts.key} has no passphrase: give it one first (docs/release.md, "Storing it"): not signing`);
   if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
   // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
   if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: build the App as 0.0.1 (docs/release.md, the dry run), or add --no-upload`);

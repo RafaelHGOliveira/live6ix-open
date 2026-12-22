@@ -57,7 +57,7 @@ The App trusts an update only when its manifest is signed by the Live6ix Local E
 In PowerShell, in a folder outside the repo:
 
 ```powershell
-openssl genpkey -algorithm ed25519 -aes-256-cbc -out live6ix-update-key.pem
+& "C:\Program Files\Git\usr\bin\openssl.exe" genpkey -algorithm ed25519 -aes-256-cbc -out live6ix-update-key.pem
 node <repo>\scripts\release.mjs public-key --key live6ix-update-key.pem
 ```
 
@@ -68,10 +68,10 @@ node <repo>\scripts\release.mjs public-key --key live6ix-update-key.pem
 - Keep `live6ix-update-key.pem` outside the repo. `.gitignore` drops `*.pem` anyway, but don't rely on that.
 - Never put it, or its passphrase, in a GitHub secret, a CI job, a cloud drive that syncs in the clear, a chat or an email. Nothing in CI reads it, and nothing should.
 - Make two offline backups of the encrypted `.pem`, for example two USB drives kept in different places, and keep the passphrase in your password manager. The file is useless without the passphrase, and the passphrase is useless without the file.
-- The script refuses to sign with a `.pem` that has no passphrase (the dry run's test key aside). To give it one, in the key's folder:
+- The script refuses to sign with a `.pem` that has no passphrase, an empty one, or a second key in it (the dry run's test key aside). To give it one, in the key's folder (after "Making it" too: `genpkey` makes a passphrase much faster to guess, with 2048 iterations instead of 600000):
 
   ```powershell
-  openssl pkcs8 -topk8 -v2 aes-256-cbc -iter 600000 -in live6ix-update-key.pem -out live6ix-update-key.new.pem
+  & "C:\Program Files\Git\usr\bin\openssl.exe" pkcs8 -topk8 -v2 aes-256-cbc -iter 600000 -in live6ix-update-key.pem -out live6ix-update-key.new.pem
   node <repo>\scripts\release.mjs public-key --key live6ix-update-key.new.pem
   ```
 
