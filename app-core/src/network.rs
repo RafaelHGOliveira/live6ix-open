@@ -19,6 +19,7 @@
 //! chat, the same bans and rate limits.
 use crate::control::{Command, Event};
 use crate::door::{self, Door, Guests, Peer};
+use crate::interfaces::Interfaces;
 use crate::media::{self, Handle};
 use crate::local::{base32, close, not_found, policy, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
@@ -35,7 +36,7 @@ use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -231,19 +232,17 @@ pub(crate) enum Refused {
 
 impl Network {
     /// Binds every IPv4 interface on `port` (taken: any free port; 0: any), and every IPv6 one on
-    /// the same port when it can, and serves until dropped or `end`ed. The session's `events` give
-    /// the Viewers their `state`, WHEP its media hub and the room the Host page's requests; the
-    /// Viewers' declarations go to the session as `Command::Room`, and what the Host pages hear of
-    /// the room as `Command::Chat`, `Bans` and `Kicked`.
+    /// the same port when it can (in a test only loopback's, `Interfaces`), and serves until dropped
+    /// or `end`ed. The session's `events` give the Viewers their `state`, WHEP its media hub and the
+    /// room the Host page's requests; the Viewers' declarations go to the session as `Command::Room`,
+    /// and what the Host pages hear of the room as `Command::Chat`, `Bans` and `Kicked`.
     pub async fn start(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Network> {
         Network::limited(port, events, commands, Limits::default()).await
     }
 
     async fn limited(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>, limits: Limits) -> std::io::Result<Network> {
-        let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
-            Err(_) if port != 0 => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?,
-            bound => bound?,
-        };
+        let on = Interfaces::here();
+        let listener = ipv4_listener(port, on).await?;
         let addr = listener.local_addr()?;
         let hub = Hub {
             next: 0,
@@ -275,7 +274,7 @@ impl Network {
                 let _ = axum::serve(door, app.into_make_service_with_connect_info::<Peer>()).await;
             })
         };
-        let server6 = ipv6_listener(addr.port()).map(serve);
+        let server6 = ipv6_listener(addr.port(), on).map(serve);
         let server = serve(listener);
         let forward = tokio::spawn(forward(events, shared.clone()));
         Ok(Network { addr, shared, server, server6, forward })
@@ -339,9 +338,17 @@ impl Drop for Network {
     }
 }
 
-/// Every IPv6 interface on `port`, beside IPv4's: a socket of its own, IPv6 only (Linux would
+/// `on`'s IPv4 interfaces on `port`, or on any free one when it is taken.
+pub(crate) async fn ipv4_listener(port: u16, on: Interfaces) -> std::io::Result<tokio::net::TcpListener> {
+    match tokio::net::TcpListener::bind((on.v4(), port)).await {
+        Err(_) if port != 0 => tokio::net::TcpListener::bind((on.v4(), 0)).await,
+        bound => bound,
+    }
+}
+
+/// `on`'s IPv6 interfaces on `port`, beside IPv4's: a socket of its own, IPv6 only (Linux would
 /// otherwise take IPv4's port on it too). None where the PC has no IPv6 or the port is taken.
-fn ipv6_listener(port: u16) -> Option<tokio::net::TcpListener> {
+pub(crate) fn ipv6_listener(port: u16, on: Interfaces) -> Option<tokio::net::TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).ok()?;
     socket.set_only_v6(true).ok()?;
@@ -349,14 +356,15 @@ fn ipv6_listener(port: u16) -> Option<tokio::net::TcpListener> {
     #[cfg(unix)]
     socket.set_reuse_address(true).ok()?;
     socket.set_nonblocking(true).ok()?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into()).ok()?;
+    socket.bind(&SocketAddr::from((on.v6(), port)).into()).ok()?;
     socket.listen(1024).ok()?;
     tokio::net::TcpListener::from_std(socket.into()).ok()
 }
 
-/// The address the OS routes an outside address from (no packet is sent); loopback with no route.
+/// The address the OS routes an outside address from (no packet is sent); loopback with no route, or
+/// when the App is on loopback alone, from where there is none.
 pub fn lan_ip() -> Ipv4Addr {
-    let routed = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|udp| {
+    let routed = std::net::UdpSocket::bind((Interfaces::here().v4(), 0)).and_then(|udp| {
         udp.connect("192.0.2.1:9")?;
         udp.local_addr()
     });
@@ -989,6 +997,7 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
 mod tests {
     use super::*;
     use crate::protocol::{Codec, State};
+    use std::net::Ipv6Addr;
     use tokio_tungstenite::tungstenite;
 
     fn fixture(name: &str) -> String {
@@ -1068,10 +1077,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_link_carries_a_fresh_130_bit_secret_on_every_interface() {
+    async fn the_link_carries_a_fresh_130_bit_secret() {
         let (a, _events, _commands) = started().await;
         let (b, _events_b, _commands_b) = started().await;
-        assert_eq!(a.addr.ip(), IpAddr::V4(Ipv4Addr::UNSPECIFIED), "every interface");
         let (_, secret) = parts(&a);
         assert!(secret.len() == 26 && secret.bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)), "{secret}");
         assert_ne!(secret, parts(&b).1, "new for each Live");

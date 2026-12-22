@@ -25,6 +25,7 @@ mod sets;
 
 use crate::channel::Link;
 use crate::control::Command;
+use crate::interfaces::Interfaces;
 use crate::network::{self, Out, Room};
 use crate::protocol::Codec;
 use crate::reach::stun;
@@ -67,7 +68,7 @@ const SESSION_CHARS: usize = 26;
 pub struct Settings {
     /// The UDP port asked for first (`UDP_PORT`); 0: any.
     pub port: u16,
-    /// Only 127.0.0.1 and no STUN: the e2e (SCREEN_SHARE_DIRECT_LOOPBACK) and the tests.
+    /// Only 127.0.0.1 and no STUN: the e2e (`Interfaces::Loopback`) and the tests.
     pub loopback: bool,
     /// `host:port` of each STUN server (`reach::Settings::stun`).
     pub stun: Vec<String>,
@@ -260,12 +261,14 @@ pub struct Media {
 
 impl Media {
     /// Binds the UDP port on every IPv4 interface (`Settings::port`, else any free one) and, when it
-    /// can, the same port on every IPv6 one, and serves until dropped. `room` is the Viewers' room
-    /// the Punched path's data channels join; `commands` hears `Command::Keyframe`.
+    /// can, the same port on every IPv6 one (in a test only loopback's, `Interfaces`), and serves
+    /// until dropped. `room` is the Viewers' room the Punched path's data channels join; `commands`
+    /// hears `Command::Keyframe`.
     pub fn start(settings: Settings, ingest: Ingest, room: Option<Room>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Media> {
-        let v4 = bind(settings.port, settings.loopback)?;
+        let on = if settings.loopback { Interfaces::Loopback } else { Interfaces::here() };
+        let v4 = bind(settings.port, on)?;
         let port = v4.local_addr()?.port();
-        let v6 = if settings.loopback { None } else { bind_v6(port) };
+        let v6 = if settings.loopback { None } else { bind_v6(port, on) };
         let (cmds, inbox) = mpsc::unbounded_channel();
         let (packets_tx, packets) = mpsc::channel(INGEST_QUEUE);
         let air = Arc::new(Air::default());
@@ -311,11 +314,10 @@ impl Drop for Media {
     }
 }
 
-/// The IPv4 socket (`loopback`: on 127.0.0.1 only) on `port`, or on any free one when it is taken.
-fn bind(port: u16, loopback: bool) -> std::io::Result<Arc<UdpSocket>> {
-    let ip = if loopback { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-    let socket = match std::net::UdpSocket::bind((ip, port)) {
-        Err(_) if port != 0 => std::net::UdpSocket::bind((ip, 0))?,
+/// The IPv4 socket, on `on`'s interfaces, on `port` or on any free one when it is taken.
+pub(crate) fn bind(port: u16, on: Interfaces) -> std::io::Result<Arc<UdpSocket>> {
+    let socket = match std::net::UdpSocket::bind((on.v4(), port)) {
+        Err(_) if port != 0 => std::net::UdpSocket::bind((on.v4(), 0))?,
         bound => bound?,
     };
     socket.set_nonblocking(true)?;
@@ -326,14 +328,14 @@ fn bind(port: u16, loopback: bool) -> std::io::Result<Arc<UdpSocket>> {
     Ok(Arc::new(UdpSocket::from_std(socket.into())?))
 }
 
-/// The same port on every IPv6 interface, IPv6 only (the IPv6 path's pinhole is for this port);
+/// The same port on `on`'s IPv6 interfaces, IPv6 only (the IPv6 path's pinhole is for this port);
 /// none where the PC has no IPv6 or the port is taken.
-fn bind_v6(port: u16) -> Option<Arc<UdpSocket>> {
+pub(crate) fn bind_v6(port: u16, on: Interfaces) -> Option<Arc<UdpSocket>> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).ok()?;
     socket.set_only_v6(true).ok()?;
     socket.set_nonblocking(true).ok()?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into()).ok()?;
+    socket.bind(&SocketAddr::from((on.v6(), port)).into()).ok()?;
     let _ = socket.set_send_buffer_size(4 << 20);
     UdpSocket::from_std(socket.into()).ok().map(Arc::new)
 }

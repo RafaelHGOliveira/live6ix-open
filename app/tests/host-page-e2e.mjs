@@ -9,6 +9,8 @@
 // SCREEN_SHARE_FFMPEG, and one monitor. It checks that:
 // - the App prints the Host page's address, on 127.0.0.1, and serves the page there;
 // - the listener refuses the same port on every other address of this PC;
+// - with SCREEN_SHARE_DIRECT_LOOPBACK, as every e2e script sets it, no socket of the App is open outside
+//   loopback, so Windows asks for no Firewall rule (issue #90);
 // - it is a first launch (issue #38): no config.json yet (SCREEN_SHARE_CONFIG names one in a fresh
 //   folder), and Start alone, with nothing configured or answered first, goes on air with the
 //   defaults (the main monitor, Transmit on);
@@ -17,7 +19,7 @@
 //
 // E2E_CODEC=h264|h265|av1 puts that codec on air instead of the defaults' (Auto), and checks the
 // state names it.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { mkdtempSync, existsSync, rmSync } from 'node:fs';
@@ -57,9 +59,18 @@ function refused(host, port) {
   });
 }
 
+// Every address the App listens on (TCP) or has a UDP socket on is loopback.
+function onLoopbackAlone(when) {
+  const query = `@(Get-NetTCPConnection -State Listen -OwningProcess ${app.pid} -ErrorAction Ignore; Get-NetUDPEndpoint -OwningProcess ${app.pid} -ErrorAction Ignore).LocalAddress`;
+  const open = execFileSync('powershell.exe', ['-NoProfile', '-Command', query], { encoding: 'utf8' }).split(/\s+/).filter(Boolean);
+  assert.ok(open.includes('127.0.0.1'), `${when}: Windows lists no socket of the App`);
+  assert.deepEqual(open.filter((address) => !['127.0.0.1', '::1'].includes(address)), [], `${when}: a socket outside loopback`);
+}
+
 try {
   const url = new URL(await within(STEP_MS * 6, gotHostPage, 'host_page line'));
   assert.equal(url.hostname, '127.0.0.1', 'the Host page is on loopback');
+  onLoopbackAlone('while the Reach is checked');
   const key = decodeURIComponent(url.hash.slice(1));
   const page = url.pathname.slice(1);
   const served = await fetch(new URL(url.pathname, url));
@@ -98,6 +109,8 @@ try {
   const air = await state('streaming', ON_AIR_MS);
   if (wanted) assert.equal(air.codec, wanted, `${wanted} on air`);
   console.log(`Start: on air${wanted ? ` as ${wanted}` : ', on a first launch, with nothing configured or answered first'}`);
+  onLoopbackAlone('on air');
+  console.log('no socket outside loopback');
   send({ type: 'stop' });
   await state('stopped', STEP_MS);
   console.log('Pause: stopped');

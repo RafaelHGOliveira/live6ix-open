@@ -557,10 +557,12 @@ mod tests {
 
     /// Every address this machine has on an interface other than loopback, as far as the OS's route
     /// to an outside address says (no packet is sent), and 127.0.0.2, which Linux and Windows route
-    /// to loopback too: none of them is 127.0.0.1.
+    /// to loopback too: none of them is 127.0.0.1. Only 127.0.0.2 on Windows, where a test opens no
+    /// socket outside loopback (`interfaces`) and host-page-e2e.mjs tries the others.
     fn other_addresses() -> Vec<std::net::IpAddr> {
         let mut addresses = Vec::new();
-        if let Ok(udp) = std::net::UdpSocket::bind("0.0.0.0:0")
+        if cfg!(not(windows))
+            && let Ok(udp) = std::net::UdpSocket::bind("0.0.0.0:0")
             && udp.connect("192.0.2.1:9").is_ok()
             && let Ok(addr) = udp.local_addr()
             && !addr.ip().is_loopback()
