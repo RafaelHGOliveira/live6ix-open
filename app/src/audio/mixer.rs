@@ -654,15 +654,16 @@ mod tests {
         let (out, mut blocks) = tokio::sync::mpsc::channel(1000);
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
-        let t0 = Instant::now() - Duration::from_millis(200);
-        let clock = std::thread::spawn(move || run_clock(Mixer::default(), inputs, out, s, t0));
-        std::thread::sleep(Duration::from_millis(30));
+        // 10 s of blocks are due: they take milliseconds at once, 10 s if each waits its turn. A
+        // thread that a busy machine starts late still ends far under the limit.
+        let started = Instant::now();
+        let clock = std::thread::spawn(move || run_clock(Mixer::default(), inputs, out, s, started - Duration::from_secs(10)));
+        for n in 0..1000 {
+            assert!(blocks.blocking_recv().is_some(), "the clock ended after {n} blocks");
+        }
+        let took = started.elapsed();
         stop.store(true, Ordering::Relaxed);
         clock.join().unwrap();
-        let mut n = 0;
-        while blocks.try_recv().is_ok() {
-            n += 1;
-        }
-        assert!(n >= 20, "{n} blocks");
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 }

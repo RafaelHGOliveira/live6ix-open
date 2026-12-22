@@ -1003,7 +1003,8 @@ mod tests {
         send(&mut ws, &fixture("capabilities")).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(_))));
         let offer = ViewerOffer::new(Wants::media()).await.sdp;
-        for query in ["".to_string(), "?token=".into(), format!("?token={}", &token[1..]), format!("?token=x{}", &token[1..])] {
+        let other = if token.starts_with('x') { 'y' } else { 'x' }; // the token is random
+        for query in ["".to_string(), "?token=".into(), format!("?token={}", &token[1..]), format!("?token={other}{}", &token[1..])] {
             assert_eq!(post(query.clone(), offer.clone()).await.unwrap().status(), 403, "{query}");
         }
         assert_eq!(post(format!("?token={token}"), offer.clone()).await.unwrap().status(), 404, "nothing on air");
