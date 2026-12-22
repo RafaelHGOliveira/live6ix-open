@@ -26,15 +26,17 @@ function landing(cwd, head) {
   return { tree, suites: suitesFor(git(cwd, 'rev-parse', '--show-toplevel'), changed) };
 }
 
-const CI = '.github/workflows/ci.yml';
+const CI = ':/.github/workflows/ci.yml'; // from the root, whatever folder `cwd` is
 const JOBS = ['linux', 'windows'];
 
 // Whether both of ci.yml's jobs passed on `tree`, what merging the PR (gh's `isCrossRepository` and
-// `statusCheckRollup`) at `head` puts on main. They ran on the merge with the main of that moment: the same tree
-// only when the head has main's tip in it. A PR from a fork, or one that changes ci.yml, could pass by testing
+// `statusCheckRollup`) at `head` puts on main. They ran on the merge with the main of that moment: that is this
+// tree for sure only when the head has main's tip in it (equal trees alone aren't enough: main may have had a
+// commit then that it took back since). A PR from a fork, or one that changes ci.yml, could pass by testing
 // nothing: those run here.
 export function onGithub(cwd, head, tree, pr) {
   if (!pr || pr.isCrossRepository || git(cwd, 'rev-parse', `${head}^{tree}`) !== tree) return false;
+  if (spawnSync('git', ['merge-base', '--is-ancestor', MAIN, head], { cwd }).status !== 0) return false;
   if (git(cwd, 'diff', '--name-only', MAIN, tree, '--', CI)) return false;
   return JOBS.every((job) => {
     const runs = (pr.statusCheckRollup ?? []).filter((c) => c.workflowName === 'ci' && c.name === job);

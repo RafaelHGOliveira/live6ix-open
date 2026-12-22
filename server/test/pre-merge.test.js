@@ -2,7 +2,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -55,13 +55,28 @@ test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from t
   ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
   // A PR that changes the workflow could have it test nothing.
   mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
-  assert.match(uncovered(repo, commit('.github/workflows/ci.yml', 'jobs: {}\n'), pr(green)), /no suite run/);
-  // Main moved after the jobs ran.
+  const changed = commit('.github/workflows/ci.yml', 'jobs: {}\n');
+  for (const folder of [repo, join(repo, 'scripts')]) assert.match(uncovered(folder, changed, pr(green)), /no suite run/, folder);
+  // Main moved after the jobs ran, then took that back: the same tree lands, but it isn't the one they ran on.
   branch('gh-other');
   commit('b.txt', 'moved\n');
-  git('push', '-q', 'origin', 'HEAD:main');
-  git('fetch', '-q', 'origin');
+  const push = () => { git('push', '-q', 'origin', 'HEAD:main'); git('fetch', '-q', 'origin'); };
+  push();
   assert.match(uncovered(repo, head, pr(green)), /no suite run/);
+  git('revert', '--no-edit', 'HEAD');
+  push();
+  assert.match(uncovered(repo, head, pr(green)), /no suite run/);
+});
+
+test('ci.yml runs every suite pre-merge runs: --check takes its word for them', () => {
+  const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const [linux, windows] = ci.split(/^ {2}windows:$/m);
+  for (const { name, dir, args } of suitesFor('.', ['app/src/lib.rs'])) {
+    const job = dir === '.' && name !== 'pages test' ? linux : windows;
+    const step = job.split('- name: ').find((s) => s.startsWith(`${name}\n`));
+    assert.ok(step?.includes(args.join(' ')), `ci.yml has no step "${name}" running ${args.join(' ')}`);
+    if (dir !== '.') assert.ok(step.includes(`working-directory: ${dir}\n`), name);
+  }
 });
 
 test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {

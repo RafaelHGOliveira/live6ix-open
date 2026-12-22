@@ -5,6 +5,8 @@
 name: ci
 on:
   pull_request:
+    # `edited`: a PR moved to another base is another merge to test.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:

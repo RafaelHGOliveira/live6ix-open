@@ -232,7 +232,7 @@ function putManifest(manifest, version, parent, { query }) {
 }
 
 // The live6ix-open.exe that the app-windows run `run` built, downloaded into `dir` and attested as built by
-// that workflow, on main, from `head`; gh fails, and so does this, when it isn't.
+// that workflow, on main, from `head`; gh fails, and so does this, when it isn't. `dir` is emptied first.
 export function appOfRun(run, dir, head, exec) {
   rmSync(dir, { recursive: true, force: true });
   exec(['run', 'download', String(run), '-R', REPO, '-n', 'live6ix-open-exe', '-D', dir]);
@@ -266,7 +266,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
   if (opts.appRun) {
     head = head ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-    opts = { ...opts, app: appOfRun(opts.appRun, join(work, 'app'), head, exec) };
+    opts = { ...opts, app: appOfRun(opts.appRun, join(work, 'app-run'), head, exec) };
   }
   const app = read(opts.app, '--app');
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);

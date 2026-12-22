@@ -447,9 +447,9 @@ test('--app-run signs the exe of that run only once GitHub attests this commit o
     assert.ok(!existsSync(join(opts.work, MANIFEST)), 'nothing signed');
     calls.length = 0;
     const out = await release(given, { ...env, head: 'c0ffee', exec: gh(true) });
-    const exe = join(opts.work, 'app', 'live6ix-open.exe');
+    const exe = join(opts.work, 'app-run', 'live6ix-open.exe');
     assert.deepEqual(calls, [
-      ['run', 'download', '42', '-R', REPO, '-n', 'live6ix-open-exe', '-D', join(opts.work, 'app')],
+      ['run', 'download', '42', '-R', REPO, '-n', 'live6ix-open-exe', '-D', join(opts.work, 'app-run')],
       ['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', 'c0ffee', '--deny-self-hosted-runners'],
     ]);
     assert.deepEqual(readZip(readFileSync(out.zip)).get('live6ix-open.exe'), app('1.2.3'));

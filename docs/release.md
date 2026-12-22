@@ -100,10 +100,10 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 
    ```powershell
    gh workflow run app-windows.yml -R RafaelHGOliveira/live6ix-open --ref main     # after a new FFmpeg pin: -f ffmpeg_run=<its run id>
-   gh run list -R RafaelHGOliveira/live6ix-open -w app-windows -L 1                # its run id; wait for success
+   gh run list -R RafaelHGOliveira/live6ix-open -w app-windows -e workflow_dispatch -b main -L 1     # its run id; wait for success
    ```
 
-   In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app\` and checks its attestation. The artifact is kept for 7 days.
+   In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app-run\` and checks its attestation. The artifact is kept for 7 days. A dry run can't use it: that exe holds the real key's public half, not a test key's.
 4. **Run the script** from the repo's root:
 
    ```powershell
