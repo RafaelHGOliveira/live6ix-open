@@ -26,7 +26,7 @@ function versionInfo(version) {
 }
 
 // Dummy artifacts as the CI run gives them, and a throwaway key, in a fresh folder.
-function setup({ encrypted } = {}) {
+function setup({ encrypted = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'release test '));
   const { privateKey } = generateKeyPairSync('ed25519');
   const pem = encrypted
@@ -52,7 +52,7 @@ function setup({ encrypted } = {}) {
   const calls = [];
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
-  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
+  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, ask: async () => 'test passphrase', log: () => {} };
   return { dir, opts, env, calls, asked, source, privateKey, app, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -433,12 +433,25 @@ test('an App built with another key (a dry run\'s) is refused before anything is
 });
 
 test('an encrypted key file asks its passphrase', async () => {
-  const { opts, env, done } = setup({ encrypted: true });
+  const { opts, env, done } = setup();
   try {
     const asked = [];
     const out = await release(opts, { ...env, ask: async (prompt) => { asked.push(prompt); return 'test passphrase'; } });
     assert.deepEqual(asked, ['Passphrase of the update key: ']);
     assert.ok(manifestVerifies(readFileSync(out.manifest, 'utf8'), env.appPublicKey));
+  } finally {
+    done();
+  }
+});
+
+test('UPDATE_KEY\'s own key without a passphrase signs nothing; a dry run\'s test key needs none', async () => {
+  const { opts, env, calls, done } = setup({ encrypted: false });
+  try {
+    await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, env), /test-key\.pem has no passphrase.*not signing/);
+    assert.deepEqual(calls, [], 'nothing was fetched');
+    assert.ok(!existsSync(join(opts.work, MANIFEST)));
+    const out = await release(opts, { ...env, shippedKey: 'ab'.repeat(32) });
+    assert.equal(out.dryRun, true);
   } finally {
     done();
   }

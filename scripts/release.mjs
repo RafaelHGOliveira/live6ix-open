@@ -19,7 +19,8 @@
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless every file in it has the hash it was checked
 //     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
-//     --key, a local PEM file (encrypted: its passphrase is asked on the terminal). The key's public
+//     --key, a local PEM file (encrypted: its passphrase is asked on the terminal; UPDATE_KEY's own is
+//     refused without one, a dry run's test key isn't). The key's public
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
 //     for the build of a dry run), and the --app exe must hold it, as the hex string update.rs
 //     decodes at launch. The key is never copied, printed or sent anywhere.
@@ -164,11 +165,12 @@ function askPassphrase(prompt) {
   });
 }
 
+const encrypted = (pem) => pem.includes('ENCRYPTED');
+
 // The private key of the local PEM file `path`.
 export async function loadKey(path, ask = askPassphrase) {
   const pem = read(path, '--key');
-  const encrypted = pem.includes('ENCRYPTED');
-  const key = createPrivateKey(encrypted ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
+  const key = createPrivateKey(encrypted(pem) ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error(`--key is a ${key.asymmetricKeyType} key, not Ed25519`);
   return key;
 }
@@ -254,6 +256,8 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
   // A test key: a dry run, whose draft is the only thing that goes up.
   const dryRun = have !== (shippedKey ?? appKey({}));
+  // The real key in the clear: whoever copies the file can sign an update that every App installs.
+  if (!dryRun && !encrypted(read(opts.key, '--key'))) throw new Error(`${opts.key} has no passphrase: give it one first (docs/release.md, "Storing it"): not signing`);
   if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
   // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
   if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: build the App as 0.0.1 (docs/release.md, the dry run), or add --no-upload`);
