@@ -15,6 +15,7 @@ use super::Ports;
 use super::router::{self, FIREWALL_SERVICES, Igd, WAN_SERVICES};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 /// How the mappings are named on the router's page.
@@ -35,6 +36,24 @@ pub(super) struct Gateways {
     pub lan: Ipv4Addr,
     pub wait: Duration,
     pub lease: Duration,
+    /// True once the module quits.
+    pub quit: watch::Receiver<bool>,
+}
+
+impl Gateways {
+    fn quitting(&self) -> bool {
+        *self.quit.borrow()
+    }
+
+    /// `Igd::find`, given up at once when the module quits: it maps nothing, so nothing is left behind.
+    /// A mapping request isn't cut short (its grant would be lost), but no other follows it.
+    async fn find(&self, services: &[&str]) -> Option<Igd> {
+        let mut quit = self.quit.clone();
+        tokio::select! {
+            igd = Igd::find(self.ssdp, self.wait, services) => igd,
+            _ = quit.wait_for(|q| *q) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +108,17 @@ struct Grant {
     id: String,
 }
 
+/// What asking for the mappings again gave (`Held::renew`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Renewal {
+    /// Every one is held, on the address and the port the link carries.
+    Same,
+    /// The router maps on another public address or port now: the link leads nowhere.
+    Moved,
+    /// The router refused one or didn't answer: the mappings may still hold.
+    Failed,
+}
+
 /// The mappings (or pinholes) held: TCP and UDP, for the whole Live.
 pub(super) struct Held {
     way: Way,
@@ -102,7 +132,7 @@ pub(super) struct Held {
 /// granted both on `public`, the address STUN sees.
 pub(super) async fn map(g: &Gateways, ports: Ports, public: Ipv4Addr) -> Option<Held> {
     let public = IpAddr::V4(public);
-    if let Some(igd) = Igd::find(g.ssdp, g.wait, &WAN_SERVICES).await
+    if let Some(igd) = g.find(&WAN_SERVICES).await
         && let Some(held) = try_way(g, Way::Upnp(igd), ports, public).await
     {
         return Some(held);
@@ -116,7 +146,7 @@ pub(super) async fn map(g: &Gateways, ports: Ports, public: Ipv4Addr) -> Option<
 /// Opens inbound pinholes for `ports` on `ipv6`, trying UPnP IGDv2, then PCP over IPv6; none when
 /// the router has neither or refused one of the two.
 pub(super) async fn pinhole(g: &Gateways, ports: Ports, ipv6: Ipv6Addr) -> Option<Held> {
-    if let Some(igd) = Igd::find(g.ssdp, g.wait, &FIREWALL_SERVICES).await
+    if let Some(igd) = g.find(&FIREWALL_SERVICES).await
         && let Some(held) = try_way(g, Way::Pinhole(igd, ipv6), ports, IpAddr::V6(ipv6)).await
     {
         return Some(held);
@@ -125,9 +155,12 @@ pub(super) async fn pinhole(g: &Gateways, ports: Ports, ipv6: Ipv6Addr) -> Optio
 }
 
 async fn try_way(g: &Gateways, way: Way, ports: Ports, public: IpAddr) -> Option<Held> {
+    if g.quitting() {
+        return None;
+    }
     let (tcp, address) = way.add(g, Transport::Tcp, ports.network, None).await?;
     let mut held = Held { way, tcp, udp: None, public, renew_at: None };
-    if address != Some(public) || !held.map_udp(g, ports.udp).await {
+    if g.quitting() || address != Some(public) || !held.map_udp(g, ports.udp).await {
         held.remove(g).await;
         return None;
     }
@@ -154,19 +187,23 @@ impl Held {
         self.renew_at = shortest.map(|l| Instant::now() + Duration::from_secs(l as u64) / 2);
     }
 
-    /// Asks for every lease again; false when the router refused one (the caller removes them).
-    pub async fn renew(&mut self, g: &Gateways) -> bool {
+    /// Asks for every mapping again, the permanent ones too: a router that restarted forgot them. Nothing
+    /// is removed here, so a router that is silent for a moment cuts nobody.
+    pub async fn renew(&mut self, g: &Gateways) -> Renewal {
         for grant in [Some(&mut self.tcp), self.udp.as_mut()].into_iter().flatten() {
-            if grant.lifetime == 0 {
-                continue;
+            let Some((again, on)) = self.way.add(g, grant.transport, grant.port, Some(&*grant)).await else { return Renewal::Failed };
+            if on.is_some_and(|on| on.is_unspecified()) {
+                // A router whose own connection is down names no address: not another one.
+                return Renewal::Failed;
             }
-            match self.way.add(g, grant.transport, grant.port, Some(&*grant)).await {
-                Some((again, _)) if again.external == grant.external => *grant = again,
-                _ => return false,
+            let moved = again.external != grant.external || on.is_some_and(|on| on != self.public);
+            *grant = again;
+            if moved {
+                return Renewal::Moved;
             }
         }
         self.schedule();
-        true
+        Renewal::Same
     }
 
     /// The media hub's UDP port mapped, on the same port; false when the router refused it or gave
