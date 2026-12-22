@@ -107,6 +107,7 @@ impl Link {
         }
         match out {
             Out::Text(text) => self.send(rtc, &text),
+            Out::Ping => {} // ICE keeps this one's life
             Out::Behind => self.close(rtc, network::BUSY),
             Out::Removed(banned) => {
                 self.send(rtc, &serde_json::json!({ "type": "removed", "banned": banned }).to_string());

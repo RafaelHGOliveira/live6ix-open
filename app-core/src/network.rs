@@ -103,6 +103,9 @@ const CONNECTIONS_PER_IP: usize = 160;
 /// next message to it failed.
 const PING: Duration = Duration::from_secs(20);
 const SILENT: Duration = Duration::from_secs(50);
+/// How long a socket has to answer when its own browser asks to come in and the Live is full
+/// (`Shared::make_room`).
+const PROBE: Duration = Duration::from_secs(3);
 
 /// The listener's waits and limits: the App's (`default`), or a test's shorter ones.
 #[derive(Debug, Clone, Copy)]
@@ -113,11 +116,12 @@ struct Limits {
     per_ip: usize,
     ping: Duration,
     silent: Duration,
+    probe: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP, ping: PING, silent: SILENT }
+        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP, ping: PING, silent: SILENT, probe: PROBE }
     }
 }
 
@@ -190,8 +194,10 @@ struct Socket {
     browser: Option<String>,
     /// What its WHEP offers carry (`hello_ok.token`).
     token: String,
-    /// Kicked or banned: out of the room now, while its socket closes.
+    /// Kicked, banned or replaced by its own browser: out of the room now, while its socket closes.
     removed: bool,
+    /// When something last came from it; none for a data channel, which isn't pinged.
+    heard: Option<Instant>,
 }
 
 impl Socket {
@@ -207,6 +213,8 @@ impl Socket {
 /// What the room sends one Viewer, whichever its transport.
 pub(crate) enum Out {
     Text(String),
+    /// A ping now, out of its turn: the Viewer socket only.
+    Ping,
     /// Its queue overflowed: it closes with `BUSY`.
     Behind,
     /// The Live ends: `ended`, then the socket closes.
@@ -526,8 +534,42 @@ impl Shared {
         }
         hub.next += 1;
         let id = hub.next;
-        hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false });
+        hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false, heard: None });
         Ok(id)
+    }
+
+    /// Something came from the Viewer socket `id`.
+    fn alive(&self, id: u64) {
+        if let Some(socket) = self.hub.lock().unwrap().sockets.iter_mut().find(|socket| socket.id == id) {
+            socket.heard = Some(Instant::now());
+        }
+    }
+
+    /// In a full Live, the place of a dead socket of this very browser: a page that changed network
+    /// comes back within a second or two, while the socket it left still counts, and `FULL` is final
+    /// to it. Its sockets are pinged now, and one that says nothing within `Limits::probe` leaves the
+    /// room. A tab that is there answers and keeps its place, however quiet it was. True: worth asking
+    /// to join again.
+    async fn make_room(&self, browser: Option<&str>) -> bool {
+        let Some(browser) = browser else { return false };
+        let since = Instant::now();
+        let mut asked = Vec::new();
+        for socket in self.hub.lock().unwrap().sockets.iter_mut().filter(|s| !s.removed && s.heard.is_some() && s.browser.as_deref() == Some(browser)) {
+            socket.send(Out::Ping);
+            asked.push(socket.id);
+        }
+        if asked.is_empty() {
+            return false;
+        }
+        tokio::time::sleep(self.limits.probe).await;
+        let mut hub = self.hub.lock().unwrap();
+        let Some(dead) = hub.sockets.iter_mut().find(|s| !s.removed && asked.contains(&s.id) && s.heard.is_some_and(|at| at < since)) else {
+            // It may have left by itself meanwhile.
+            return asked.iter().any(|id| !hub.sockets.iter().any(|s| s.id == *id && !s.removed));
+        };
+        (dead.removed, dead.out) = (true, None);
+        self.changed(&mut hub);
+        true
     }
 
     fn leave(self: &Arc<Shared>, id: u64) {
@@ -867,11 +909,17 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         return;
     };
     let (out_tx, mut out) = mpsc::channel(QUEUE);
-    let id = match shared.join(out_tx, ip, browser) {
+    let mut joined = shared.join(out_tx.clone(), ip, browser.clone());
+    if matches!(joined, Err(Refused::Full)) && shared.make_room(browser.as_deref()).await {
+        joined = shared.join(out_tx.clone(), ip, browser);
+    }
+    drop(out_tx);
+    let id = match joined {
         Ok(id) => id,
         Err(Refused::Banned) => return remove(&mut ws, true).await,
         Err(Refused::Full) => return close(&mut ws, FULL).await,
     };
+    shared.alive(id);
     let (mut sink, mut stream) = ws.split();
     // Apart, so a peer that takes nothing in (its network gone, or not reading) still runs out of time.
     let writes = async {
@@ -879,14 +927,14 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         loop {
             let next = tokio::select! {
                 next = out.recv() => next,
-                _ = ping.tick() => {
+                _ = ping.tick() => Some(Out::Ping),
+            };
+            match next {
+                Some(Out::Ping) => {
                     if sink.send(Message::Ping(Bytes::new())).await.is_err() {
                         break;
                     }
-                    continue;
                 }
-            };
-            match next {
                 Some(Out::Text(text)) => {
                     if sink.send(Message::Text(text.into())).await.is_err() {
                         break;
@@ -912,6 +960,7 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
     let reads = async {
         // Anything counts as life, the browser's own answer to a ping first of all.
         while let Ok(Some(Ok(message))) = tokio::time::timeout(shared.limits.silent, stream.next()).await {
+            shared.alive(id);
             match message {
                 Message::Text(text) if !shared.take(id, &text) => return true,
                 Message::Close(_) => break,
@@ -1360,6 +1409,34 @@ mod tests {
         send(&mut stuck, &fixture("playback")).await;
         let left = async { while !matches!(commands.recv().await, Some(Command::Room(room)) if room.is_empty()) {} };
         tokio::time::timeout(Duration::from_secs(10), left).await.expect("out of the room");
+    }
+
+    #[tokio::test]
+    async fn a_page_back_from_another_network_takes_its_dead_socket_s_place_in_a_full_live_and_no_one_else_s() {
+        let (_events, from_session) = mpsc::unbounded_channel();
+        let (to_session, _commands) = mpsc::unbounded_channel();
+        let network = Network::limited(0, from_session, to_session, Limits { probe: Duration::from_millis(1000), ..Limits::default() }).await.unwrap();
+        let hello = async |mark: &str| {
+            let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
+            send(&mut ws, &serde_json::json!({ "type": "hello", "role": "viewer", "browser": mark }).to_string()).await;
+            ws
+        };
+        // Never read again: nothing answers its pings, as from the network the page left.
+        let mut dead = hello("mine").await;
+        assert_eq!(next(&mut dead).await["type"], "hello_ok");
+        // The others read on and say nothing, as tabs waiting for the Stream do.
+        for n in 1..MAX_VIEWERS {
+            let mut ws = hello(&format!("other-{n}")).await;
+            assert_eq!(next(&mut ws).await["type"], "hello_ok");
+            tokio::spawn(async move { while let Some(Ok(_)) = ws.next().await {} });
+        }
+        assert_eq!(next(&mut hello("stranger").await).await, serde_json::json!({ "close": FULL }), "full for anyone else, at once");
+        assert_eq!(next(&mut hello("other-1").await).await, serde_json::json!({ "close": FULL }), "a second tab of a browser whose first is there");
+        let mut back = hello("mine").await;
+        assert_eq!(next(&mut back).await["type"], "hello_ok", "its own place");
+        assert_eq!(network.shared.hub.lock().unwrap().sockets.iter().filter(|s| !s.removed).count(), MAX_VIEWERS);
+        tokio::spawn(async move { while let Some(Ok(_)) = back.next().await {} });
+        assert_eq!(next(&mut hello("mine").await).await, serde_json::json!({ "close": FULL }), "and it holds it");
     }
 
     #[tokio::test]
