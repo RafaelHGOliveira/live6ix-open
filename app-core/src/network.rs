@@ -76,6 +76,8 @@ pub(crate) const REMOVED: u16 = 4403;
 pub(crate) const FULL: u16 = 4429;
 /// How long `end` waits for the Viewers to get their `ended`.
 const END_WAIT: Duration = Duration::from_secs(1);
+/// How long a page has to close its side after the App's last message, within `END_WAIT`.
+const LAST_WORD_WAIT: Duration = Duration::from_millis(500);
 /// How long a tab's WHEP sessions go on with no Viewer socket: the page keeps the video through a
 /// reconnection (its waits are 1, 2, 4 and 8 s), but someone in no list, whom no Kick shows, isn't
 /// left watching.
@@ -88,6 +90,11 @@ const REQUEST_WAIT: Duration = Duration::from_secs(15);
 /// a browser opens 6 for the page's files, beside the Viewer socket.
 const CONNECTIONS: usize = 640;
 const CONNECTIONS_PER_IP: usize = 160;
+/// How often a Viewer socket is pinged (the browser answers by itself), and how long one may give no
+/// sign of life: a laptop that went to sleep would otherwise stay in the room, watching, until the
+/// next message to it failed.
+const PING: Duration = Duration::from_secs(20);
+const SILENT: Duration = Duration::from_secs(50);
 
 /// The listener's waits and limits: the App's (`default`), or a test's shorter ones.
 #[derive(Debug, Clone, Copy)]
@@ -96,11 +103,13 @@ struct Limits {
     request: Duration,
     connections: usize,
     per_ip: usize,
+    ping: Duration,
+    silent: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP }
+        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP, ping: PING, silent: SILENT }
     }
 }
 
@@ -829,9 +838,20 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         Err(Refused::Full) => return close(&mut ws, FULL).await,
     };
     let (mut sink, mut stream) = ws.split();
-    loop {
-        tokio::select! {
-            next = out.recv() => match next {
+    // Apart, so a peer that takes nothing in (its network gone, or not reading) still runs out of time.
+    let writes = async {
+        let mut ping = tokio::time::interval_at(Instant::now() + shared.limits.ping, shared.limits.ping);
+        loop {
+            let next = tokio::select! {
+                next = out.recv() => next,
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            match next {
                 Some(Out::Text(text)) => {
                     if sink.send(Message::Text(text.into())).await.is_err() {
                         break;
@@ -846,13 +866,27 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
                     close(&mut sink, 1000).await;
                     break;
                 }
-            },
-            message = stream.next() => match message {
-                Some(Ok(Message::Text(text))) => shared.take(id, &text),
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
-            },
+            }
         }
+    };
+    let reads = async {
+        // Anything counts as life, the browser's own answer to a ping first of all.
+        while let Ok(Some(Ok(message))) = tokio::time::timeout(shared.limits.silent, stream.next()).await {
+            match message {
+                Message::Text(text) => shared.take(id, &text),
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let last_word = tokio::select! {
+        _ = writes => true,
+        _ = reads => false,
+    };
+    if last_word {
+        // Until the page closes too: with something of its own on the way (a report, the answer to a
+        // ping), closing first would reset the connection and lose the `ended` or `removed` just sent.
+        let _ = tokio::time::timeout(LAST_WORD_WAIT, async { while let Some(Ok(_)) = stream.next().await {} }).await;
     }
     shared.leave(id);
 }
@@ -1226,6 +1260,33 @@ mod tests {
         for at in [IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
             assert!(closes(&mut raw(&network, at).await, quick).await, "{at}: one total over both listeners");
         }
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_gives_no_sign_of_life_leaves_the_room_and_one_that_only_answers_pings_stays() {
+        let (_events, from_session) = mpsc::unbounded_channel();
+        let (to_session, mut commands) = mpsc::unbounded_channel();
+        let network = Network::limited(0, from_session, to_session, Limits { ping: Duration::from_millis(200), silent: Duration::from_millis(1000), ..Limits::default() }).await.unwrap();
+        // Read on, as a browser does: tungstenite answers the pings as it reads.
+        let mut quiet = connect(&network, Ipv4Addr::LOCALHOST).await;
+        send(&mut quiet, &fixture("hello-viewer")).await;
+        send(&mut quiet, &fixture("capabilities")).await;
+        let reading = tokio::spawn(async move { while let Some(Ok(_)) = quiet.next().await {} });
+        // Never read: no answer ever goes, as from a network that is gone.
+        let mut gone = connect(&network, Ipv4Addr::LOCALHOST).await;
+        send(&mut gone, &fixture("hello-viewer")).await;
+        send(&mut gone, &fixture("capabilities").replace("1b9d6bcd", "7c0e2f4a").replace("Dalua", "gone")).await;
+        let mut rooms = Vec::new();
+        while rooms.last() != Some(&1) || rooms.len() < 3 {
+            if let Command::Room(room) = tokio::time::timeout(Duration::from_secs(10), commands.recv()).await.expect("the one that is gone leaves").unwrap() {
+                rooms.push(room.len());
+                assert!(room.iter().any(|d| d.name == "Dalua"), "never the one that answers");
+            }
+        }
+        assert_eq!(rooms, [1, 2, 1]);
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        assert!(commands.try_recv().is_err() && !reading.is_finished(), "and it stays, with nothing to say");
+        drop(gone);
     }
 
     /// A listener with these limits and a hub streaming H.264 on loopback, FFmpeg's part played here.
