@@ -295,6 +295,39 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The hold ends between the two calls, by no thread and no clock, and the `.tmp` has a time of long
+    /// ago, which one written again would not.
+    #[test]
+    fn the_tmp_of_a_try_that_failed_is_the_file_the_next_one_puts_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("held tmp");
+        let (_, bytes, sha256) = payload(300_000);
+        let (tmp, target) = (dir.join("ffmpeg.exe.1.0.tmp"), dir.join("ffmpeg.exe"));
+        // Written whole and still held: anyone can read it, nobody can rename or remove it.
+        let share_read = 1; // FILE_SHARE_READ
+        let mut held = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(share_read).open(&tmp).unwrap();
+        held.write_all(&bytes).unwrap();
+        held.set_modified(std::time::SystemTime::now() - 2 * STALE).unwrap();
+        let written = std::fs::metadata(&tmp).unwrap().modified().unwrap();
+        assert!(place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256).is_err(), "the .tmp isn't held");
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe.1.0.tmp"]);
+        drop(held);
+        let mut placed = place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256);
+        // This PC's own antivirus may be reading it by now.
+        for _ in 0..50 {
+            if placed.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            placed = place(&dir, "ffmpeg.exe", &tmp, &bytes, &sha256);
+        }
+        assert_eq!(placed, Ok(()));
+        assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), written, "written again");
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(leftovers(&dir), ["ffmpeg.exe"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn concurrent_unpacks_all_end_with_the_same_file_in_place() {
         let dir = folder("concurrent");
