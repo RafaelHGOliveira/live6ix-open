@@ -12,7 +12,7 @@
 //! repacketizing, so nothing depends on its H.265 and AV1 packetizers, and sends each packet when
 //! it is written; its pacer, in the spike (#74), held every Viewer at 7 to 8 fps on a 10 Mbps
 //! stream. A Viewer starts at the next keyframe start; its joining, a PLI and a FIR ask FFmpeg for
-//! one (`keyframe`, `Command::Keyframe`), at most one a second.
+//! one (`keyframe`, `Command::Keyframe`), at most one a second, and fewer for a Viewer that keeps asking.
 //!
 //! Every peer has a host candidate on each LAN address (`Settings::local`); the Mapped or IPv6
 //! path's public address (`Settings::public`) and what STUN saw from this port come as
