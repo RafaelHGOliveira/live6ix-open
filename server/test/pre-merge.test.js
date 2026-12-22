@@ -1,0 +1,107 @@
+// scripts/pre-merge.mjs on a throwaway repo and its origin, with a stand-in scripts/suites.mjs.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { suitesFor } from '../../scripts/suites.mjs';
+
+const dir = mkdtempSync(join(tmpdir(), 'pre-merge-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const repo = join(dir, 'repo');
+// A git hook (pre-push) exports GIT_DIR and the like: this repo is its own.
+for (const name of Object.keys(process.env)) if (/^GIT_/.test(name)) delete process.env[name];
+const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const commit = (file, body) => { writeFileSync(join(repo, file), body); git('add', '-A'); git('commit', '-qm', file); return git('rev-parse', 'HEAD'); };
+
+mkdirSync(join(repo, 'scripts'), { recursive: true });
+execFileSync('git', ['init', '-q', '--bare', join(dir, 'origin.git')]);
+git('init', '-q', '-b', 'main');
+git('remote', 'add', 'origin', join(dir, 'origin.git'));
+const script = join(repo, 'scripts', 'pre-merge.mjs');
+copyFileSync(fileURLToPath(new URL('../../scripts/pre-merge.mjs', import.meta.url)), script);
+// A suite due for .js files; it fails while the checkout has a `broken` line in one.
+writeFileSync(join(repo, 'scripts', 'suites.mjs'), `
+import { readFileSync } from 'node:fs';
+export const suitesFor = (root, changed) => changed.filter((f) => f.endsWith('.js')).map((name) => ({ name }));
+export const runSuites = (root, suites) => suites.some((s) => readFileSync(root + '/' + s.name, 'utf8').includes('broken')) ? 'js failed' : null;
+`);
+commit('a.txt', 'one\n');
+git('push', '-q', 'origin', 'main');
+const { runAndRecord, uncovered } = await import(pathToFileURL(script));
+const run = () => runAndRecord(repo, () => {});
+const branch = (name) => git('switch', '-q', '-C', name, 'origin/main');
+
+test('a merge is covered once its own tree passed, and not before', () => {
+  branch('one');
+  const head = commit('x.js', 'fine\n');
+  assert.match(uncovered(repo, head), /no suite run is recorded.*x\.js/);
+  assert.equal(run(), null);
+  assert.equal(uncovered(repo, head), null);
+  assert.match(uncovered(repo, commit('x.js', 'another\n')), /no suite run/);
+});
+
+test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {
+  branch('two');
+  const bad = commit('y.js', 'broken\n');
+  assert.equal(run(), 'js failed');
+  assert.match(uncovered(repo, bad), /no suite run/);
+  const head = commit('y.js', 'fine\n');
+  writeFileSync(join(repo, 'y.js'), 'edited\n');
+  assert.match(run(), /uncommitted changes/);
+  git('checkout', '-q', '--', 'y.js');
+  writeFileSync(join(repo, 'stray.log'), 'x');
+  assert.match(run(), /untracked files/);
+  rmSync(join(repo, 'stray.log'));
+  assert.match(uncovered(repo, head), /no suite run/);
+  // Only its line endings: no edit.
+  writeFileSync(join(repo, 'y.js'), 'fine\r\n');
+  assert.equal(run(), null);
+  git('checkout', '-q', '--', 'y.js');
+});
+
+test('once main moves, the merge is covered again only after main is merged in and the suites rerun', () => {
+  branch('three');
+  const head = commit('z.js', 'fine\n');
+  assert.equal(run(), null);
+  branch('other');
+  commit('a.txt', 'two\n');
+  git('push', '-q', 'origin', 'HEAD:main');
+  git('fetch', '-q', 'origin');
+  assert.match(uncovered(repo, head), /no suite run/);
+  git('switch', '-q', 'three');
+  assert.match(run(), /behind origin\/main/);
+  git('merge', '-q', '--no-edit', 'origin/main');
+  assert.equal(run(), null);
+  assert.equal(uncovered(repo, git('rev-parse', 'HEAD')), null);
+});
+
+test('a change with no suite needs no run, and a conflict is left to GitHub', () => {
+  branch('four');
+  assert.equal(uncovered(repo, commit('notes.txt', 'x\n')), null);
+  branch('five');
+  const head = commit('a.txt', 'mine\n');
+  branch('six');
+  commit('a.txt', 'theirs\n');
+  git('push', '-q', 'origin', 'HEAD:main');
+  git('fetch', '-q', 'origin');
+  assert.equal(uncovered(repo, head), null);
+  git('switch', '-q', 'five');
+  assert.match(run(), /conflicts with origin\/main/);
+});
+
+test('the command says why on stderr and exits 1', () => {
+  branch('seven');
+  commit('w.js', 'broken\n');
+  const r = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /pre-merge: js failed/);
+});
+
+test('the Rust suites run for whatever a crate builds in or reads, and for a folder nobody listed', () => {
+  const names = (...changed) => suitesFor('.', changed).map((s) => s.name).filter((n) => n.startsWith('app-core'));
+  for (const f of ['app-core/src/lib.rs', 'app/Cargo.lock', 'server/public/page.js', 'docs/protocol/state.json', 'README.md', 'new/file.txt']) assert.equal(names(f).length, 2, f);
+  for (const f of ['docs/release.md', 'scripts/release.mjs', 'server/test/release.test.js', 'AGENTS.md', '.github/workflows/cla.yml']) assert.equal(names(f).length, 0, f);
+});
