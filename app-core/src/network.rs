@@ -20,7 +20,7 @@
 use crate::control::{Command, Event};
 use crate::door::{self, Door, Guests, Peer};
 use crate::media::{self, Handle};
-use crate::local::{base32, close, not_found, random_bytes, same_secret, static_file_response, FILES};
+use crate::local::{base32, close, not_found, policy, random_bytes, same_secret, static_file_response, FILES};
 use crate::protocol::{self, StreamState};
 use crate::reports::Report;
 use crate::room::{self, ChatEntry, Declared, PublicBan, RateLimit, ToRoom};
@@ -786,7 +786,7 @@ fn cut_sessions(media: Option<&Handle>, sessions: Vec<String>) {
     }
 }
 
-async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<String>) -> Response {
+async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<String>, request: HeaderMap) -> Response {
     let Some((_, bytes)) = FILES.iter().find(|(name, _)| *name == "index.html").filter(|_| shared.ours(&secret)) else { return not_found() };
     // The page's files under the secret too: page.js imports the rest relative to itself.
     let html = String::from_utf8_lossy(bytes).replace("\"/static/", &format!("\"/{}/static/", shared.secret));
@@ -797,7 +797,7 @@ async fn viewer_page(State(shared): State<Arc<Shared>>, Path(secret): Path<Strin
         // The secret is in the path: no other site ever sees it.
         (header::REFERRER_POLICY, "no-referrer"),
     ];
-    (headers, html).into_response()
+    (headers, [(header::CONTENT_SECURITY_POLICY, policy(&request))], html).into_response()
 }
 
 async fn static_file(State(shared): State<Arc<Shared>>, Path((secret, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
@@ -1067,6 +1067,10 @@ mod tests {
         }
         let page = http.get(format!("{base}/{secret}")).send().await.unwrap();
         assert_eq!((page.status().as_u16(), page.headers()["referrer-policy"].to_str().unwrap()), (200, "no-referrer"));
+        let policy = page.headers()["content-security-policy"].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'; script-src 'self'; ") && policy.contains(&format!("connect-src 'self' ws://127.0.0.1:{}; ", network.port())), "{policy}");
+        let odd = http.get(format!("{base}/{secret}")).header("Host", "x; script-src *").send().await.unwrap();
+        assert!(!odd.headers()["content-security-policy"].to_str().unwrap().contains('*'), "nothing of a made-up Host");
         let html = page.text().await.unwrap();
         assert!(html.contains(&format!(r#"<script type="module" src="/{secret}/static/page.js">"#)) && !html.contains("\"/static/"), "the files under the secret");
         let script = http.get(format!("{base}/{secret}/static/page.js")).send().await.unwrap();

@@ -314,6 +314,9 @@ test('the Rendezvous page builds as a static site with every file it needs, all 
     const html = readFileSync(join(out, 'index.html'), 'utf8');
     assert.match(html, /<html lang="en" data-rendezvous>/, 'page.js takes the fragment');
     assert.match(html, /<meta name="referrer" content="no-referrer">/);
+    const policy = (text) => text.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)?.[1] ?? '';
+    assert.match(policy(html), /default-src 'none'; script-src 'self'; .*connect-src 'self' ws:\/\/127\.0\.0\.1:7000; /, 'the relays it was built with');
+    assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<link') && html.indexOf('Content-Security-Policy') < html.indexOf('<script'), 'before what it rules');
     assert.ok(existsSync(join(out, '.nojekyll')));
     const refs = references(html);
     assert.ok(refs.includes('static/page.js') && refs.includes('static/style.css'), refs.join(' '));
@@ -337,11 +340,22 @@ test('the Rendezvous page builds as a static site with every file it needs, all 
     assert.deepEqual(readdirSync(join(out, 'static')).sort(), public_.sort(), 'every file of the Viewer page');
     assert.deepEqual(JSON.parse(readFileSync(join(out, 'static', 'rendezvous.json'), 'utf8')).relays, ['ws://127.0.0.1:7000/'], 'the e2e\'s local relay');
     build(out);
+    const builtIn = JSON.parse(readFileSync(new URL('../public/rendezvous.json', import.meta.url), 'utf8')).relays;
+    assert.ok(policy(readFileSync(join(out, 'index.html'), 'utf8')).includes(`connect-src 'self' ${builtIn.join(' ')};`), 'every built-in relay');
     assert.deepEqual(JSON.parse(readFileSync(join(out, 'static', 'rendezvous.json'), 'utf8')), JSON.parse(readFileSync(new URL('../public/rendezvous.json', import.meta.url), 'utf8')), 'the published page: the built-in relays, the App\'s');
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
   assert.throws(() => rendezvousHtml('<html>'), /no <html lang="en">/);
+});
+
+test('nothing in the page is inline: its Content-Security-Policy refuses it', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const inline of [/<[^>]+\sstyle=/, /<style\b/, /<script(?![^>]*\ssrc=)/, /<[^>]+\son\w+=/, /(?:src|href)="(?:https?:|\/\/|javascript:)/]) assert.ok(!html.split('\n').some((line) => inline.test(line) && !/<a\b[^>]*href="https:/.test(line)), `${inline}`);
+  for (const name of readdirSync(new URL('../public/', import.meta.url)).filter((n) => n.endsWith('.js'))) {
+    const js = readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8');
+    assert.ok(!/setAttribute\(\s*['"]style|\.cssText|\beval\(|new Function|createObjectURL/.test(js), name);
+  }
 });
 
 test('the built-in relays: at least three public ones, and the Rendezvous page on this repo\'s GitHub Pages', () => {

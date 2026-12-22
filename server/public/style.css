@@ -37,6 +37,7 @@ h1, h2 { margin: 0; line-height: 1.2; }
 h1 { font-size: 1.375rem; font-weight: 650; }
 h2 { font-size: 1rem; font-weight: 650; color: var(--text); }
 .num { font-variant-numeric: tabular-nums; }
+.symbols { position: absolute; } /* the icons' definitions; no style="" in the page: its policy refuses one */
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ------------------------------------------------------------ video */

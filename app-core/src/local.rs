@@ -403,7 +403,20 @@ async fn host_page(State(shared): State<Arc<Shared>>, Path(page): Path<String>, 
     if !shared.addressed(&headers) || page != shared.page {
         return not_found();
     }
-    file("index.html", &[(header::X_FRAME_OPTIONS, "DENY"), (header::REFERRER_POLICY, "no-referrer")])
+    let mut page = file("index.html", &[(header::X_FRAME_OPTIONS, "DENY"), (header::REFERRER_POLICY, "no-referrer")]);
+    page.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy(&headers));
+    page
+}
+
+/// The Host and Viewer page's Content-Security-Policy: only the App's own files and sockets, whatever a
+/// Viewer's name or chat ever got into the page. `data:` is the Host page's thumbnail. The socket's
+/// address is named too, from the request's `Host`: older Safari doesn't count `ws:` as `'self'`. An
+/// IPv6 address can't be written in a policy, so there `'self'` is all.
+pub(crate) fn policy(request: &HeaderMap) -> HeaderValue {
+    let host = request.get(header::HOST).and_then(|h| h.to_str().ok()).filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)));
+    let socket = host.map(|h| format!(" ws://{h}")).unwrap_or_default();
+    let policy = format!("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'{socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    HeaderValue::from_str(&policy).expect("plain ASCII")
 }
 
 async fn static_file(State(shared): State<Arc<Shared>>, Path(name): Path<String>, headers: HeaderMap) -> Response {
@@ -579,6 +592,7 @@ mod tests {
         let (status, text) = get(local.addr(), &format!("/{page}"), &host).await;
         assert_eq!(status, 200);
         assert!(text.contains("text/html") && text.contains(r#"<script type="module" src="/static/page.js">"#), "{}", &text[..300.min(text.len())]);
+        assert!(text.contains(&format!("content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://{host}; ")), "{}", &text[..600.min(text.len())]);
         let (status, text) = get(local.addr(), "/static/page.js", &host).await;
         assert!(status == 200 && text.contains("text/javascript"));
         assert_eq!(get(local.addr(), "/abcdefghij", &host).await.0, 404, "another page's name");
