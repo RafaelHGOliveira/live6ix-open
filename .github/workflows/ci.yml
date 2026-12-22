@@ -1,9 +1,12 @@
-# The suites that run on Linux, on every pull request and push to main (issue #91): the Sandcastle loop's
-# (SUITE in .sandcastle/main.mts) but its own test. The Windows App's (app/) run only on a Windows PC,
-# through scripts/pre-merge.mjs. It reads no secret.
+# The suites, on every pull request and push to main (issue #91): on Linux the Sandcastle loop's (SUITE in
+# .sandcastle/main.mts) but its own test, on Windows the ones scripts/pre-merge.mjs runs there, the App's
+# (app/) included. `pre-merge.mjs --check` takes both jobs' success for a run of its own. The e2e in
+# app/tests/ need a GPU and a screen: they stay on a PC. It reads no secret.
 name: ci
 on:
   pull_request:
+    # `edited`: a PR moved to another base is another merge to test.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:
@@ -40,3 +43,34 @@ jobs:
       - name: app-core test
         run: cargo test --locked
         working-directory: app-core
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      # The files as they are in git: the runner's git would give them CRLF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            app-core/target
+            app/target
+          key: ci-${{ runner.os }}-${{ hashFiles('app-core/Cargo.lock', 'app/Cargo.lock') }}
+      - name: pages test
+        run: node --test server/test/*.test.js
+      - name: app-core clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: app-core
+      - name: app-core test
+        run: cargo test --locked
+        working-directory: app-core
+      - name: app clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: app
+      - name: app test
+        run: cargo test --locked
+        working-directory: app

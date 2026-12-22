@@ -1,0 +1,136 @@
+# The release build of the Windows App, live6ix-open.exe, with the pinned ffmpeg.exe inside it
+# (docs/release.md, step 3). By hand, on main; it publishes and signs nothing: Rafael's PC takes the
+# artifact, checks where it came from, and signs the release there.
+#   live6ix-open-exe: live6ix-open.exe, kept 7 days
+# On main the exe gets a build provenance attestation: GitHub's signed word that this workflow built
+# it from that commit, which the release procedure asks for. A pull request that changes this file or
+# app/build.rs runs the build too, to try it, and gets none.
+# Three jobs, each on a machine of its own:
+#   ffmpeg  gets the pinned ffmpeg.exe out of the latest release's App, which unpacks it. That App is a
+#           program from outside the commit, so it never runs where the new one is built. After a new
+#           FFmpeg build is pinned, no release carries it yet: give that build's run.
+#   build   takes those two files only, and only with the hashes it expects.
+#   attest  alone may attest: the build runs its crates' own code.
+name: app-windows
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_run:
+        description: ffmpeg-windows run id, when the latest release doesn't carry the pinned ffmpeg.exe
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - .github/workflows/app-windows.yml
+      - app/build.rs
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  ffmpeg:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: The pinned ffmpeg.exe and its license
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          FFMPEG_RUN: ${{ inputs.ffmpeg_run }}
+          SCREEN_SHARE_LOCAL: ${{ runner.temp }}\last\local
+          SCREEN_SHARE_CONFIG: ${{ runner.temp }}\last\config.json
+        run: |
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\ffmpeg"
+          if ($env:FFMPEG_RUN) {
+            gh run download $env:FFMPEG_RUN -n ffmpeg-exe -D $dir
+            if ($LASTEXITCODE) { exit 1 }
+          } else {
+            $last = "$env:RUNNER_TEMP\last"
+            gh release download -p 'Live6ix-*.zip' -D $last
+            if ($LASTEXITCODE) { exit 1 }
+            Expand-Archive "$last\Live6ix-*.zip" "$last\app"
+            # It unpacks what it carries first; that it finds no GPU encoder here doesn't matter.
+            $env:GH_TOKEN = ''
+            & "$last\app\live6ix-open.exe" inventory | Out-Null
+            Copy-Item "$last\local\bin\ffmpeg.exe" "$dir\ffmpeg.exe"
+            Copy-Item "$last\app\FFMPEG-LICENSE.txt" "$dir\LICENSE.txt"
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-ffmpeg
+          path: |
+            ${{ runner.temp }}\ffmpeg\ffmpeg.exe
+            ${{ runner.temp }}\ffmpeg\LICENSE.txt
+          if-no-files-found: error
+          retention-days: 1
+  build:
+    needs: ffmpeg
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # LICENSE.txt of the ffmpeg-exe artifact, which nothing else pins: FFmpeg's LGPL and its libraries'.
+      # A new FFmpeg build may change it.
+      LICENSE_SHA256: 5132e74392c52230a34379ce2c2bda2eabc722fc93e8b54ce91e612f035513f0
+    steps:
+      # The files as they are in git: the runner's git would give them CRLF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pinned-ffmpeg
+          path: ${{ runner.temp }}\ffmpeg
+      - name: They are the pinned ones
+        run: |
+          $dir = "$env:RUNNER_TEMP\ffmpeg"
+          $pin = (Get-Content app\ffmpeg\ffmpeg.exe.sha256).Split(' ')[0]
+          $hash = (Get-FileHash "$dir\ffmpeg.exe").Hash.ToLower()
+          if ($hash -ne $pin) { throw "this ffmpeg.exe is $hash, not the pinned ${pin}: run this workflow with ffmpeg_run" }
+          $license = (Get-FileHash "$dir\LICENSE.txt").Hash.ToLower()
+          if ($license -ne $env:LICENSE_SHA256) { throw "this LICENSE.txt is $license, not LICENSE_SHA256" }
+          "LIVE6IX_EMBED_FFMPEG=$dir\ffmpeg.exe" >> $env:GITHUB_ENV
+      # From nothing, with no cache another run could have written.
+      - name: Build
+        run: |
+          rustc --version
+          cargo build --release --locked
+        working-directory: app
+      # Uploaded before it runs: what is attested is what the build left.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live6ix-open-exe
+          path: app/target/release/live6ix-open.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: The exe unpacks the pinned ffmpeg.exe
+        env:
+          SCREEN_SHARE_LOCAL: ${{ runner.temp }}\check\local
+          SCREEN_SHARE_CONFIG: ${{ runner.temp }}\check\config.json
+          LIVE6IX_EMBED_FFMPEG: ''
+        run: |
+          & app\target\release\live6ix-open.exe inventory | Out-String
+          $pin = (Get-Content app\ffmpeg\ffmpeg.exe.sha256).Split(' ')[0]
+          $hash = (Get-FileHash "$env:SCREEN_SHARE_LOCAL\bin\ffmpeg.exe").Hash.ToLower()
+          if ($hash -ne $pin) { throw "the App unpacked $hash, not the pinned $pin" }
+          (Get-FileHash app\target\release\live6ix-open.exe).Hash.ToLower()
+          exit 0
+  attest:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: live6ix-open-exe
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: live6ix-open.exe
