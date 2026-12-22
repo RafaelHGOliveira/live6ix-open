@@ -2,6 +2,8 @@
 # deployed to this repo's GitHub Pages, which the Punched path's links point at. It runs by hand or
 # when a release is published, never on a plain push: Pages is enabled only when the repo goes
 # public at the first release (#40), and until then the tests use a local relay and loopback.
+# Not by hand while main has a payload version (punched::VERSION) no release has: the page would
+# take no Viewer to the Apps out there (docs/release.md, step 6).
 name: rendezvous-pages
 on:
   workflow_dispatch:

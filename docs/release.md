@@ -129,7 +129,14 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    ```
 
    Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only program in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
-6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet.
+6. **Publish** the draft, as Latest. The zip is now public, but no App hears of it yet. Publishing also deploys the Rendezvous page (`.github/workflows/rendezvous-pages.yml`), which the Punched path's links open. Don't announce before the new page is up: an App whose payload version (`punched::VERSION`) is newer than the page's gives links that page can't use. Check it:
+
+   ```powershell
+   gh run list -R RafaelHGOliveira/live6ix-open -w rendezvous-pages -L 1     # completed, success
+   (Invoke-WebRequest https://rafaelhgoliveira.github.io/live6ix-open/static/rendezvous.js).Content -match 'const VERSION = (\d+);'; $Matches[1]     # punched::VERSION
+   ```
+
+   When that version changed, wait 10 minutes more: browsers may keep the old page that long (`max-age=600`). Then announce at once, because the new page takes no Viewer to a Punched link of an App still on the old version. For the same reason, never run that workflow by hand between the merge of such a change and its release.
 7. **Announce** it from the repo's root:
 
    ```powershell
