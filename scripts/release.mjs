@@ -130,7 +130,6 @@ export function checkZip(zip, expected) {
   }
 }
 
-// The hash a `sha256sum` line (or a bare hash) gives.
 // The versions an exe's VS_FIXEDFILEINFO blocks give (winresource writes app/Cargo.toml's): the signature
 // and structure version, then FileVersion as two dwords, high words first.
 export function exeVersions(bytes) {
@@ -141,6 +140,7 @@ export function exeVersions(bytes) {
   }
   return [...found];
 }
+// The hash a `sha256sum` line (or a bare hash) gives.
 const pinned = (text) => text.trim().split(/\s+/)[0].toLowerCase();
 
 function same(what, actual, wanted, from) {
