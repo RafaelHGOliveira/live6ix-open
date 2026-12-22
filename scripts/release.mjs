@@ -1,8 +1,10 @@
 // The release procedure on Rafael's PC (issue #39, ADR 0004), steps 2 to 6; docs/release.md is the
 // runbook. Building the App comes first (`cargo build --release` in app/, with LIVE6IX_EMBED_FFMPEG
-// naming the ffmpeg.exe of the same artifacts given here).
+// naming the ffmpeg.exe of the same artifacts given here), or a run of .github/workflows/app-windows.yml
+// on main does it: --app-run downloads its exe and refuses it unless GitHub attests that this workflow
+// built it, on main, from the very commit checked out here (`gh attestation verify`).
 //
-//   node scripts/release.mjs --app <live6ix-open.exe> --key <update key .pem>
+//   node scripts/release.mjs (--app <live6ix-open.exe> | --app-run <app-windows run id>) --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
 //                            [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish] [--attach-manifest]
 //   node scripts/release.mjs announce --version <x.y.z> [--manifest <version-windows.json>]
@@ -229,13 +231,25 @@ function putManifest(manifest, version, parent, { query }) {
   return commit;
 }
 
+// The live6ix-open.exe that the app-windows run `run` built, downloaded into `dir` and attested as built by
+// that workflow, on main, from `head`; gh fails, and so does this, when it isn't.
+export function appOfRun(run, dir, head, exec) {
+  rmSync(dir, { recursive: true, force: true });
+  exec(['run', 'download', String(run), '-R', REPO, '-n', 'live6ix-open-exe', '-D', dir]);
+  const exe = join(dir, 'live6ix-open.exe');
+  exec(['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', head, '--deny-self-hosted-runners']);
+  return exe;
+}
+
 const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-${version}`));
 
-// Steps 2 to 6. `opts`: app, key (path), run or ffmpegExe + ffmpegSource (dirs),
+// Steps 2 to 6. `opts`: app (path) or appRun, key (path), run or ffmpegExe + ffmpegSource (dirs),
 // version, work, upload (default true), publish, attachManifest. `pins`, `appPublicKey` (the key
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
-// runs gh, `query` runs it for its output (null: not found); `build` assembles the zip.
-export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, log = console.log, build = assemble } = {}) {
+// runs gh, `query` runs it for its output (null: not found); `build` assembles the zip; `head` is the
+// commit checked out here.
+export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, log = console.log, build = assemble, head } = {}) {
+  if (opts.app && opts.appRun) throw new Error('give --app or --app-run, not both');
   const version = opts.version ?? appVersion();
   if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
   const tag = `v${version}`;
@@ -250,6 +264,10 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const wanted = appPublicKey ?? appKey();
   const have = publicHex(key);
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
+  if (opts.appRun) {
+    head = head ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    opts = { ...opts, app: appOfRun(opts.appRun, join(work, 'app'), head, exec) };
+  }
   const app = read(opts.app, '--app');
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
   // A test key: a dry run, whose draft is the only thing that goes up.
@@ -380,7 +398,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exit(0);
     }
     await release({
-      app: arg('--app'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
+      app: arg('--app'), appRun: arg('--app-run'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
       version: arg('--version'), work: arg('--work'),
       upload: !args.includes('--no-upload'), publish: args.includes('--publish'), attachManifest: args.includes('--attach-manifest'),
     });

@@ -43,6 +43,27 @@ test('a merge is covered once its own tree passed, and not before', () => {
   assert.match(uncovered(repo, commit('x.js', 'another\n')), /no suite run/);
 });
 
+test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from this repo only', () => {
+  const pr = (conclusions, more) => ({ isCrossRepository: false, statusCheckRollup: Object.entries(conclusions).map(([name, conclusion]) => ({ name, workflowName: 'ci', conclusion })), ...more });
+  const green = { linux: 'SUCCESS', windows: 'SUCCESS' };
+  branch('gh');
+  const head = commit('g.js', 'fine\n');
+  assert.equal(uncovered(repo, head, pr(green)), null);
+  for (const [what, given] of [
+    ['windows still running', pr({ linux: 'SUCCESS', windows: '' })], ['windows failed', pr({ linux: 'SUCCESS', windows: 'FAILURE' })], ['no windows job', pr({ linux: 'SUCCESS' })],
+    ['a fork', pr(green, { isCrossRepository: true })], ['no checks', pr({})], ['another workflow', pr({}, { statusCheckRollup: ['linux', 'windows'].map((name) => ({ name, workflowName: 'other', conclusion: 'SUCCESS' })) })],
+  ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
+  // A PR that changes the workflow could have it test nothing.
+  mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+  assert.match(uncovered(repo, commit('.github/workflows/ci.yml', 'jobs: {}\n'), pr(green)), /no suite run/);
+  // Main moved after the jobs ran.
+  branch('gh-other');
+  commit('b.txt', 'moved\n');
+  git('push', '-q', 'origin', 'HEAD:main');
+  git('fetch', '-q', 'origin');
+  assert.match(uncovered(repo, head, pr(green)), /no suite run/);
+});
+
 test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {
   branch('two');
   const bad = commit('y.js', 'broken\n');
