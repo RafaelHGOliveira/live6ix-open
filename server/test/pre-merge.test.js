@@ -2,7 +2,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,6 +41,49 @@ test('a merge is covered once its own tree passed, and not before', () => {
   assert.equal(run(), null);
   assert.equal(uncovered(repo, head), null);
   assert.match(uncovered(repo, commit('x.js', 'another\n')), /no suite run/);
+});
+
+test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from this repo only', () => {
+  const check = (name, conclusion, startedAt = '2026-12-22T10:00:00Z') => ({ name, workflowName: 'ci', conclusion, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', startedAt });
+  const pr = (conclusions, more) => ({ isCrossRepository: false, statusCheckRollup: Object.entries(conclusions).map(([name, conclusion]) => check(name, conclusion)), ...more });
+  const later = '2026-12-22T10:05:00Z';
+  const green = { linux: 'SUCCESS', windows: 'SUCCESS' };
+  branch('gh');
+  const head = commit('g.js', 'fine\n');
+  assert.equal(uncovered(repo, head, pr(green)), null);
+  for (const [what, given] of [
+    ['windows still running', pr({ linux: 'SUCCESS', windows: '' })], ['windows failed', pr({ linux: 'SUCCESS', windows: 'FAILURE' })], ['no windows job', pr({ linux: 'SUCCESS' })],
+    ['a fork', pr(green, { isCrossRepository: true })], ['no checks', pr({})], ['another workflow', pr({}, { statusCheckRollup: ['linux', 'windows'].map((name) => ({ ...check(name, 'SUCCESS'), workflowName: 'other' })) })],
+    ['passed, then cancelled', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'CANCELLED', later), check('windows', 'SUCCESS')] })],
+    ['passed, and running again', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'SUCCESS'), check('windows', '', later)] })],
+  ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
+  // Cancelled by an edit of the PR's text, then run again: in either order.
+  const again = [check('windows', 'CANCELLED'), check('windows', 'SUCCESS', later)];
+  for (const runs of [again, again.toReversed()]) assert.equal(uncovered(repo, head, pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), ...runs] })), null);
+  // A PR that changes the workflow could have it test nothing.
+  mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+  const changed = commit('.github/workflows/ci.yml', 'jobs: {}\n');
+  for (const folder of [repo, join(repo, 'scripts')]) assert.match(uncovered(folder, changed, pr(green)), /no suite run/, folder);
+  // Main moved after the jobs ran, then took that back: the same tree lands, but it isn't the one they ran on.
+  branch('gh-other');
+  commit('b.txt', 'moved\n');
+  const push = () => { git('push', '-q', 'origin', 'HEAD:main'); git('fetch', '-q', 'origin'); };
+  push();
+  assert.match(uncovered(repo, head, pr(green)), /no suite run/);
+  git('revert', '--no-edit', 'HEAD');
+  push();
+  assert.match(uncovered(repo, head, pr(green)), /no suite run/);
+});
+
+test('ci.yml runs every suite pre-merge runs: --check takes its word for them', () => {
+  const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const [linux, windows] = ci.split(/^ {2}windows:$/m);
+  for (const { name, dir, args } of suitesFor('.', ['app/src/lib.rs'])) {
+    const job = dir === '.' && name !== 'pages test' ? linux : windows;
+    const step = job.split('- name: ').find((s) => s.startsWith(`${name}\n`));
+    assert.ok(step?.includes(args.join(' ')), `ci.yml has no step "${name}" running ${args.join(' ')}`);
+    if (dir !== '.') assert.ok(step.includes(`working-directory: ${dir}\n`), name);
+  }
 });
 
 test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {
