@@ -78,8 +78,11 @@ pub struct Settings {
     pub stun: Vec<String>,
     /// Where SSDP's M-SEARCH goes: the multicast group, or a stand-in.
     pub ssdp: SocketAddr,
-    /// The NAT-PMP and PCP gateway; none: `.1` of the LAN address's /24, where home routers sit.
+    /// The NAT-PMP and PCP gateway; none: `router`'s.
     pub gateway: Option<SocketAddr>,
+    /// The router of the network this PC is on as the LAN address given (the App's `net::gateway`);
+    /// none: `.1` of its /24, where most home routers sit.
+    pub router: fn(Ipv4Addr) -> Option<Ipv4Addr>,
     /// Where PCP's pinhole requests go over IPv6: the App's is PCP's IPv6 anycast address (RFC
     /// 7488), as no API of the standard library names the IPv6 default router.
     pub pcp6: SocketAddr,
@@ -116,6 +119,7 @@ impl Settings {
             stun,
             ssdp: SocketAddr::from(([239, 255, 255, 250], 1900)),
             gateway: None,
+            router: |_| None,
             pcp6: SocketAddr::from((Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 1), 5351)),
             ipv6: routed_ipv6,
             wait: Duration::from_secs(2),
@@ -333,10 +337,13 @@ fn global_ipv6(route: SocketAddr) -> Option<Ipv6Addr> {
     }
 }
 
-/// NAT-PMP's and PCP's gateway: the settings', or `.1` of `lan`'s /24.
+/// NAT-PMP's and PCP's gateway: the settings', the router the OS names, or `.1` of `lan`'s /24.
 fn gateway(settings: &Settings, lan: Ipv4Addr) -> SocketAddr {
     let o = lan.octets();
-    settings.gateway.unwrap_or_else(|| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(o[0], o[1], o[2], 1), 5351)))
+    settings.gateway.unwrap_or_else(|| {
+        let router = (settings.router)(lan).unwrap_or(Ipv4Addr::new(o[0], o[1], o[2], 1));
+        SocketAddr::V4(SocketAddrV4::new(router, 5351))
+    })
 }
 
 /// The address to map on: STUN's, unless the router's WAN address says a NAT sits further out.
@@ -633,7 +640,7 @@ mod tests {
     /// what a silent one costs.
     fn settings(stun: Vec<String>, ssdp: SocketAddr, nat_pmp: SocketAddr) -> Settings {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Settings { stun, ssdp, gateway: Some(nat_pmp), pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, recheck: RECHECK, retry: RETRY, lan, relays: Vec::new(), rendezvous: RENDEZVOUS.into(), offers: None }
+        Settings { stun, ssdp, gateway: Some(nat_pmp), router: |_| None, pcp6: "[::1]:9".parse().unwrap(), ipv6: || None, wait: Duration::from_millis(1500), every: Duration::from_millis(20), lease: LEASE, recheck: RECHECK, retry: RETRY, lan, relays: Vec::new(), rendezvous: RENDEZVOUS.into(), offers: None }
     }
 
     /// The first Reach with its checks done.
@@ -1097,6 +1104,15 @@ mod tests {
         mapped(&checked(&reach).await);
         logged(&router, &["upnp AddPortMapping TCP 8190 0", "upnp AddPortMapping UDP 8189 0", "upnp AddPortMapping TCP 8190 0", "upnp AddPortMapping UDP 8189 0"]).await;
         reach.stop().await;
+    }
+
+    #[test]
+    fn the_router_the_os_names_is_asked_and_dot_1_only_without_one() {
+        let s = Settings::new(None, None, None);
+        assert_eq!(gateway(&s, lan()), "192.168.1.1:5351".parse().unwrap());
+        let named = Settings { router: |lan| (lan == Ipv4Addr::new(192, 168, 1, 20)).then_some(Ipv4Addr::new(192, 168, 1, 254)), ..s };
+        assert_eq!(gateway(&named, lan()), "192.168.1.254:5351".parse().unwrap());
+        assert_eq!(gateway(&named.punched_only(), lan()), "127.0.0.1:9".parse().unwrap(), "the e2e's silent one still wins");
     }
 
     #[test]

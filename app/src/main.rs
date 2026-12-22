@@ -6,7 +6,7 @@ use screen_share::channel;
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
 use screen_share::transmitter::Publish;
-use screen_share::{bundled, config, console, headless, inventory, job::Job, media, paths, restart, ui, ui_text, update, window};
+use screen_share::{bundled, config, console, headless, inventory, job::Job, media, net, paths, restart, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::net::IpAddr;
@@ -157,6 +157,7 @@ async fn run() -> ExitCode {
     // IPv6 path only when the listener serves on IPv6. SCREEN_SHARE_PUNCHED (the Windows e2e,
     // app/tests/rendezvous-e2e.mjs) leaves only the Punched path to hold.
     let mut settings = reach::Settings::new(saved.stun_servers.as_deref(), saved.relays.as_deref(), saved.rendezvous.as_deref());
+    settings.router = net::gateway;
     if std::env::var_os("SCREEN_SHARE_PUNCHED").is_some() {
         settings = settings.punched_only();
     }

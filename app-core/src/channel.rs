@@ -274,6 +274,7 @@ mod tests {
             stun,
             ssdp: router.ssdp,
             gateway: Some(router.gateway),
+            router: |_| None,
             pcp6: "[::1]:9".parse().unwrap(),
             ipv6: || None,
             wait: Duration::from_millis(1500),
