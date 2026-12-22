@@ -4,6 +4,7 @@ use crate::view::{self, Close, Event, View};
 pub use screen_share_core::window::AppWindow;
 use screen_share_core::window::show;
 use slint::ComponentHandle;
+use crate::transmitter::KILL_WAIT;
 use crate::{console, paths, replay, ui, update};
 use std::any::Any;
 use std::cell::RefCell;
@@ -194,12 +195,17 @@ fn update(app: &AppWindow, change: impl FnOnce(&mut View)) {
     });
 }
 
+/// The goodbye once the Stream has stopped, with some to spare: `ended` to the pages and the Viewers
+/// (1 s at most) while the router takes its two mappings back (2 s each when it is silent, after what it
+/// was being asked).
+const GOODBYE: Duration = Duration::from_secs(8);
+
 /// End stream: the session ends through the shutdown channel, as the Ctrl handler does, then
 /// leave. `run()` usually returns first and the event loop quits on its own; a Clip still being saved
-/// keeps both waiting for it.
+/// keeps both waiting for it. A stuck FFmpeg takes `KILL_WAIT` before the goodbye starts.
 fn end() {
     std::thread::spawn(|| {
-        console::end_and_wait();
+        console::end_and_wait(KILL_WAIT + GOODBYE);
         replay::wait_for_saves();
         std::process::exit(0);
     });

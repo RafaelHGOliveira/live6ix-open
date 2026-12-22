@@ -62,7 +62,7 @@ pub const CAPTURE_GONE: &str = "The captured window or monitor is gone. Pick ano
 
 /// How long a killed FFmpeg has to go. The session loop waits for it on Stop and on every Restart,
 /// and Windows can't end a process stuck in a driver call; past this it is left behind.
-const KILL_WAIT: Duration = Duration::from_secs(5);
+pub const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// Kills FFmpeg and waits for it; None when it isn't gone after `KILL_WAIT`.
 pub async fn kill(child: &mut tokio::process::Child) -> Option<ExitStatus> {

@@ -1,14 +1,14 @@
 //! Transmitter (spec 3.1, 5): FFmpeg + audio, supervised and restarted.
 pub mod args;
 pub mod control;
-pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, Publish, Settings, Status, kill, policy};
+pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, KILL_WAIT, Publish, Settings, Status, kill, policy};
 pub mod process;
 
 use crate::audio::engine;
 use crate::job::Job;
 use crate::on_air::Sound;
 use crate::protocol::{Encoder, Source, StreamConfig};
-use policy::{Action, Bottleneck, Ended, RestartPolicy, StatsMeter, UploadWatch, classify};
+use policy::{Action, Bottleneck, Ended, RestartPolicy, StatsMeter, UploadWatch, classify, for_log};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -95,6 +95,10 @@ async fn run(
     let mut policy = RestartPolicy::default();
     loop {
         let ended = once(&settings, &job, &config, &encoder, &choice, (&mut bitrate, &keyframes), &status, &mut stop).await.unwrap_or_else(|e| Ended::Failed(e.to_string()));
+        // Each one: a retry that works leaves nothing on the Card or the Host page.
+        if let Ended::Failed(tail) = &ended {
+            eprintln!("{FFMPEG_FAILED}: {}", for_log(tail));
+        }
         match policy.on_end(&ended, Instant::now()) {
             Action::Stop => {
                 let _ = status.send(match ended {
@@ -119,8 +123,9 @@ async fn run(
     }
 }
 
-/// How long a run waits for its monitor: a driver reset or a wake takes every monitor off the list
-/// for a moment, which isn't the monitor gone.
+/// How long a run waits for its monitor before it opens FFmpeg: a driver reset or a wake takes every
+/// monitor off the list for a moment, which isn't the monitor gone. One that goes while FFmpeg captures
+/// it isn't waited for: the capture closes, FFmpeg exits 0 and the Stream ends (`Ended::WindowClosed`).
 const MONITOR_WAIT: Duration = Duration::from_secs(8);
 
 /// What gfxcapture captures now, looked up for every run: a retry after a monitor went must not air
@@ -215,11 +220,12 @@ async fn once(
     // A failed write is the writer's case below: FFmpeg is gone, `child.wait()` says how.
     let _ = stdin.write_all(&crate::audio::mixer::wav_header()).await;
     let (audio_out, mut audio_in) = mpsc::channel::<Vec<u8>>(50);
-    // Reading the process tree takes a while: off the async workers.
+    // Reading the process tree takes a while: off the async workers. tokio's error quotes a panic's
+    // message, which the log must not have.
     let (choice, loopback) = (choice.clone(), s.process_loopback);
     let (audio, mut audio_warnings) = tokio::task::spawn_blocking(move || engine::start(choice, loopback, audio_out, t0))
         .await
-        .map_err(std::io::Error::other)?;
+        .map_err(|_| std::io::Error::other("the audio engine panicked"))?;
     let mut audio = Some(audio);
     let writer = tokio::spawn(async move {
         while let Some(block) = audio_in.recv().await {

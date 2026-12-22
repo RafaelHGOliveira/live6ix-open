@@ -4,7 +4,7 @@ use crate::inventory;
 use crate::job::Job;
 use crate::protocol::Source;
 use crate::transmitter::args;
-use crate::transmitter::policy::{StderrTail, drain};
+use crate::transmitter::policy::{StderrTail, drain, for_log};
 use crate::transmitter::process::CREATE_NO_WINDOW;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -257,7 +257,7 @@ async fn once(ffmpeg: &Path, job: &Job, source: &Source, slot: &watch::Sender<Op
     let _ = crate::transmitter::kill(&mut child).await; // the session loop waits for it (`want`)
     let text = tail.lock().unwrap().text();
     if images == 0 && let Some(line) = text.lines().last() {
-        eprintln!("thumbnail: FFmpeg gave no image: {line}");
+        eprintln!("thumbnail: FFmpeg gave no image: {}", for_log(line));
     }
     run
 }

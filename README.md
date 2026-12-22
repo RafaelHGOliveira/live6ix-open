@@ -69,7 +69,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "Couldn't update (…). Download it at https://github.com/RafaelHGOliveira/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
 - "Updated to … but couldn't restart (…). Open the app again."
 
-**Reporting a problem.** The App keeps a log, `%APPDATA%\live6ix-open\live6ix.log`, with the one of the time before in `live6ix.log.1`. It has what went wrong with the sound, the GPU or FFmpeg, and no link, name, chat message or IP address: attach it to your report. If your settings are gone, look for `config.json.bad` in the same folder: the App couldn't read that file, kept it and started over.
+**Reporting a problem.** The App keeps a log, `%APPDATA%\live6ix-open\live6ix.log`, with the one of the time before in `live6ix.log.1`. It has what went wrong with the sound, the GPU or FFmpeg, and no link, name, chat message or anyone's IP address: attach it to your report. If your settings are gone, look for `config.json.bad` in the same folder: the App couldn't read that file, kept it and started over.
 
 ## Notes for v1
 
