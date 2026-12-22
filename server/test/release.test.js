@@ -10,9 +10,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
-import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
+import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, exeVersions, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+// What winresource leaves in the exe: the start of a VS_FIXEDFILEINFO.
+function versionInfo(version) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  const b = Buffer.alloc(52);
+  b.writeUInt32LE(0xfeef04bd, 0);
+  b.writeUInt32LE(0x00010000, 4);
+  b.writeUInt32LE(major * 65536 + minor, 8);
+  b.writeUInt32LE(patch * 65536, 12);
+  return b;
+}
 
 // Dummy artifacts as the CI run gives them, and a throwaway key, in a fresh folder.
 function setup({ encrypted } = {}) {
@@ -31,8 +42,9 @@ function setup({ encrypted } = {}) {
   writeFileSync(join(dir, 'ffmpeg-exe', 'LICENSE.txt'), 'GNU GENERAL PUBLIC LICENSE\n');
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar'), source);
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
-  // The App as a release build leaves it: the update key and the hash of the ffmpeg.exe it carries, as text.
-  writeFileSync(join(dir, 'live6ix-open.exe'), `MZ the App ${publicHex(privateKey)} more of it ${sha256(ffmpeg)} and the rest`);
+  // The App as a release build leaves it: the update key and the hash of the ffmpeg.exe it carries, as text, and its version.
+  const app = (version) => Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${sha256(ffmpeg)} and the rest`), versionInfo(version)]);
+  writeFileSync(join(dir, 'live6ix-open.exe'), app('1.2.3'));
   const opts = {
     app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
     version: '1.2.3', work: join(dir, 'work'), upload: false,
@@ -41,7 +53,7 @@ function setup({ encrypted } = {}) {
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
   const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
-  return { dir, opts, env, calls, asked, source, privateKey, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, opts, env, calls, asked, source, privateKey, app, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 // gh's answers, stubbed: `releases` maps a tag to the release `gh release view --json` gives (none
@@ -82,6 +94,21 @@ test('--no-upload assembles the zip, signs a manifest the App verifies, and uplo
     assert.ok(out.args.includes('--draft'), 'a draft by default');
     assert.equal(out.args.at(-1), out.zip, 'the zip alone (#64)');
     assert.ok(!out.args.includes(out.manifest) && !out.args.some((a) => a.endsWith('ffmpeg-source.tar')));
+  } finally {
+    done();
+  }
+});
+
+test('an exe of another version, or of none, is never signed', async () => {
+  const { opts, env, calls, app, done } = setup();
+  try {
+    for (const [bytes, says] of [[app('1.2.2'), /says it is version 1\.2\.2, not 1\.2\.3.*not signing/], [app('1.2.3').subarray(0, -52), /\(none\).*not signing/], [Buffer.concat([app('1.2.3'), versionInfo('9.0.0')]), /1\.2\.3 and 9\.0\.0/]]) {
+      writeFileSync(opts.app, bytes);
+      await assert.rejects(release({ ...opts, upload: true }, env), says);
+    }
+    assert.deepEqual(calls, []);
+    assert.ok(!existsSync(join(opts.work, MANIFEST)));
+    assert.deepEqual(exeVersions(app('10.20.30')), ['10.20.30']);
   } finally {
     done();
   }
@@ -162,7 +189,7 @@ test('the tar must be the repo\'s pin, wherever the artifacts come from; a place
 });
 
 test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0.x, never touches the source release, and refuses --publish', async () => {
-  const { opts, env, calls, asked, done } = setup();
+  const { opts, env, calls, asked, app, done } = setup();
   try {
     const dry = { ...env, shippedKey: 'ab'.repeat(32) };
     await assert.rejects(release({ ...opts, version: '0.0.1', upload: true, publish: true }, dry), /dry run .*never publishes/);
@@ -173,6 +200,7 @@ test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0
     const said = [];
     await release(opts, { ...dry, log: (s) => said.push(s) });
     assert.ok(said.some((s) => /uploads only as 0\.0\.x, never as 1\.2\.3/.test(s)) && !said.some((s) => s.includes('gh release create')), said.join('\n'));
+    writeFileSync(opts.app, app('0.0.1')); // app/Cargo.toml's version, as the dry run's steps set it
     const out = await release({ ...opts, version: '0.0.1', upload: true }, dry);
     assert.equal(out.dryRun, true);
     assert.deepEqual(calls, [out.args], 'the draft alone');
@@ -373,7 +401,7 @@ test('an App that does not carry the pinned ffmpeg.exe is refused: the zip holds
   try {
     // A release build made without LIVE6IX_EMBED_FFMPEG, or with the FFmpeg of another pin.
     for (const carried of ['', '1'.repeat(64)]) {
-      writeFileSync(opts.app, `MZ the App ${publicHex(privateKey)} more of it ${carried}`);
+      writeFileSync(opts.app, Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${carried}`), versionInfo('1.2.3')]));
       await assert.rejects(release({ ...opts, upload: true }, env), /doesn't carry the ffmpeg\.exe .*LIVE6IX_EMBED_FFMPEG.*not signing/, carried);
       assert.equal(existsSync(join(opts.work, MANIFEST)), false);
       assert.deepEqual(calls, []);

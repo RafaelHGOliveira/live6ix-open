@@ -1,4 +1,4 @@
-// The suites before a merge: what lands on main is what was tested. GitHub runs none of them.
+// The suites before a merge: what lands on main is what was tested. GitHub runs only the Linux ones (ci.yml).
 //   node scripts/pre-merge.mjs              in the branch's checkout, committed, with origin/main merged in: runs the
 //                                           suites of what it changes (scripts/suites.mjs) and records its tree
 //   node scripts/pre-merge.mjs --check [n]  exit 0 when the tree that merging PR n (default: this branch's) puts on

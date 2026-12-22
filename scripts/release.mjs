@@ -130,6 +130,16 @@ export function checkZip(zip, expected) {
   }
 }
 
+// The versions an exe's VS_FIXEDFILEINFO blocks give (winresource writes app/Cargo.toml's): the signature
+// and structure version, then FileVersion as two dwords, high words first.
+export function exeVersions(bytes) {
+  const found = new Set();
+  const mark = Buffer.from([0xbd, 0x04, 0xef, 0xfe, 0x00, 0x00, 0x01, 0x00]);
+  for (let i = bytes.indexOf(mark); i >= 0 && i + 16 <= bytes.length; i = bytes.indexOf(mark, i + 1)) {
+    found.add([bytes.readUInt16LE(i + 10), bytes.readUInt16LE(i + 8), bytes.readUInt16LE(i + 14)].join('.'));
+  }
+  return [...found];
+}
 // The hash a `sha256sum` line (or a bare hash) gives.
 const pinned = (text) => text.trim().split(/\s+/)[0].toLowerCase();
 
@@ -246,7 +256,12 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const dryRun = have !== (shippedKey ?? appKey({}));
   if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
   // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
-  if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: add --version 0.0.1, or --no-upload`);
+  if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: build the App as 0.0.1 (docs/release.md, the dry run), or add --no-upload`);
+
+  // An exe left from before the version bump: every App would install it, still say the old version and
+  // take the same update again at every launch.
+  const built = exeVersions(app);
+  if (built.length !== 1 || built[0] !== version) throw new Error(`${opts.app} says it is version ${built.join(' and ') || '(none)'}, not ${version}: build it again after the version bump (docs/release.md, step 3): not signing`);
 
   // 2. Fetch.
   let { ffmpegExe, ffmpegSource } = opts;
