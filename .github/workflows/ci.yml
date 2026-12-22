@@ -5,8 +5,10 @@
 name: ci
 on:
   pull_request:
-    # `edited`: a PR moved to another base is another merge to test.
-    types: [opened, synchronize, reopened, edited]
+    # Not `edited`: each new title or text would run it all again, and a run that skips the jobs instead takes main's
+    # required checks back from a PR that had passed (tried on #112). A PR moved to another base is closed and
+    # reopened (AGENTS.md).
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 permissions:

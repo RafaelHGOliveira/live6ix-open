@@ -57,7 +57,7 @@ test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from t
     ['passed, then cancelled', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'CANCELLED', later), check('windows', 'SUCCESS')] })],
     ['passed, and running again', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'SUCCESS'), check('windows', '', later)] })],
   ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
-  // Cancelled by an edit of the PR's text, then run again: in either order.
+  // Cancelled when the PR was closed and reopened, then run again: in either order.
   const again = [check('windows', 'CANCELLED'), check('windows', 'SUCCESS', later)];
   for (const runs of [again, again.toReversed()]) assert.equal(uncovered(repo, head, pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), ...runs] })), null);
   // A PR that changes the workflow could have it test nothing.
@@ -84,6 +84,11 @@ test('ci.yml runs every suite pre-merge runs: --check takes its word for them', 
     assert.ok(step?.includes(args.join(' ')), `ci.yml has no step "${name}" running ${args.join(' ')}`);
     if (dir !== '.') assert.ok(step.includes(`working-directory: ${dir}\n`), name);
   }
+});
+
+test('an edit of a PR\'s title or text starts no ci run', () => {
+  const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.deepEqual(/^ {4}types: \[(.*)\]$/m.exec(ci)?.[1].split(', '), ['opened', 'synchronize', 'reopened']);
 });
 
 test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {
@@ -146,5 +151,5 @@ test('the command says why on stderr and exits 1', () => {
 test('the Rust suites run for whatever a crate builds in or reads, and for a folder nobody listed', () => {
   const names = (...changed) => suitesFor('.', changed).map((s) => s.name).filter((n) => n.startsWith('app-core'));
   for (const f of ['app-core/src/lib.rs', 'app/Cargo.lock', 'server/public/page.js', 'docs/protocol/state.json', 'README.md', 'new/file.txt']) assert.equal(names(f).length, 2, f);
-  for (const f of ['docs/release.md', 'scripts/release.mjs', 'server/test/release.test.js', 'AGENTS.md', '.github/workflows/cla.yml']) assert.equal(names(f).length, 0, f);
+  for (const f of ['docs/release.md', 'scripts/release.mjs', 'server/test/release.test.js', 'AGENTS.md', 'CODING_STANDARDS.md', '.github/workflows/cla.yml']) assert.equal(names(f).length, 0, f);
 });
