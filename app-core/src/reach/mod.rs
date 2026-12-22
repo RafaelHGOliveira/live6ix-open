@@ -567,11 +567,8 @@ enum Still {
 /// address, STUN's when the router didn't answer, and for the IPv6 path the PC's address.
 async fn still(h: &mut mapped::Held, g: &mapped::Gateways, settings: &Settings) -> Still {
     if let IpAddr::V6(ip) = h.public()
-        && (settings.ipv6)() != Some(ip)
-        && std::net::UdpSocket::bind((ip, 0)).is_err()
+        && gone(ip, (settings.ipv6)(), |ip| std::net::UdpSocket::bind((ip, 0)).is_ok())
     {
-        // Gone from this PC. A temporary address Windows only stopped preferring still binds, and the
-        // link on it still works.
         return Still::Moved;
     }
     match h.renew(g).await {
@@ -581,6 +578,18 @@ async fn still(h: &mut mapped::Held, g: &mapped::Gateways, settings: &Settings) 
             (Some(seen), IpAddr::V4(ip)) if seen != ip => Still::Moved,
             (seen, _) => Still::Unknown { internet: seen.is_some() },
         },
+    }
+}
+
+/// Whether the IPv6 path's address no longer reaches this PC, whose global address is `now`. In
+/// another /64 the ISP gave a new prefix: the old address is still on the PC, and still binds, until
+/// its lifetime ends, but nothing is routed to it. In the same /64 (or with none now) it is one
+/// Windows may only have stopped preferring, a temporary one: its link works while the PC has it.
+fn gone(held: Ipv6Addr, now: Option<Ipv6Addr>, binds: impl Fn(Ipv6Addr) -> bool) -> bool {
+    match now {
+        Some(now) if now == held => false,
+        Some(now) if now.segments()[..4] != held.segments()[..4] => true,
+        _ => !binds(held),
     }
 }
 
@@ -1126,6 +1135,17 @@ mod tests {
         let named = Settings { router: |lan| (lan == Ipv4Addr::new(192, 168, 1, 20)).then_some(Ipv4Addr::new(192, 168, 1, 254)), ..s };
         assert_eq!(gateway(&named, lan()), "192.168.1.254:5351".parse().unwrap());
         assert_eq!(gateway(&named.punched_only(), lan()), "127.0.0.1:9".parse().unwrap(), "the e2e's silent one still wins");
+    }
+
+    #[test]
+    fn an_ipv6_address_is_gone_with_its_prefix_even_while_it_still_binds() {
+        let ip = |s: &str| s.parse::<Ipv6Addr>().unwrap();
+        let held = ip("2804:14c:5b80:1::1a2b");
+        let (binds, not) = (|_| true, |_| false);
+        assert!(gone(held, Some(ip("2804:14c:5b80:2::1a2b")), binds), "a new prefix: the old address only lingers");
+        assert!(!gone(held, Some(ip("2804:14c:5b80:1::ffff")), binds), "another temporary address of the same network");
+        assert!(gone(held, Some(ip("2804:14c:5b80:1::ffff")), not), "and this one expired");
+        assert!(!gone(held, Some(held), not) && !gone(held, None, binds) && gone(held, None, not));
     }
 
     #[test]
