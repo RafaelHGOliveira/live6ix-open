@@ -111,6 +111,13 @@ test('the next step sits under the Reach text, word for word from the App\'s rea
   ]);
 });
 
+test('the link card says who has the link can find out the IP address, as the README does', () => {
+  const card = html.slice(at('class="card link-card"'), at('id="live-controls"'));
+  const line = card.match(/<p id="link-ip" class="help">(.+)<\/p>/)?.[1];
+  assert.equal(line, 'Anyone with the link can find out your IP address. Send it only to people you trust.');
+  assert.ok(readFileSync(new URL('../../README.md', import.meta.url), 'utf8').includes(line), 'README.md doesn\'t quote it');
+});
+
 test('no Reach text, next step or connection message sends anyone to the router or UPnP', () => {
   const whep = readFileSync(new URL('../public/whep.js', import.meta.url), 'utf8');
   const reach = [fixture('reach'), fixture('reach-mapped'), fixture('reach-ipv6')].flatMap((m) => [m.text, m.step]);
