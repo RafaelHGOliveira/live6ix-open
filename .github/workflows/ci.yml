@@ -1,0 +1,42 @@
+# The suites that run on Linux, on every pull request and push to main (issue #91): the Sandcastle loop's
+# (SUITE in .sandcastle/main.mts) but its own test. The Windows App's (app/) run only on a Windows PC,
+# through scripts/pre-merge.mjs. It reads no secret.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            app-core/target
+          key: ci-${{ runner.os }}-${{ hashFiles('app-core/Cargo.lock') }}
+      - name: whitespace
+        run: git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD
+      - name: live6ix scan
+        run: bash scripts/scan-live6ix.sh
+      - name: pages test
+        run: node --test server/test/*.test.js
+      - name: third-party notices
+        run: node scripts/third-party-notices.mjs --check
+      - name: app-core clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: app-core
+      - name: app-core test
+        run: cargo test --locked
+        working-directory: app-core
