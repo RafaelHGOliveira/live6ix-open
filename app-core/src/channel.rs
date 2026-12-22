@@ -274,11 +274,14 @@ mod tests {
             stun,
             ssdp: router.ssdp,
             gateway: Some(router.gateway),
+            router: |_| None,
             pcp6: "[::1]:9".parse().unwrap(),
             ipv6: || None,
             wait: Duration::from_millis(1500),
             every: Duration::from_secs(60),
             lease: crate::reach::LEASE,
+            recheck: crate::reach::RECHECK,
+            retry: crate::reach::RETRY,
             lan: || Ipv4Addr::LOCALHOST,
             relays: vec![relay.url.clone()],
             rendezvous: "http://127.0.0.1:9/rendezvous/".into(),
@@ -502,8 +505,10 @@ mod tests {
         let (secret, key) = fragment(&live.link);
         let offer = ViewerOffer::new(Wants::both()).await;
         let payload = json!({ "v": crate::reach::punched::VERSION, "type": "offer", "id": "same-offer", "secret": secret, "data": offer.sdp });
-        let first = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload.clone(), Duration::from_millis(300), WAIT).await.unwrap();
-        let again = crate::reach::punched::ask(std::slice::from_ref(&live.relay.url), &key, payload, Duration::from_millis(300), WAIT).await.unwrap();
+        let page = crate::reach::punched::Keys::new();
+        let ask = || crate::reach::punched::ask_as(&page, std::slice::from_ref(&live.relay.url), &key, payload.clone(), Duration::from_millis(300), WAIT);
+        let first = ask().await.unwrap();
+        let again = ask().await.unwrap();
         assert_eq!(first["data"], again["data"], "the same answer, for the same offer");
     }
 }
