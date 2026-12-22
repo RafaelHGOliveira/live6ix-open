@@ -1,5 +1,6 @@
-//! FFmpeg's CPU and GPU priority (spec 2026-10-07-obs-style-pipeline-design 4.1, R9). A release
-//! build runs elevated (build.rs) and asks for the REALTIME GPU class; unelevated it gets HIGH.
+//! FFmpeg's CPU and GPU priority (spec 2026-10-07-obs-style-pipeline-design 4.1, R9). The App
+//! asks for no elevation (ADR 0008) and gets the HIGH GPU class; one the Broadcaster runs as
+//! administrator asks for REALTIME.
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_INC_BASE_PRIORITY_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
@@ -18,7 +19,8 @@ const GPU_REALTIME: i32 = 5;
 /// D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, allowed unelevated (R9).
 const GPU_HIGH: i32 = 4;
 
-/// This process runs elevated (a release build always does, build.rs).
+/// This process runs elevated: only when the Broadcaster ran it as administrator, or an elevated 0.8.0
+/// or older has just updated itself to it.
 pub fn elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
