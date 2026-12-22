@@ -5,9 +5,13 @@
 //!
 //! Both sides use fresh ephemeral keypairs and ephemeral events (`KIND`), which relays pass on and
 //! never store. They meet on a tag the room key hashes to (`RoomKey::tag`), and every payload is
-//! sealed with AES-256-GCM under the room key, with a fresh random nonce each time: a relay sees the
+//! sealed with AES-256-GCM, with a fresh random nonce each time, under a key only the App and that
+//! one Viewer have (`Sealing`): the room key is the public half of a keypair whose private half
+//! never leaves the App, and each page agrees on its own key with it (ECDH). So a relay sees the
 //! tag, the ciphertext and the ephemeral public keys, never the room key, the Link secret, an SDP or
-//! a name. An offer that doesn't open, or names another Link secret, gets no reply. One that does
+//! a name; and whoever else has the link can neither open another Viewer's offer, whose SDP has
+//! that Viewer's IP address, nor answer it in the App's place.
+//! An offer that doesn't open, or names another Link secret, gets no reply. One that does
 //! goes to whoever serves the Punched path (`Asked`): its one offer, with a data channel and the
 //! media, to the App's own peer (`crate::channel`, `crate::media`); the answer goes back sealed.
 use crate::local::{random_bytes, same_secret};
@@ -15,6 +19,8 @@ use crate::room::RateLimit;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt, StreamExt};
+use k256::elliptic_curve::point::AffineCoordinates;
+use k256::schnorr::{SigningKey, VerifyingKey};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,9 +36,10 @@ use tokio_tungstenite::tungstenite::Message;
 /// WebRTC signaling over Nostr uses.
 pub const KIND: u64 = 25050;
 /// What the payloads speak (`v`): one published page serves every App release, and a page that
-/// meets an App of another version says so in plain words. 2: the one offer carries the data
-/// channel and the media (issue #76); version 1 had a second, media offer with a WHEP token.
-pub const VERSION: u64 = 2;
+/// meets an App of another version says so in plain words. 3: each Viewer's payloads are sealed
+/// under its own key; up to 2 they were under one key every link holder had. 2: the one offer
+/// carries the data channel and the media (issue #76); version 1 had a second, media offer.
+pub const VERSION: u64 = 3;
 /// The single-letter tag the offers carry the room's tag in, which the App subscribes to.
 pub const TAG: &str = "x";
 /// An event's sealed content (LIMITS.md, "The Punched path"): an offer's two SDPs and more fit well
@@ -66,6 +73,10 @@ struct Beat {
 const BEAT: Beat = Beat { ping: Duration::from_secs(30), silent: Duration::from_secs(75) };
 /// What the hash of the room's tag starts with: no other use of the key hashes to the same.
 const TAG_DOMAIN: &[u8] = b"live6ix rendezvous tag:";
+/// The same, for the hash that makes a Viewer's sealing key.
+const SEAL_DOMAIN: &[u8] = b"live6ix rendezvous seal:";
+/// What the room key's bytes start with: SEC1's compressed point with an even y, as BIP-340's are.
+const EVEN_Y: u8 = 2;
 
 #[derive(Deserialize)]
 struct BuiltIn {
@@ -80,10 +91,11 @@ pub fn built_in() -> (String, Vec<String>) {
     (b.page, b.relays)
 }
 
-/// The room key: 256 random bits from the OS's CSPRNG, new for each Live like the Link secret, in
-/// the link's fragment as 43 characters of base64url. It never leaves the App otherwise.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RoomKey([u8; 32]);
+/// The room key: the public half of the room's keypair (`Keys`), new for each Live like the Link
+/// secret, in the link's fragment as 44 characters of base64url (a compressed secp256k1 point). It
+/// seals to the App and opens nothing. It never leaves the App but in the link.
+#[derive(Clone, PartialEq)]
+pub struct RoomKey(VerifyingKey);
 
 /// Never the key itself in a log line.
 impl std::fmt::Debug for RoomKey {
@@ -93,27 +105,43 @@ impl std::fmt::Debug for RoomKey {
 }
 
 impl RoomKey {
-    pub fn new() -> RoomKey {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&random_bytes(32));
-        RoomKey(key)
-    }
-
     pub fn from_text(text: &str) -> Option<RoomKey> {
         let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
-        Some(RoomKey(bytes.try_into().ok()?))
+        let x = bytes.strip_prefix(&[EVEN_Y])?;
+        Some(RoomKey(VerifyingKey::from_slice(x).ok()?))
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        [&[EVEN_Y][..], &self.0.to_bytes()].concat()
     }
 
     pub fn text(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.0)
+        URL_SAFE_NO_PAD.encode(self.bytes())
     }
 
     /// Where the App and the Viewers meet: SHA-256 of `TAG_DOMAIN` and the key, in hex. One-way: a
     /// relay can't get the key back from it.
     pub fn tag(&self) -> String {
-        let mut input = TAG_DOMAIN.to_vec();
-        input.extend_from_slice(&self.0);
-        hex(ring::digest::digest(&ring::digest::SHA256, &input).as_ref())
+        hex(ring::digest::digest(&ring::digest::SHA256, &[TAG_DOMAIN, &self.bytes()].concat()).as_ref())
+    }
+
+    /// A Viewer's side of `Keys::sealing`, as the page does it (tests only).
+    #[cfg(test)]
+    pub(crate) fn sealing(&self, viewer: &Keys) -> Sealing {
+        Sealing::new(viewer.agree(&self.0), viewer.0.verifying_key(), &self.0)
+    }
+}
+
+/// What seals one Viewer's payloads, both ways: AES-256-GCM's key, from the secret its ephemeral
+/// key and the room's agree on (ECDH). Another holder of the link has the room's public half only,
+/// which gives neither this key nor anyone else's.
+pub(crate) struct Sealing([u8; 32]);
+
+impl Sealing {
+    /// SHA-256 of `SEAL_DOMAIN`, the agreed secret and both x-only public keys, the Viewer's first.
+    fn new(agreed: [u8; 32], viewer: &VerifyingKey, room: &VerifyingKey) -> Sealing {
+        let input = [SEAL_DOMAIN, &agreed, &viewer.to_bytes(), &room.to_bytes()].concat();
+        Sealing(ring::digest::digest(&ring::digest::SHA256, &input).as_ref().try_into().expect("32 bytes"))
     }
 
     fn aead(&self) -> LessSafeKey {
@@ -143,17 +171,10 @@ impl RoomKey {
     }
 }
 
-impl Default for RoomKey {
-    fn default() -> RoomKey {
-        RoomKey::new()
-    }
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[cfg(test)]
 fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -161,17 +182,38 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
-/// An ephemeral Nostr keypair (BIP-340 Schnorr over secp256k1), new for each Rendezvous.
-pub struct Keys(k256::schnorr::SigningKey);
+/// An ephemeral secp256k1 keypair: a Nostr one (BIP-340 Schnorr), new for each Rendezvous, or the
+/// room's, new for each Live, whose public half is the room key and which signs nothing: a relay
+/// never sees either half.
+#[derive(Clone)]
+pub struct Keys(SigningKey);
 
 impl Keys {
     pub fn new() -> Keys {
         loop {
             // Out of the curve's range once in 2^128: draw again.
-            if let Ok(key) = k256::schnorr::SigningKey::from_slice(&random_bytes(32)) {
+            if let Ok(key) = SigningKey::from_slice(&random_bytes(32)) {
                 return Keys(key);
             }
         }
+    }
+
+    /// The room's: what goes in the link.
+    pub fn room_key(&self) -> RoomKey {
+        RoomKey(*self.0.verifying_key())
+    }
+
+    /// The x of the point these keys and `theirs` agree on (ECDH): the same from either side.
+    fn agree(&self, theirs: &VerifyingKey) -> [u8; 32] {
+        let point = k256::ProjectivePoint::from(*theirs.as_affine()) * **self.0.as_nonzero_scalar();
+        point.to_affine().x().into()
+    }
+
+    /// The room's: what seals the payloads of the Viewer whose events `pubkey` (hex) signs; none
+    /// when that is no public key.
+    pub(crate) fn sealing(&self, pubkey: &str) -> Option<Sealing> {
+        let viewer = VerifyingKey::from_slice(&unhex(pubkey)?).ok()?;
+        Some(Sealing::new(self.agree(&viewer), &viewer, self.0.verifying_key()))
     }
 
     /// The x-only public key, in hex (NIP-01's `pubkey`).
@@ -212,7 +254,7 @@ pub fn verify(event: &Value) -> bool {
         if unhex(event["id"].as_str()?)? != id {
             return Some(false);
         }
-        let key = k256::schnorr::VerifyingKey::from_slice(&unhex(pubkey)?).ok()?;
+        let key = VerifyingKey::from_slice(&unhex(pubkey)?).ok()?;
         let sig = k256::schnorr::Signature::try_from(unhex(event["sig"].as_str()?)?.as_slice()).ok()?;
         Some(key.verify_raw(&id, &sig).is_ok())
     };
@@ -402,27 +444,27 @@ impl Drop for Rendezvous {
     }
 }
 
-/// Subscribes on every relay to the offers of the room `key` names; none when no relay took the
+/// Subscribes on every relay to the offers of `room`'s key; none when no relay took the
 /// subscription within `wait`. Each offer that opens and names `secret` goes to `offers`.
-pub(crate) async fn open(relays: &[String], key: &RoomKey, secret: &str, offers: mpsc::UnboundedSender<Asked>, wait: Duration) -> Option<Rendezvous> {
-    let filter = json!({ "kinds": [KIND], format!("#{TAG}"): [key.tag()], "limit": 0 });
+pub(crate) async fn open(relays: &[String], room: &Keys, secret: &str, offers: mpsc::UnboundedSender<Asked>, wait: Duration) -> Option<Rendezvous> {
+    let filter = json!({ "kinds": [KIND], format!("#{TAG}"): [room.room_key().tag()], "limit": 0 });
     let mut pool = Pool::open(relays, filter, wait);
     if !pool.ready(wait).await {
         return None;
     }
-    let task = tokio::spawn(serve(pool, key.clone(), secret.to_string(), offers));
+    let task = tokio::spawn(serve(pool, room.clone(), secret.to_string(), offers));
     Some(Rendezvous { task })
 }
 
 /// An offer as it comes in an event: who sent it (its ephemeral public key, which the answer names)
 /// and the payload, opened. None for what isn't one of this room's offers.
-fn opened(event: &Value, key: &RoomKey) -> Option<(String, Value)> {
-    if event["kind"].as_u64() != Some(KIND) || tag_of(event, TAG) != Some(key.tag().as_str()) {
+fn opened(event: &Value, room: &Keys, tag: &str) -> Option<(String, Value)> {
+    if event["kind"].as_u64() != Some(KIND) || tag_of(event, TAG) != Some(tag) {
         return None;
     }
-    let viewer = event["pubkey"].as_str().filter(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let viewer = event["pubkey"].as_str()?;
     let content = event["content"].as_str().filter(|c| c.len() <= MAX_CONTENT)?;
-    let payload: Value = serde_json::from_slice(&key.open(content)?).ok()?;
+    let payload: Value = serde_json::from_slice(&room.sealing(viewer)?.open(content)?).ok()?;
     (payload["type"] == "offer").then(|| (viewer.to_string(), payload))
 }
 
@@ -443,13 +485,18 @@ struct Remembered {
     answer: Option<(String, Instant)>,
 }
 
-async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::UnboundedSender<Asked>) {
+async fn serve(mut pool: Pool, room: Keys, secret: String, offers: mpsc::UnboundedSender<Asked>) {
+    let tag = room.room_key().tag();
     let keys = Keys::new();
     let mut events: VecDeque<String> = VecDeque::new();
     let mut remembered: HashMap<String, Remembered> = HashMap::new();
     let mut rate = RateLimit::default();
     let (done_tx, mut done) = mpsc::unbounded_channel::<(String, String)>();
-    let reply = |pool: &Pool, viewer: &str, plain: &str| pool.publish(&keys.event(vec![vec!["p".into(), viewer.to_string()]], key.seal(plain.as_bytes())));
+    let reply = |pool: &Pool, viewer: &str, plain: &str| {
+        if let Some(sealing) = room.sealing(viewer) {
+            pool.publish(&keys.event(vec![vec!["p".into(), viewer.to_string()]], sealing.seal(plain.as_bytes())));
+        }
+    };
     loop {
         tokio::select! {
             event = pool.next() => {
@@ -462,7 +509,7 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
                 if events.len() > EVENTS_SEEN {
                     events.pop_front();
                 }
-                let Some((viewer, payload)) = opened(&event, &key) else { continue };
+                let Some((viewer, payload)) = opened(&event, &room, &tag) else { continue };
                 let (Some(offer_id), Some(given)) = (payload["id"].as_str(), payload["secret"].as_str()) else { continue };
                 if !same_secret(given, &secret) || offer_id.is_empty() || offer_id.len() > 64 {
                     continue;
@@ -470,8 +517,8 @@ async fn serve(mut pool: Pool, key: RoomKey, secret: String, offers: mpsc::Unbou
                 let now = Instant::now();
                 remembered.retain(|_, r| now.saturating_duration_since(r.at) < REMEMBER);
                 if let Some(r) = remembered.get_mut(offer_id) {
-                    // The page sent it again, under the one key it has: its answer again. Under another
-                    // key it is a copy someone took off a relay (they see the sealed offers), which gets nothing.
+                    // The page sent it again, under the one key it has: its answer again. Another key's offer
+                    // with the same id gets nothing (a copy taken off a relay doesn't even open).
                     if r.viewer == viewer
                         && let Some((answer, sent)) = &mut r.answer
                         && now.saturating_duration_since(*sent) >= ANSWER_AGAIN
@@ -522,6 +569,7 @@ pub(crate) async fn ask(relays: &[String], key: &RoomKey, payload: Value, resend
 /// `ask` from the page whose event key is `keys`: a page keeps one for as long as it is open.
 #[cfg(test)]
 pub(crate) async fn ask_as(keys: &Keys, relays: &[String], key: &RoomKey, payload: Value, resend: Duration, wait: Duration) -> Option<Value> {
+    let sealing = key.sealing(keys);
     let mut pool = Pool::open(relays, json!({ "kinds": [KIND], "#p": [keys.public()], "limit": 0 }), wait);
     let deadline = Instant::now() + wait;
     if !pool.ready(wait).await {
@@ -529,10 +577,10 @@ pub(crate) async fn ask_as(keys: &Keys, relays: &[String], key: &RoomKey, payloa
     }
     let offer_id = payload["id"].as_str().unwrap_or_default().to_string();
     loop {
-        pool.publish(&keys.event(vec![vec![TAG.into(), key.tag()]], key.seal(payload.to_string().as_bytes())));
+        pool.publish(&keys.event(vec![vec![TAG.into(), key.tag()]], sealing.seal(payload.to_string().as_bytes())));
         let next = (Instant::now() + resend).min(deadline);
         while let Ok(Some(event)) = tokio::time::timeout_at(next, pool.next()).await {
-            let Some(plain) = event["content"].as_str().and_then(|c| key.open(c)) else { continue };
+            let Some(plain) = event["content"].as_str().and_then(|c| sealing.open(c)) else { continue };
             let Ok(answer) = serde_json::from_slice::<Value>(&plain) else { continue };
             if answer["type"] == "answer" && answer["id"] == offer_id.as_str() {
                 return Some(answer);
@@ -579,31 +627,88 @@ mod tests {
 
     #[test]
     fn a_sealed_payload_opens_only_under_its_key_and_never_twice_the_same() {
-        let key = RoomKey::new();
-        let a = key.seal(b"hello");
-        assert_ne!(a, key.seal(b"hello"), "a fresh nonce each time");
-        assert_eq!(key.open(&a).as_deref(), Some(&b"hello"[..]));
-        assert_eq!(RoomKey::new().open(&a), None, "another key");
+        let (room, viewer) = (Keys::new(), Keys::new());
+        let key = room.room_key();
+        let sealing = key.sealing(&viewer);
+        let a = sealing.seal(b"hello");
+        assert_ne!(a, sealing.seal(b"hello"), "a fresh nonce each time");
+        assert_eq!(sealing.open(&a).as_deref(), Some(&b"hello"[..]));
+        assert_eq!(room.sealing(&viewer.public()).unwrap().open(&a).as_deref(), Some(&b"hello"[..]), "the App's side agrees on the same");
+        assert_eq!(Keys::new().sealing(&viewer.public()).unwrap().open(&a), None, "another room");
         let mut altered = URL_SAFE_NO_PAD.decode(&a).unwrap();
         altered[14] ^= 1;
-        assert_eq!(key.open(&URL_SAFE_NO_PAD.encode(altered)), None, "altered");
-        assert_eq!(key.open("short"), None);
-        assert_eq!(key.text().len(), 43, "256 bits in base64url");
+        assert_eq!(sealing.open(&URL_SAFE_NO_PAD.encode(altered)), None, "altered");
+        assert_eq!(sealing.open("short"), None);
+        for bad in ["", "zz", &viewer.public()[2..], &"f".repeat(64)] {
+            assert!(room.sealing(bad).is_none(), "{bad:?} is no public key");
+        }
+    }
+
+    #[test]
+    fn a_room_key_goes_in_the_link_and_comes_back_and_an_old_one_doesn_t() {
+        let key = Keys::new().room_key();
+        assert_eq!(key.text().len(), 44, "a compressed point in base64url");
         assert_eq!(RoomKey::from_text(&key.text()), Some(key.clone()));
-        assert_ne!(key.text(), RoomKey::new().text(), "new for each Live");
+        assert_eq!(RoomKey::from_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), None, "the 32 bytes of the links up to version 2");
+        assert_eq!(RoomKey::from_text(&URL_SAFE_NO_PAD.encode([&[EVEN_Y][..], &[0xff; 32]].concat())), None, "no point of the curve");
+        assert_ne!(key.text(), Keys::new().room_key().text(), "new for each Live");
         assert_eq!(format!("{key:?}"), "RoomKey(..)", "never in a log line");
         assert!(!key.tag().contains(&key.text()) && key.tag().len() == 64);
+    }
+
+    /// Another Viewer has the whole link, watches the relay for the room's offers and answers, and
+    /// tries what it can: it reads neither (an offer has its Viewer's IP address), and what it
+    /// answers in the App's place opens on no page.
+    #[tokio::test]
+    async fn another_viewer_with_the_link_reads_no_offer_and_can_t_answer_one() {
+        let relay = stand_ins::relay().await;
+        let room = Keys::new();
+        let key = room.room_key();
+        let (offers, _got) = answering();
+        let _rendezvous = open(std::slice::from_ref(&relay.url), &room, SECRET, offers, WAIT).await.unwrap();
+        assert!(ask(std::slice::from_ref(&relay.url), &key, offer("o1", SECRET), RESEND, WAIT).await.is_some());
+        let seen: Vec<Value> = relay.seen().iter().map(|e| serde_json::from_str(e).unwrap()).collect();
+        let sent = seen.iter().find(|e| tag_of(e, TAG) == Some(key.tag().as_str())).expect("the offer, found by the link's tag");
+        let answered = seen.iter().find(|e| tag_of(e, "p").is_some()).expect("its answer");
+        let victim = sent["pubkey"].as_str().unwrap();
+        let other = Keys::new();
+        let tries = || {
+            let public = VerifyingKey::from_slice(&unhex(victim).unwrap()).unwrap();
+            let bytes = |b: &[u8]| Sealing(b.try_into().unwrap());
+            [
+                ("its own sealing", key.sealing(&other)),
+                ("its keys as the room's", other.sealing(victim).unwrap()),
+                ("its secret under the victim's name", Sealing::new(other.agree(&key.0), &public, &key.0)),
+                ("the room key itself", bytes(&key.0.to_bytes())),
+                ("the victim's public key", bytes(&public.to_bytes())),
+            ]
+        };
+        for (what, sealing) in tries() {
+            for event in [sent, answered] {
+                assert_eq!(sealing.open(event["content"].as_str().unwrap()), None, "{what} opened {event}");
+            }
+            // The other way: sealed so to the victim, it doesn't open under the victim's sealing, which
+            // is the App's for it.
+            assert_eq!(room.sealing(victim).unwrap().open(&sealing.seal(b"an answer")), None, "{what}: an answer in the App's place");
+        }
+        let plain = room.sealing(victim).unwrap().open(sent["content"].as_str().unwrap()).expect("the App opens it");
+        assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap()["data"], DATA_OFFER);
     }
 
     /// The page's encryption matches the App's (issue #33): what one side sealed opens on the other.
     #[test]
     fn what_the_page_sealed_opens_here_and_the_tag_is_the_page_s() {
         let f = fixture("rendezvous-sealed");
+        let keys = |name: &str| Keys(SigningKey::from_slice(&unhex(f[name].as_str().unwrap()).unwrap()).unwrap());
+        let (room, viewer) = (keys("room"), keys("viewer"));
         let key = RoomKey::from_text(f["key"].as_str().unwrap()).unwrap();
+        assert_eq!(key, room.room_key(), "the public half");
         assert_eq!(key.tag(), f["tag"].as_str().unwrap());
-        let plain = key.open(f["by_page"].as_str().unwrap()).expect("the page's sealed payload opens");
+        assert_eq!(viewer.public(), f["event"]["pubkey"].as_str().unwrap());
+        let sealing = room.sealing(&viewer.public()).unwrap();
+        let plain = sealing.open(f["by_page"].as_str().unwrap()).expect("the page's sealed payload opens");
         assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), f["plain"]);
-        let plain = key.open(f["by_app"].as_str().unwrap()).expect("the App's own");
+        let plain = sealing.open(f["by_app"].as_str().unwrap()).expect("the App's own");
         assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), f["plain"]);
     }
 
@@ -630,16 +735,17 @@ mod tests {
     #[tokio::test]
     async fn an_offer_and_its_answer_round_trip_sealed_and_relays_see_nothing_of_them() {
         let relay = stand_ins::relay().await;
-        let key = RoomKey::new();
+        let room = Keys::new();
+        let key = room.room_key();
         let (offers, got) = answering();
-        let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.expect("the relay took the subscription");
+        let _rendezvous = open(std::slice::from_ref(&relay.url), &room, SECRET, offers, WAIT).await.expect("the relay took the subscription");
         let answer = ask(std::slice::from_ref(&relay.url), &key, offer("o1", SECRET), RESEND, WAIT).await.expect("an answer");
-        assert_eq!(answer, json!({ "v": 2, "type": "answer", "id": "o1", "data": "v=0\r\na=data-answer\r\n" }));
+        assert_eq!(answer, json!({ "v": 3, "type": "answer", "id": "o1", "data": "v=0\r\na=data-answer\r\n" }));
         assert_eq!(got.lock().unwrap().as_slice(), [Offer { data: Some(DATA_OFFER.into()) }]);
         let seen = relay.seen();
         assert!(seen.len() >= 2, "an offer and an answer: {seen:?}");
         for event in &seen {
-            for secret in [key.text().as_str(), SECRET, "v=0", "a=", "sctp", "m=video", "IN IP4", "answer", "offer"] {
+            for secret in [key.text().as_str(), &hex(&key.0.to_bytes()), SECRET, "v=0", "a=", "sctp", "m=video", "IN IP4", "answer", "offer"] {
                 assert!(!event.contains(secret), "a relay saw {secret:?} in {event}");
             }
             let event: Value = serde_json::from_str(event).unwrap();
@@ -652,9 +758,10 @@ mod tests {
         let relays = [stand_ins::relay().await, stand_ins::relay().await, stand_ins::relay().await];
         relays[1].stop();
         let urls: Vec<String> = relays.iter().map(|r| r.url.clone()).collect();
-        let key = RoomKey::new();
+        let room = Keys::new();
+        let key = room.room_key();
         let (offers, got) = answering();
-        let _rendezvous = open(&urls, &key, SECRET, offers, WAIT).await.expect("two relays took the subscription");
+        let _rendezvous = open(&urls, &room, SECRET, offers, WAIT).await.expect("two relays took the subscription");
         let answer = ask(&urls, &key, offer("o2", SECRET), RESEND, WAIT).await.expect("an answer");
         assert_eq!(answer["data"], "v=0\r\na=data-answer\r\n");
         assert!(relays[1].seen().is_empty());
@@ -708,21 +815,22 @@ mod tests {
         let relay = stand_ins::relay().await;
         relay.stop();
         let (offers, _got) = answering();
-        assert!(open(std::slice::from_ref(&relay.url), &RoomKey::new(), SECRET, offers, Duration::from_millis(500)).await.is_none());
+        assert!(open(std::slice::from_ref(&relay.url), &Keys::new(), SECRET, offers, Duration::from_millis(500)).await.is_none());
     }
 
     #[tokio::test]
     async fn an_offer_under_another_key_or_with_a_wrong_link_secret_gets_no_reply() {
         let relay = stand_ins::relay().await;
-        let key = RoomKey::new();
+        let room = Keys::new();
+        let key = room.room_key();
         let (offers, got) = answering();
-        let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
+        let _rendezvous = open(std::slice::from_ref(&relay.url), &room, SECRET, offers, WAIT).await.unwrap();
         let short = Duration::from_secs(2);
         // Another key: another tag, so the App's subscription never even brings it.
-        assert_eq!(ask(std::slice::from_ref(&relay.url), &RoomKey::new(), offer("o4", SECRET), RESEND, short).await, None);
+        assert_eq!(ask(std::slice::from_ref(&relay.url), &Keys::new().room_key(), offer("o4", SECRET), RESEND, short).await, None);
         // The right tag, sealed under another key: it doesn't open.
-        let other = RoomKey::new();
         let keys = Keys::new();
+        let other = Keys::new().room_key().sealing(&keys);
         let mut pool = Pool::open(std::slice::from_ref(&relay.url), json!({ "kinds": [KIND], "#p": [keys.public()] }), WAIT);
         assert!(pool.ready(WAIT).await);
         pool.publish(&keys.event(vec![vec![TAG.into(), key.tag()]], other.seal(offer("o5", SECRET).to_string().as_bytes())));
@@ -737,28 +845,32 @@ mod tests {
     #[tokio::test]
     async fn a_resent_offer_is_answered_again_to_its_page_only_not_at_once_and_asked_once() {
         let relay = stand_ins::relay().await;
-        let key = RoomKey::new();
+        let room = Keys::new();
+        let key = room.room_key();
         let (offers, got) = answering();
-        let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
+        let _rendezvous = open(std::slice::from_ref(&relay.url), &room, SECRET, offers, WAIT).await.unwrap();
         let (page, stranger) = (Keys::new(), Keys::new());
         let mut pool = Pool::open(std::slice::from_ref(&relay.url), json!({ "kinds": [KIND], "#p": [page.public(), stranger.public()] }), WAIT);
         assert!(pool.ready(WAIT).await);
         // Sealed again each time, as the page does: the same bytes in the same second are the same event.
-        let send = |pool: &Pool, keys: &Keys| pool.publish(&keys.event(vec![vec![TAG.into(), key.tag()]], key.seal(offer("same", SECRET).to_string().as_bytes())));
-        send(&pool, &page);
+        let send = |pool: &Pool, from: &Keys, sealed_by: &Keys| pool.publish(&from.event(vec![vec![TAG.into(), key.tag()]], key.sealing(sealed_by).seal(offer("same", SECRET).to_string().as_bytes())));
+        send(&pool, &page, &page);
         let first = pool.next().await.expect("answered");
         assert_eq!(tag_of(&first, "p"), Some(page.public().as_str()));
         let quiet = Duration::from_millis(500);
-        // A stranger's copies of the sealed offer, as often as they like, and the page's own too soon.
+        // A stranger's copies of the sealed offer and its own with the same id, as often as they like, and
+        // the page's too soon.
         for _ in 0..20 {
-            send(&pool, &stranger);
-            send(&pool, &page);
+            send(&pool, &stranger, &page);
+            send(&pool, &stranger, &stranger);
+            send(&pool, &page, &page);
         }
         assert!(tokio::time::timeout(quiet, pool.next()).await.is_err(), "nothing within ANSWER_AGAIN");
         tokio::time::sleep(ANSWER_AGAIN).await;
-        send(&pool, &stranger);
+        send(&pool, &stranger, &page);
+        send(&pool, &stranger, &stranger);
         assert!(tokio::time::timeout(quiet, pool.next()).await.is_err(), "and nothing to another key at any time");
-        send(&pool, &page);
+        send(&pool, &page, &page);
         let again = tokio::time::timeout(WAIT, pool.next()).await.expect("the page's resend is answered").unwrap();
         assert_eq!(tag_of(&again, "p"), Some(page.public().as_str()));
         assert_eq!(got.lock().unwrap().len(), 1);
@@ -767,12 +879,13 @@ mod tests {
     #[tokio::test]
     async fn a_page_of_another_version_hears_this_app_s_version_and_nothing_else() {
         let relay = stand_ins::relay().await;
-        let key = RoomKey::new();
+        let room = Keys::new();
+        let key = room.room_key();
         let (offers, got) = answering();
-        let _rendezvous = open(std::slice::from_ref(&relay.url), &key, SECRET, offers, WAIT).await.unwrap();
-        for (id, v) in [("o9", 3), ("o8", 1)] {
+        let _rendezvous = open(std::slice::from_ref(&relay.url), &room, SECRET, offers, WAIT).await.unwrap();
+        for (id, v) in [("o9", 4), ("o8", 2)] {
             let other = json!({ "v": v, "type": "offer", "id": id, "secret": SECRET, "something": "else" });
-            assert_eq!(ask(std::slice::from_ref(&relay.url), &key, other, RESEND, WAIT).await, Some(json!({ "v": 2, "type": "answer", "id": id })), "v{v}: this App's version, and nothing else");
+            assert_eq!(ask(std::slice::from_ref(&relay.url), &key, other, RESEND, WAIT).await, Some(json!({ "v": 3, "type": "answer", "id": id })), "v{v}: this App's version, and nothing else");
         }
         assert!(got.lock().unwrap().is_empty());
     }
