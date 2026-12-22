@@ -432,6 +432,35 @@ test('an App built with another key (a dry run\'s) is refused before anything is
   }
 });
 
+test('--app-run signs the exe of that run only once GitHub attests this commit of main made it', async () => {
+  const { dir, opts, env, app, done } = setup();
+  try {
+    const calls = [];
+    const given = { ...opts, app: undefined, appRun: '42' };
+    // As gh does: the download leaves the exe in the folder, and a failed check throws.
+    const gh = (attested) => (args) => {
+      calls.push(args);
+      if (args[0] === 'run') { mkdirSync(args.at(-1), { recursive: true }); writeFileSync(join(args.at(-1), 'live6ix-open.exe'), app('1.2.3')); }
+      if (args[0] === 'attestation' && !attested) throw new Error('no attestation');
+    };
+    await assert.rejects(release(given, { ...env, head: 'c0ffee', exec: gh(false) }), /no attestation/);
+    assert.ok(!existsSync(join(opts.work, MANIFEST)), 'nothing signed');
+    calls.length = 0;
+    const out = await release(given, { ...env, head: 'c0ffee', exec: gh(true) });
+    const exe = join(opts.work, 'app-run', 'live6ix-open.exe');
+    assert.deepEqual(calls, [
+      ['run', 'download', '42', '-R', REPO, '-n', 'live6ix-open-exe', '-D', join(opts.work, 'app-run')],
+      ['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', 'c0ffee', '--deny-self-hosted-runners'],
+    ]);
+    assert.deepEqual(readZip(readFileSync(out.zip)).get('live6ix-open.exe'), app('1.2.3'));
+    await assert.rejects(release({ ...opts, appRun: '42' }, env), /--app or --app-run, not both/);
+    const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'app-windows.yml'), 'utf8');
+    assert.ok(workflow.includes('name: live6ix-open-exe') && workflow.includes("github.ref == 'refs/heads/main'"), dir);
+  } finally {
+    done();
+  }
+});
+
 test('an encrypted key file asks its passphrase', async () => {
   const { opts, env, done } = setup({ encrypted: true });
   try {

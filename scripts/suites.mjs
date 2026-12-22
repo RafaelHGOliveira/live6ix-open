@@ -1,6 +1,6 @@
 // The suites scripts/pre-merge.mjs runs before a merge: the Sandcastle loop's (SUITE in .sandcastle/main.mts), plus the
 // Windows App's, which that Linux host can't run. A new suite step goes in both, and in
-// .github/workflows/ci.yml when it runs on Linux.
+// .github/workflows/ci.yml, in the job of each system it runs on.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, utimesSync } from 'node:fs';
 import { homedir } from 'node:os';
