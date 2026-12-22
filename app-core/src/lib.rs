@@ -14,6 +14,7 @@ pub mod stats;
 pub mod control;
 pub mod headless;
 pub mod local;
+mod door;
 pub mod network;
 pub mod channel;
 pub mod reach;

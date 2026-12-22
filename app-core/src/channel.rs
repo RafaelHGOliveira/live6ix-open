@@ -74,11 +74,13 @@ impl Link {
             return;
         }
         if let Some(id) = self.joined {
-            room.take(id, text);
+            if !room.take(id, text) {
+                self.close(rtc, network::BUSY);
+            }
             return;
         }
         let Some(browser) = network::viewer_hello(text) else { return self.close(rtc, network::NO_HELLO) };
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(network::QUEUE);
         let ip = remote.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |r| r.ip());
         match room.join(tx, ip, browser) {
             Ok(id) => {
@@ -90,6 +92,7 @@ impl Link {
                             return;
                         }
                     }
+                    let _ = outs.send((key, Out::Behind));
                 }));
             }
             Err(Refused::Banned) => self.out(rtc, Out::Removed(true)),
@@ -104,6 +107,8 @@ impl Link {
         }
         match out {
             Out::Text(text) => self.send(rtc, &text),
+            Out::Ping => {} // ICE keeps this one's life
+            Out::Behind => self.close(rtc, network::BUSY),
             Out::Removed(banned) => {
                 self.send(rtc, &serde_json::json!({ "type": "removed", "banned": banned }).to_string());
                 self.close(rtc, network::REMOVED);
@@ -478,6 +483,17 @@ mod tests {
         let (mut sixteenth, _) = join(&live.relay.url, &live.link).await;
         sixteenth.send(&fixture("hello-viewer"));
         assert_eq!(sixteenth.next().await, json!({ "type": "close", "code": 4429 }), "one limit for both transports");
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_sends_too_much_gets_the_socket_s_close_and_leaves_the_room() {
+        let mut live = live().await;
+        let (mut viewer, _) = live.viewer("8f14e45f-4444-467f-a8f8-1ad2ab1d2e4c").await;
+        for n in 0..=100 {
+            viewer.send(&fixture("capabilities").replace("Dalua", &format!("n{n}")));
+        }
+        assert_eq!(viewer.until(|m| m["type"] == "close").await["code"], network::BUSY);
+        live.command(|c| matches!(c, Command::Room(room) if room.is_empty())).await;
     }
 
     /// An open, joined Viewer that says nothing: past its `hello`'s deadline, the loop wakes only
