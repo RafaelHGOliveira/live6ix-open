@@ -7,7 +7,7 @@ use screen_share::channel;
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
 use screen_share::transmitter::Publish;
-use screen_share::{bundled, config, console, headless, inventory, job::Job, media, net, paths, restart, ui, ui_text, update, window};
+use screen_share::{bundled, config, console, headless, inventory, job::Job, media, net, paths, replay, restart, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
 use std::io::Write;
 use std::net::IpAddr;
@@ -192,8 +192,9 @@ async fn run() -> ExitCode {
     let start = config::restore(&config::load(&env.config_path), &inventory, Windows::DEFAULT_EXCLUSIONS);
     app::run_session::<Windows>(&env, job.clone(), inventory, start, &mut shutdown, Control { commands, events }).await;
     // End stream, from the page, the Card or Ctrl+C: the pages and the Viewers hear the App closed.
-    // The data channel's Viewers hear `ended` through the room, within `network.end()`'s wait.
-    tokio::join!(local.end(), network.end(), reach.stop());
+    // The data channel's Viewers hear `ended` through the room, within `network.end()`'s wait. None of
+    // them waits for a Clip still being saved, which has `replay::SAVE_WAIT` to finish.
+    tokio::join!(local.end(), network.end(), reach.stop(), replay::finish_saves());
     drop(media);
     let _ = done.send(());
     ExitCode::SUCCESS

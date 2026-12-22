@@ -130,6 +130,10 @@ pub struct Monitor {
     pub name: String,
     pub width: i32,
     pub height: i32,
+    /// The screen across runs of the App (its Windows device path), for `config::restore`; empty when
+    /// Windows doesn't tell. Never on the wire.
+    #[serde(skip)]
+    pub device: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

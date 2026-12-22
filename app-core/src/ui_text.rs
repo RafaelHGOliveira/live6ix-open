@@ -132,6 +132,7 @@ pub fn documented() -> Vec<String> {
             crate::transmitter::ENCODER_WARNING,
             crate::transmitter::CPU_WARNING,
             crate::view::form::NO_EXCLUSION,
+            crate::view::CLOSE_REPLAY,
         ]
         .map(String::from),
     );

@@ -37,6 +37,8 @@ The App keeps checking while it is open. If your internet address changes during
 
 With Replay on, the App keeps the last minutes of your screen in memory, and saving a Clip writes an MP4 to the `Live6ix` folder in your Videos folder (wherever Windows keeps it). The Host page lets you choose another folder.
 
+Closing the App while only Replay is on asks first: "Close Live6ix? The Replay minutes you haven't saved will be lost." A Clip you just saved is finished before the App closes, for up to 30 seconds.
+
 ## Updates
 
 At launch, the App reads this repo's update notice on GitHub (the `updates` branch), and contacts nothing else for updates but the release on GitHub that notice names. When there is one, the Card says "A new version is ready: … (you have …)." with **Update** and **Not now**. Update downloads the release's whole zip, checks it against a signature only the author can make, replaces `live6ix-open.exe` with the one in it, and opens the new version. If it can't be replaced, it stays as it was. The new exe is unsigned too, so Windows may show "Windows protected your PC" again. Live6ix 0.7.0 and older can't take a newer zip this way, because they look in it for files it no longer holds: download the new zip instead.
@@ -66,6 +68,8 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - On the Host page, "Server connection lost. Reconnecting…" and "The app lost connection. Waiting for it to return…": the page and the App reconnect by themselves; if the App was closed, open it again. "Stream ended or invalid link.": the Live ended, or this Host page is from an earlier one; open the Host page again from the Card.
 - "Couldn't update (…). Download it at https://github.com/RafaelHGOliveira/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
 - "Updated to … but couldn't restart (…). Open the app again."
+
+**Reporting a problem.** The App keeps a log, `%APPDATA%\live6ix-open\live6ix.log`, with the one of the time before in `live6ix.log.1`. It has what went wrong with the sound, the GPU or FFmpeg, and no link, name, chat message or anyone's IP address: attach it to your report. If your settings are gone, look for `config.json.bad` in the same folder: the App couldn't read that file, kept it and started over.
 
 ## Notes for v1
 

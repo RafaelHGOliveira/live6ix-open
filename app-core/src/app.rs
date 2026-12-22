@@ -361,7 +361,9 @@ impl<P: Platform> App<'_, P> {
     fn save_replay(&self) {
         let (replay, folder, ffmpeg, job) = (self.replay.clone(), self.clips_folder(), self.env.ffmpeg.clone(), self.job.clone());
         let events = self.events.clone();
+        let in_flight = replay::InFlight::new(); // whatever closes the App waits for it
         tokio::task::spawn_blocking(move || {
+            let _in_flight = in_flight;
             let mut remux = FfmpegRemux::<P>::new(ffmpeg, job);
             let saved = replay.save(&folder, P::local_time(), &mut remux);
             let Some((ok, message)) = replay::result_line(&saved, folder.path()) else { return };
@@ -559,7 +561,8 @@ fn stats_event(encoder: String, stats: &Stats, bitrate_kbps: Option<u32>) -> con
 }
 
 /// The session, until `shutdown` (the window's End stream or X, Ctrl+C) or the Host page's End
-/// stream (`Command::Quit`): the Stream stops and the call returns, which quits the App.
+/// stream (`Command::Quit`): the Stream stops and the call returns, which quits the App. A save asked
+/// before that goes on: `replay::finish_saves` waits for it.
 pub async fn run_session<P: Platform>(env: &Env, job: Arc<P::Job>, inventory: Inventory, config: StreamConfig, shutdown: &mut mpsc::UnboundedReceiver<()>, control: Control) {
     let Control { mut commands, events } = control;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
@@ -990,6 +993,56 @@ mod tests {
         };
         let ((), ()) = tokio::join!(session_loop(&env, Arc::new(TestJob::default()), control, &mut shutdown), script);
         assert!(press().is_none(), "closed");
+    }
+
+    /// A stand-in for FFmpeg's remux: a second later, the file its last argument names.
+    fn slow_remux(env: &Env) -> PathBuf {
+        let dir = env.config_path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        #[cfg(windows)]
+        let (path, script) = (dir.join("remux.cmd"), "@echo off\r\nping -n 2 127.0.0.1 >nul\r\n:next\r\nif \"%~2\"==\"\" goto last\r\nshift\r\ngoto next\r\n:last\r\necho clip>\"%~1\"\r\n");
+        #[cfg(unix)]
+        let (path, script) = (dir.join("remux.sh"), "#!/bin/sh\nsleep 1\nfor last; do :; done\necho clip > \"$last\"\n");
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// The session ends while a Clip is being saved, by the Card's End stream and by the Host page's:
+    /// it stops the Stream at once, and what closes the App (`finish_saves`) waits for the Clip.
+    #[tokio::test]
+    async fn closing_the_app_waits_for_the_save_in_flight() {
+        for from_the_page in [false, true] {
+            let mut env = env(if from_the_page { "page-quit-save" } else { "quit-save" });
+            env.ffmpeg = slow_remux(&env);
+            crate::platform::testing::REPLAY_FEED.set(crate::replay::test_stream(7000));
+            let (control, commands, mut seen) = fresh_control();
+            let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
+            let script = async {
+                let on = StreamConfig { replay: true, ..config::default_config(&config::approved(&inventory()), TestPlatform::DEFAULT_EXCLUSIONS) };
+                commands.send(Command::Configure(on)).unwrap();
+                commands.send(Command::Start).unwrap();
+                commands.send(Command::SaveReplay).unwrap();
+                until("the save never began", || env.clips_dir.exists()).await;
+                if from_the_page {
+                    commands.send(Command::Quit).unwrap();
+                } else {
+                    shutdown_tx.send(()).unwrap();
+                }
+            };
+            tokio::join!(session_loop(&env, Arc::new(TestJob::default()), control, &mut shutdown), script);
+            replay::finish_saves().await;
+            // What was said by then, with no more waiting.
+            let mut result = None;
+            while let Ok(event) = seen.try_recv() {
+                if let control::Event::ReplayResult { ok, message } = event {
+                    result = Some((ok, message));
+                }
+            }
+            assert_eq!(result, Some((true, "Clip saved: Monitor, 0:07".into())), "from the page: {from_the_page}");
+            assert_eq!(std::fs::read_dir(&env.clips_dir).unwrap().count(), 1);
+        }
     }
 
     /// Issue #38: a first launch, with no config.json yet, starts the Stream from Start alone, on what
