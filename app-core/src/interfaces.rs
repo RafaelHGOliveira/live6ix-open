@@ -16,8 +16,8 @@ pub enum Interfaces {
 }
 
 impl Interfaces {
-    /// This process's: every one, unless `LOOPBACK_ONLY` is set. This crate's own tests are on
-    /// loopback without it.
+    /// This process's: every one, unless `LOOPBACK_ONLY` is set. This crate's unit tests are on
+    /// loopback without it; tests/interfaces.rs checks what the App gets.
     pub fn here() -> Interfaces {
         if cfg!(test) { Interfaces::Loopback } else { Interfaces::of(std::env::var_os(LOOPBACK_ONLY).as_deref()) }
     }

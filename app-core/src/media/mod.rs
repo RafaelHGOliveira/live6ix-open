@@ -252,7 +252,8 @@ impl Handle {
 /// The running hub. Dropping it stops it and closes every peer.
 pub struct Media {
     handle: Handle,
-    port: u16,
+    /// The IPv4 socket's.
+    addr: SocketAddr,
     tasks: Vec<JoinHandle<()>>,
     /// Its loop's turns so far: an idle hub must leave it asleep.
     #[cfg(test)]
@@ -266,8 +267,13 @@ impl Media {
     /// hears `Command::Keyframe`.
     pub fn start(settings: Settings, ingest: Ingest, room: Option<Room>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Media> {
         let on = if settings.loopback { Interfaces::Loopback } else { Interfaces::here() };
+        Media::start_on(on, settings, ingest, room, commands)
+    }
+
+    fn start_on(on: Interfaces, settings: Settings, ingest: Ingest, room: Option<Room>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Media> {
         let v4 = bind(settings.port, on)?;
-        let port = v4.local_addr()?.port();
+        let addr = v4.local_addr()?;
+        let port = addr.port();
         let v6 = if settings.loopback { None } else { bind_v6(port, on) };
         let (cmds, inbox) = mpsc::unbounded_channel();
         let (packets_tx, packets) = mpsc::channel(INGEST_QUEUE);
@@ -289,7 +295,7 @@ impl Media {
         };
         Ok(Media {
             handle: Handle { cmds },
-            port,
+            addr,
             tasks: vec![tokio::spawn(supervise(parts))],
             #[cfg(test)]
             turns,
@@ -302,7 +308,7 @@ impl Media {
 
     /// The UDP port it serves from (`reach::Ports::udp`).
     pub fn port(&self) -> u16 {
-        self.port
+        self.addr.port()
     }
 }
 

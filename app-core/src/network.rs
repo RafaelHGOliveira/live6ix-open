@@ -108,9 +108,10 @@ const SILENT: Duration = Duration::from_secs(50);
 /// (`Shared::make_room`).
 const PROBE: Duration = Duration::from_secs(3);
 
-/// The listener's waits and limits: the App's (`default`), or a test's shorter ones.
+/// Where the listener opens, and its waits and limits: the App's (`default`), or a test's shorter ones.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
+    on: Interfaces,
     alone: Duration,
     request: Duration,
     connections: usize,
@@ -122,7 +123,7 @@ struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP, ping: PING, silent: SILENT, probe: PROBE }
+        Limits { on: Interfaces::here(), alone: ALONE, request: REQUEST_WAIT, connections: CONNECTIONS, per_ip: CONNECTIONS_PER_IP, ping: PING, silent: SILENT, probe: PROBE }
     }
 }
 
@@ -241,8 +242,7 @@ impl Network {
     }
 
     async fn limited(port: u16, events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>, limits: Limits) -> std::io::Result<Network> {
-        let on = Interfaces::here();
-        let listener = ipv4_listener(port, on).await?;
+        let listener = ipv4_listener(port, limits.on).await?;
         let addr = listener.local_addr()?;
         let hub = Hub {
             next: 0,
@@ -274,7 +274,7 @@ impl Network {
                 let _ = axum::serve(door, app.into_make_service_with_connect_info::<Peer>()).await;
             })
         };
-        let server6 = ipv6_listener(addr.port(), on).map(serve);
+        let server6 = ipv6_listener(addr.port(), limits.on).map(serve);
         let server = serve(listener);
         let forward = tokio::spawn(forward(events, shared.clone()));
         Ok(Network { addr, shared, server, server6, forward })
@@ -1084,6 +1084,23 @@ mod tests {
         assert!(secret.len() == 26 && secret.bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)), "{secret}");
         assert_ne!(secret, parts(&b).1, "new for each Live");
         assert_eq!(a.link(), format!("http://{}:{}/{secret}", lan_ip(), a.port()));
+    }
+
+    /// `start` in the App as shipped, on every interface: tests/interfaces.rs.
+    #[tokio::test]
+    async fn it_listens_on_the_interfaces_it_is_given_and_start_gives_it_this_process_s() {
+        for on in [Interfaces::Every, Interfaces::Loopback] {
+            // Windows would ask for a Firewall rule for this very test.
+            if cfg!(windows) && on == Interfaces::Every {
+                continue;
+            }
+            let (_events, from_session) = mpsc::unbounded_channel();
+            let (commands, _heard) = mpsc::unbounded_channel();
+            let network = Network::limited(0, from_session, commands, Limits { on, ..Limits::default() }).await.unwrap();
+            assert_eq!(network.addr.ip(), IpAddr::V4(on.v4()), "{on:?}");
+        }
+        let (network, _events, _commands) = started().await;
+        assert_eq!(network.addr.ip(), IpAddr::V4(Interfaces::here().v4()), "start");
     }
 
     #[tokio::test]
