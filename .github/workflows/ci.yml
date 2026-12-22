@@ -7,7 +7,8 @@ on:
   pull_request:
     # `edited`: a PR moved to another base is another merge to test. An edit of its title or text is none: its run
     # skips both jobs, in a group of its own so that it cancels nothing, and under another name, because a skipped
-    # `linux` or `windows` counts as passed for main's required checks, over a failure on the same commit too.
+    # `linux` or `windows` counts as passed for main's required checks, over a failure on the same commit too. GitHub
+    # doesn't evaluate a skipped job's name: the PR's list of checks shows the expression itself (seen on #112).
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
