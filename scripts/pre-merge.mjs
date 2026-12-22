@@ -39,7 +39,7 @@ export function onGithub(cwd, head, tree, pr) {
   if (spawnSync('git', ['merge-base', '--is-ancestor', MAIN, head], { cwd }).status !== 0) return false;
   if (git(cwd, 'diff', '--name-only', MAIN, tree, '--', CI)) return false;
   return JOBS.every((job) => {
-    // The newest run of each counts: moving the PR to another base cancels the jobs and starts them again on the same head.
+    // The newest run of each counts: closing and reopening the PR starts the jobs again on the same head.
     const runs = (pr.statusCheckRollup ?? []).filter((c) => c.workflowName === 'ci' && c.name === job);
     const newest = runs.reduce((a, b) => (a && a.startedAt > b.startedAt ? a : b), null);
     return newest?.conclusion === 'SUCCESS' && runs.every((c) => c.status === 'COMPLETED');

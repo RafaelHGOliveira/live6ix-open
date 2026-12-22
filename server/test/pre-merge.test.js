@@ -57,7 +57,7 @@ test('GitHub\'s two ci jobs cover a merge too, on the tree that lands and from t
     ['passed, then cancelled', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'CANCELLED', later), check('windows', 'SUCCESS')] })],
     ['passed, and running again', pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), check('windows', 'SUCCESS'), check('windows', '', later)] })],
   ]) assert.match(uncovered(repo, head, given), /no suite run/, what);
-  // Cancelled by a move to another base, then run again: in either order.
+  // Cancelled when the PR was closed and reopened, then run again: in either order.
   const again = [check('windows', 'CANCELLED'), check('windows', 'SUCCESS', later)];
   for (const runs of [again, again.toReversed()]) assert.equal(uncovered(repo, head, pr({}, { statusCheckRollup: [check('linux', 'SUCCESS'), ...runs] })), null);
   // A PR that changes the workflow could have it test nothing.
@@ -86,16 +86,9 @@ test('ci.yml runs every suite pre-merge runs: --check takes its word for them', 
   }
 });
 
-test('an edit of a PR\'s text skips ci\'s jobs under another name, and cancels no run', () => {
+test('an edit of a PR\'s title or text starts no ci run', () => {
   const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const text = "github.event.action == 'edited' && !github.event.changes.base.ref.from";
-  assert.ok(ci.includes(`\n  group: ci-\${{ github.ref }}\${{ ${text} && '-text' || '' }}\n`), 'the run of a text edit would cancel the suites');
-  const [linux, windows] = ci.split(/^ {2}windows:$/m);
-  for (const [name, job] of Object.entries({ linux, windows })) {
-    assert.ok(job.includes(`\n    if: \${{ !(${text}) }}\n`), `${name} runs for a text edit`);
-    // A required check that is skipped counts as passed, over a failure on the same commit too.
-    assert.ok(job.includes(`\n    name: \${{ ${text} && 'text edit' || '${name}' }}\n`), `a text edit would pass ${name}`);
-  }
+  assert.deepEqual(/^ {4}types: \[(.*)\]$/m.exec(ci)?.[1].split(', '), ['opened', 'synchronize', 'reopened']);
 });
 
 test('a failed suite, an uncommitted edit and an untracked file record nothing', () => {

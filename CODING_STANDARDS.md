@@ -7,7 +7,7 @@ says how to work; this file says what the code must look like.
 
 - A behaviour fix comes with a test that fails without it. For each one, name the production line whose
   removal turns it red. A test that calls the helper itself (`replay::finish_saves()`) stays green when
-  `main.rs` and `window.rs` stop calling it, so it covers the helper, not the fix.
+  `main.rs` stops calling it, so it covers the helper, not the fix.
 - A test of a default goes through the function production calls. Given the choice by the test, it stays
   green when the default changes: `Interfaces::Every` passed in says nothing about what `Network::start`
   picks.
