@@ -12,7 +12,7 @@
 //! repacketizing, so nothing depends on its H.265 and AV1 packetizers, and sends each packet when
 //! it is written; its pacer, in the spike (#74), held every Viewer at 7 to 8 fps on a 10 Mbps
 //! stream. A Viewer starts at the next keyframe start; its joining, a PLI and a FIR ask FFmpeg for
-//! one (`keyframe`, `Command::Keyframe`), at most one a second.
+//! one (`keyframe`, `Command::Keyframe`), at most one a second, and fewer for a Viewer that keeps asking.
 //!
 //! Every peer has a host candidate on each LAN address (`Settings::local`); the Mapped or IPv6
 //! path's public address (`Settings::public`) and what STUN saw from this port come as
@@ -25,6 +25,7 @@ mod sets;
 
 use crate::channel::Link;
 use crate::control::Command;
+use crate::interfaces::Interfaces;
 use crate::network::{self, Out, Room};
 use crate::protocol::Codec;
 use crate::reach::stun;
@@ -50,6 +51,10 @@ use tokio::task::JoinHandle;
 pub const UDP_PORT: u16 = 8189;
 /// Peers at once (LIMITS.md): the room's 15 Viewers and the ones reconnecting, on either path.
 pub const MAX_PEERS: usize = 60;
+/// Of those, the Punched path's at most: the 15 Viewers, each with the peer it reconnects from. Its
+/// offers have no per-address limit (`punched::OFFERS`) and one that never connects holds its peer for
+/// `CONNECT_WAIT`, so anyone with the link could otherwise leave the other Paths' Viewers none.
+pub const MAX_PUNCHED: usize = 30;
 /// A peer that isn't connected by then goes (hole punching or the browser's checks failed).
 pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(30);
 /// How often the STUN servers are asked again: the server-reflexive address stays fresh and the
@@ -67,7 +72,7 @@ const SESSION_CHARS: usize = 26;
 pub struct Settings {
     /// The UDP port asked for first (`UDP_PORT`); 0: any.
     pub port: u16,
-    /// Only 127.0.0.1 and no STUN: the e2e (SCREEN_SHARE_DIRECT_LOOPBACK) and the tests.
+    /// Only 127.0.0.1 and no STUN: the e2e (`Interfaces::Loopback`) and the tests.
     pub loopback: bool,
     /// `host:port` of each STUN server (`reach::Settings::stun`).
     pub stun: Vec<String>,
@@ -240,7 +245,7 @@ impl Handle {
     }
 
     /// A Punched Viewer's offer, with its data channel and its media: the peer's answer; none
-    /// for an offer it can't take or past `MAX_PEERS`.
+    /// for an offer it can't take or past `MAX_PUNCHED` or `MAX_PEERS`.
     pub async fn punch(&self, sdp: String) -> Option<String> {
         let (reply, answer) = oneshot::channel();
         self.cmds.send(Cmd::Punched { sdp, reply }).ok()?;
@@ -251,7 +256,8 @@ impl Handle {
 /// The running hub. Dropping it stops it and closes every peer.
 pub struct Media {
     handle: Handle,
-    port: u16,
+    /// The IPv4 socket's.
+    addr: SocketAddr,
     tasks: Vec<JoinHandle<()>>,
     /// Its loop's turns so far: an idle hub must leave it asleep.
     #[cfg(test)]
@@ -260,12 +266,19 @@ pub struct Media {
 
 impl Media {
     /// Binds the UDP port on every IPv4 interface (`Settings::port`, else any free one) and, when it
-    /// can, the same port on every IPv6 one, and serves until dropped. `room` is the Viewers' room
-    /// the Punched path's data channels join; `commands` hears `Command::Keyframe`.
+    /// can, the same port on every IPv6 one (in a test only loopback's, `Interfaces`), and serves
+    /// until dropped. `room` is the Viewers' room the Punched path's data channels join; `commands`
+    /// hears `Command::Keyframe`.
     pub fn start(settings: Settings, ingest: Ingest, room: Option<Room>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Media> {
-        let v4 = bind(settings.port, settings.loopback)?;
-        let port = v4.local_addr()?.port();
-        let v6 = if settings.loopback { None } else { bind_v6(port) };
+        let on = if settings.loopback { Interfaces::Loopback } else { Interfaces::here() };
+        Media::start_on(on, settings, ingest, room, commands)
+    }
+
+    fn start_on(on: Interfaces, settings: Settings, ingest: Ingest, room: Option<Room>, commands: mpsc::UnboundedSender<Command>) -> std::io::Result<Media> {
+        let v4 = bind(settings.port, on)?;
+        let addr = v4.local_addr()?;
+        let port = addr.port();
+        let v6 = if settings.loopback { None } else { bind_v6(port, on) };
         let (cmds, inbox) = mpsc::unbounded_channel();
         let (packets_tx, packets) = mpsc::channel(INGEST_QUEUE);
         let air = Arc::new(Air::default());
@@ -286,7 +299,7 @@ impl Media {
         };
         Ok(Media {
             handle: Handle { cmds },
-            port,
+            addr,
             tasks: vec![tokio::spawn(supervise(parts))],
             #[cfg(test)]
             turns,
@@ -299,7 +312,7 @@ impl Media {
 
     /// The UDP port it serves from (`reach::Ports::udp`).
     pub fn port(&self) -> u16 {
-        self.port
+        self.addr.port()
     }
 }
 
@@ -311,11 +324,10 @@ impl Drop for Media {
     }
 }
 
-/// The IPv4 socket (`loopback`: on 127.0.0.1 only) on `port`, or on any free one when it is taken.
-fn bind(port: u16, loopback: bool) -> std::io::Result<Arc<UdpSocket>> {
-    let ip = if loopback { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-    let socket = match std::net::UdpSocket::bind((ip, port)) {
-        Err(_) if port != 0 => std::net::UdpSocket::bind((ip, 0))?,
+/// The IPv4 socket, on `on`'s interfaces, on `port` or on any free one when it is taken.
+pub(crate) fn bind(port: u16, on: Interfaces) -> std::io::Result<Arc<UdpSocket>> {
+    let socket = match std::net::UdpSocket::bind((on.v4(), port)) {
+        Err(_) if port != 0 => std::net::UdpSocket::bind((on.v4(), 0))?,
         bound => bound?,
     };
     socket.set_nonblocking(true)?;
@@ -326,14 +338,14 @@ fn bind(port: u16, loopback: bool) -> std::io::Result<Arc<UdpSocket>> {
     Ok(Arc::new(UdpSocket::from_std(socket.into())?))
 }
 
-/// The same port on every IPv6 interface, IPv6 only (the IPv6 path's pinhole is for this port);
+/// The same port on `on`'s IPv6 interfaces, IPv6 only (the IPv6 path's pinhole is for this port);
 /// none where the PC has no IPv6 or the port is taken.
-fn bind_v6(port: u16) -> Option<Arc<UdpSocket>> {
+pub(crate) fn bind_v6(port: u16, on: Interfaces) -> Option<Arc<UdpSocket>> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).ok()?;
     socket.set_only_v6(true).ok()?;
     socket.set_nonblocking(true).ok()?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into()).ok()?;
+    socket.bind(&SocketAddr::from((on.v6(), port)).into()).ok()?;
     let _ = socket.set_send_buffer_size(4 << 20);
     UdpSocket::from_std(socket.into()).ok().map(Arc::new)
 }
@@ -550,6 +562,9 @@ impl Engine {
 
     fn punch(&mut self, sdp_text: &str) -> Option<String> {
         self.room.as_ref()?;
+        if self.peers.iter().filter(|p| p.viewer()).count() >= MAX_PUNCHED {
+            return None;
+        }
         self.next_key += 1;
         let (peer, answer) = self.accept(sdp_text, Some(Link::new(self.next_key)))?;
         self.peers.push(peer);

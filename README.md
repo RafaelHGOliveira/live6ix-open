@@ -59,7 +59,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "FFmpeg failed: …" on the Card: the Host page says what happened in one line, with FFmpeg's log under it.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.
-- "The video server stopped (…): restarting the stream": the part of the App that sends the video to your friends hit an error and started again; friends reconnect by themselves. If it keeps happening, the stream ends with "The video server keeps stopping".
+- "The video server stopped (…): restarting the stream": the part of the App that sends the video to your friends hit an error and started again; friends reconnect by themselves. If it keeps happening, the stream ends with "The video server keeps stopping". "The video server stopped (…) and started again": the same while nothing was going out to friends (stopped, paused or with Replay only). There is nothing to do, and a Replay goes on.
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU."
 - "Encoding on the CPU (libopenh264): expect high CPU use.": no GPU encoder passed the App's check.
 - "This Windows does not allow separating sound by app: the entire PC sound will go out." and "Couldn't isolate …'s sound; the whole PC's sound goes on air": your friends hear everything your PC plays.

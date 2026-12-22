@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 use screen_share::app::{self, Env};
 use screen_share::control::{self, Control, Event};
+use screen_share::interfaces::Interfaces;
 use screen_share::local::Local;
 use screen_share::channel;
 use screen_share::network::{self, Network};
@@ -155,17 +156,20 @@ async fn run() -> ExitCode {
     // Punched path holds; else the LAN's), which follows a network change; headless prints both.
     // `reach.stop()` below removes the router's mappings and pinholes and leaves the relays. The
     // IPv6 path only when the listener serves on IPv6. SCREEN_SHARE_PUNCHED (the Windows e2e,
-    // app/tests/rendezvous-e2e.mjs) leaves only the Punched path to hold.
+    // app/tests/rendezvous-e2e.mjs) leaves only the Punched path to hold. On loopback alone
+    // (SCREEN_SHARE_DIRECT_LOOPBACK, every Windows e2e) nothing outside this PC is asked.
     let mut settings = reach::Settings::new(saved.stun_servers.as_deref(), saved.relays.as_deref(), saved.rendezvous.as_deref());
     settings.router = net::gateway;
     if std::env::var_os("SCREEN_SHARE_PUNCHED").is_some() {
         settings = settings.punched_only();
     }
+    let loopback = Interfaces::here() == Interfaces::Loopback;
+    if loopback {
+        settings = settings.loopback_only();
+    }
     // The media hub (issue #76): the one process that opens the App's UDP port, which every Path
     // and the Punched path's peers share. FFmpeg sends it the Stream (`ingest`); it answers the
     // Viewers' WHEP through the network listener and the Rendezvous's offers into the Viewers' room.
-    // SCREEN_SHARE_DIRECT_LOOPBACK (the Windows e2e) keeps it on 127.0.0.1 with no STUN.
-    let loopback = std::env::var_os("SCREEN_SHARE_DIRECT_LOOPBACK").is_some();
     let media = match media::Media::start(media::Settings::new(settings.stun.clone(), loopback, local_addresses), ingest, Some(network.room()), commands_tx.clone()) {
         Ok(media) => media,
         Err(e) => {

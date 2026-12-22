@@ -20,6 +20,7 @@ pub use screen_share_core::app;
 pub use screen_share_core::control;
 pub use screen_share_core::headless;
 pub use screen_share_core::local;
+pub use screen_share_core::interfaces;
 pub use screen_share_core::network;
 pub use screen_share_core::channel;
 pub use screen_share_core::reach;

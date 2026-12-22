@@ -79,6 +79,11 @@ pub fn media_stopped(why: &str) -> String {
     format!("The video server stopped ({why}): restarting the stream")
 }
 
+/// The same with nothing going through it, off air or with Replay only: no stream restarts.
+pub fn media_restarted(why: &str) -> String {
+    format!("The video server stopped ({why}) and started again")
+}
+
 /// The Stream's error when the media server stopped again and again.
 pub const MEDIA_UNSTABLE: &str = "The video server keeps stopping";
 
@@ -107,6 +112,7 @@ pub fn documented() -> Vec<String> {
         crate::on_air::cant_isolate(&["…".to_string()]),
         bitrate_failed("…"),
         media_stopped("…"),
+        media_restarted("…"),
         MEDIA_UNSTABLE.to_string(),
         crate::view::panic_message("…"),
         format!("{}: …", crate::transmitter::FFMPEG_FAILED),

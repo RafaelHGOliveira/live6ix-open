@@ -293,12 +293,14 @@ impl<P: Platform> App<'_, P> {
 
     /// The media hub stopped by itself and started again (`media::supervise`): warns, and starts a
     /// Stream that was on over, as the separate media server's exit did (ADR 0006). Too many stops in
-    /// a row end it in an error.
+    /// a row end it in an error. Off air, or with Replay only, FFmpeg sends the hub nothing: only the
+    /// warning, and the Replay goes on.
     async fn on_media_stopped(&mut self, why: &str) {
-        P::ui().warn(&crate::ui_text::media_stopped(why));
-        if self.transmitter.is_none() || self.stream.off_air() {
+        if !self.running() || !self.on_air.config().transmit {
+            P::ui().warn(&crate::ui_text::media_restarted(why));
             return;
         }
+        P::ui().warn(&crate::ui_text::media_stopped(why));
         if too_many_stops(&mut self.media_stops, Instant::now()) {
             self.media_stops.clear();
             self.stop_transmitter().await;
@@ -1931,7 +1933,8 @@ mod tests {
         let warned = |why: &str| TEST_UI.lines.lock().unwrap().iter().any(|l| l.contains(&crate::ui_text::media_stopped(why)));
         // Off air: the warning, and nothing to start over.
         s.command(Command::MediaStopped("idle".into())).await;
-        assert!(warned("idle") && s.transmitter.is_none());
+        assert!(!warned("idle") && s.transmitter.is_none());
+        assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l.contains(&crate::ui_text::media_restarted("idle"))), "which promises no restart");
 
         s.command(Command::Start).await;
         s.on_status(Status::Streaming(Codec::Av1));
@@ -1947,6 +1950,24 @@ mod tests {
         assert_eq!(s.stream.state(), StreamState::Error, "again and again: an error, not a restart loop");
         assert_eq!(s.stream.message(), Some(crate::ui_text::MEDIA_UNSTABLE));
         assert!(s.transmitter.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stop_of_the_media_hub_with_replay_only_warns_and_leaves_ffmpeg_running() {
+        let env = env("media-stopped-replay");
+        let mut s = session(&env);
+        let only = StreamConfig { replay: true, transmit: false, ..s.on_air.config().clone() };
+        s.command(Command::Configure(only)).await;
+        s.command(Command::Start).await;
+        s.on_status(Status::Streaming(Codec::Av1));
+        for _ in 0..MEDIA_EXITS {
+            s.command(Command::MediaStopped("replay only".into())).await;
+        }
+        assert_eq!(s.job.stops.load(Ordering::Relaxed), 0, "the FFmpeg that fills the Replay sends the hub nothing");
+        assert!(s.running(), "nor do three in a minute end it");
+        assert_eq!((s.snapshot().state, s.stream.message()), (StreamState::Replay, None));
+        assert!(TEST_UI.lines.lock().unwrap().iter().any(|l| l.contains(&crate::ui_text::media_restarted("replay only"))));
+        s.stop_stream().await;
     }
 
     #[tokio::test]

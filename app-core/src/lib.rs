@@ -15,6 +15,7 @@ pub mod control;
 pub mod headless;
 pub mod local;
 mod door;
+pub mod interfaces;
 pub mod network;
 pub mod channel;
 pub mod reach;

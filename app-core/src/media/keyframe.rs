@@ -1,10 +1,39 @@
 //! Keyframe requests, coalesced. A Viewer joining, a PLI and a FIR each want a keyframe, and all the
 //! Viewers share one encoder: a keyframe asked for one reaches every Viewer and costs a burst of
 //! bitrate. So at most one is asked per `MIN_INTERVAL`, and the ones that come sooner become one,
-//! asked when the interval is over.
+//! asked when the interval is over. `Asks` keeps one Viewer from taking all of those for itself.
 use std::time::{Duration, Instant};
 
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest wait between two keyframes one Viewer's requests get (`Asks`).
+const MAX_WAIT: Duration = Duration::from_secs(8);
+/// A Viewer that got none for this long starts over from `MIN_INTERVAL`.
+const CALM: Duration = Duration::from_secs(16);
+
+/// One Viewer's PLIs and FIRs: the first is passed on at once, and each one passed on doubles how long
+/// the next waits, up to `MAX_WAIT`. A lost keyframe is soon asked for again, but a Viewer that asks
+/// without pause (its network loses every one, or it means to) doesn't impose one a second on
+/// everybody. The requests in between are dropped, not kept: a browser with no picture asks again, and
+/// the stream has keyframes of its own (`advanced.keyframeSec`). A Viewer's first keyframe isn't asked
+/// for here (`Peer::look`).
+#[derive(Debug, Default)]
+pub struct Asks {
+    /// When the last one was passed on, and how long the next waits from then.
+    last: Option<(Instant, Duration)>,
+}
+
+impl Asks {
+    /// Whether a request at `now` is passed on to `Keyframes`.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        let wait = match self.last {
+            Some((at, wait)) if now < at + wait => return false,
+            Some((at, wait)) if now < at + CALM => (wait * 2).min(MAX_WAIT),
+            _ => MIN_INTERVAL,
+        };
+        self.last = Some((now, wait));
+        true
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Keyframes {
@@ -94,5 +123,27 @@ mod tests {
         k.request(t0 + Duration::from_millis(10));
         assert!(k.tick(t0 + Duration::from_secs(3)));
         assert!(!k.request(t0 + Duration::from_millis(3500)), "the interval restarts from when it was asked");
+    }
+
+    /// The seconds, from `t0`, at which a Viewer asking every 100 ms for `secs` has a request passed on.
+    fn passed(asks: &mut Asks, t0: Instant, secs: u64) -> Vec<f64> {
+        (0..secs * 10).map(|n| Duration::from_millis(n * 100)).filter(|at| asks.allow(t0 + *at)).map(|at| at.as_secs_f64()).collect()
+    }
+
+    #[test]
+    fn a_viewer_asking_without_pause_gets_fewer_and_fewer() {
+        assert_eq!(passed(&mut Asks::default(), Instant::now(), 40), [0.0, 1.0, 3.0, 7.0, 15.0, 23.0, 31.0, 39.0]);
+    }
+
+    #[test]
+    fn a_viewer_that_was_calm_starts_over_and_one_viewer_s_wait_isn_t_another_s() {
+        let t0 = Instant::now();
+        let mut asks = Asks::default();
+        passed(&mut asks, t0, 10);
+        assert!(!asks.allow(t0 + Duration::from_secs(14)), "its next is at 15 s");
+        assert!(Asks::default().allow(t0 + Duration::from_secs(14)), "another Viewer's first goes at once");
+        // Its last was passed on at 7 s.
+        let calm = t0 + Duration::from_secs(7) + CALM;
+        assert_eq!(passed(&mut asks, calm, 5), [0.0, 1.0, 3.0]);
     }
 }
