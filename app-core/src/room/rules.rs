@@ -1,6 +1,6 @@
-//! Who is in the Live (issue #27): each Viewer socket's `capabilities`, and what follows from them:
-//! Auto's Audience, the host `count` with its Codec advice, the host `viewers` list and each
-//! Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
+//! The room's pure rules. Who is in the Live (issue #27): each Viewer socket's `capabilities`, and what
+//! follows from them: Auto's Audience, the host `count` with its Codec advice, the host `viewers` list
+//! and each Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
 //! own messages (issue #28): the Live chat, Kick and Ban, as the Host page sends and reads them.
 use crate::protocol::{Advice, Blocked, Codec, HostCount, Viewer, ViewerState};
 use serde::{Deserialize, Serialize};
@@ -52,23 +52,20 @@ impl ChatEntry {
     }
 }
 
+/// A chat message on its own (chat.json, chat-host.json); `chat_history` has the bare entries.
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "chat")]
+pub struct Said<'a> {
+    #[serde(flatten)]
+    pub entry: &'a ChatEntry,
+}
+
 /// A ban as the Host page sees it (bans.json): never its IP or Browser mark.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct PublicBan {
     pub id: String,
     pub name: String,
     pub at: u64,
-}
-
-/// What the Host page asks of the room (kick.json, unban.json, chat_send.json), through the session
-/// to the network listener, which holds the Viewers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ToRoom {
-    /// Out now (`ban`: and kept out for the rest of the Live): every socket of the tab `id`.
-    Kick { id: String, ban: bool },
-    Unban { id: String },
-    /// The Host page's chat message, already cleaned and not blank.
-    Say { text: String },
 }
 
 /// A raw `chat_send.text` as one line: line breaks, control and format characters and odd spaces
@@ -79,18 +76,24 @@ pub fn clean_chat(text: &str) -> Option<String> {
         return None;
     }
     let joins = |c: char| matches!(c, '\u{200C}' | '\u{200D}' | '\u{E0020}'..='\u{E007F}');
-    let odd = |c: char| c.is_control() || c.is_whitespace() || format_char(c) || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}');
     let spaced: String = text.chars().map(|c| if odd(c) && !joins(c) { ' ' } else { c }).collect();
     let out = spaced.trim();
     let visible = out.chars().any(|c| !joins(c) && !c.is_whitespace() && !mark(c));
     visible.then(|| out.to_string())
 }
 
-/// Unicode's format characters (Cf), but for the joiners and tags `clean_chat` keeps.
+/// What becomes a space in a name and, but for an emoji sequence's joiners and tags, in a chat text, so
+/// neither can reorder, break or hide what is around it (public/names.js `strip`): control and format
+/// characters, the other spaces and the letters that draw as blank (Hangul fillers, blank Braille).
+fn odd(c: char) -> bool {
+    c.is_control() || c.is_whitespace() || format_char(c) || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}')
+}
+
+/// Unicode's format characters (Cf).
 fn format_char(c: char) -> bool {
     matches!(c, '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}')
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 /// The combining marks that draw nothing on their own: a text of only these is blank.
@@ -170,9 +173,11 @@ impl Declared {
     }
 }
 
-/// Control characters and odd spaces become spaces, then trimmed and cut to 40; blank is "Viewer".
+/// `odd` characters become spaces, then trimmed and cut to 40; blank is "Viewer". The page sends it cleaned
+/// by the same rule (public/names.js `cleanName`; both read docs/protocol/name-cases.json), but whoever has
+/// the link can send anything.
 fn clean_name(name: &str) -> String {
-    let spaced: String = name.chars().map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c }).collect();
+    let spaced: String = name.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
     let cut: String = spaced.trim().chars().take(MAX_NAME).collect();
     let cut = cut.trim_end();
     if cut.is_empty() { "Viewer".into() } else { cut.into() }
@@ -265,6 +270,17 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_message_goes_as_its_fixtures_and_never_with_the_tab_to_a_viewer() {
+        let value = |name: &str| serde_json::from_str::<Value>(&fixture(name)).unwrap();
+        let chat = ChatEntry { id: 17, at: 1760450000000, name: "Dalua".into(), text: "que jogada".into(), host: false, tab: Some("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into()) };
+        assert_eq!(serde_json::to_value(Said { entry: &chat }).unwrap(), value("chat-host"));
+        assert_eq!(serde_json::to_string(&Said { entry: &chat.for_viewers() }).unwrap(), r#"{"type":"chat","id":17,"at":1760450000000,"name":"Dalua","text":"que jogada"}"#);
+        assert_eq!(serde_json::to_value(Said { entry: &chat.for_viewers() }).unwrap(), value("chat"));
+        let host = ChatEntry { id: 16, at: 1760449990000, name: "Rafael".into(), text: "bora".into(), host: true, tab: None };
+        assert_eq!(serde_json::to_value([&host, &chat.for_viewers()]).unwrap(), value("chat_history")["messages"]);
+    }
+
+    #[test]
     fn a_chat_text_is_one_line_within_300_and_never_blank() {
         assert_eq!(clean_chat(" que\njogada\u{0007}! "), Some("que jogada !".into()));
         assert_eq!(clean_chat("a\u{200B}b\u{202E}c\u{3164}"), Some("a b c".into()), "format characters and blank-looking letters");
@@ -300,6 +316,21 @@ mod tests {
         let long = Declared::parse(&format!(r#"{{"type":"capabilities","codecs":[],"name":"{}","tab":"{}"}}"#, "x".repeat(50), "t".repeat(65)), "c3").unwrap();
         assert_eq!((long.name.chars().count(), long.tab.as_str()), (40, "c3"));
         assert!(Declared::parse(&fixture("hello-viewer"), "c4").is_none(), "another message");
+    }
+
+    /// The page's own rule (public/names.js `cleanName`, which reads the same cases): a page can send any
+    /// name, and one the App let through reaches the Host page and every Viewer.
+    #[test]
+    fn a_name_is_cleaned_as_the_page_cleans_it() {
+        let name = |typed: &str| Declared::parse(&serde_json::json!({ "type": "capabilities", "name": typed }).to_string(), "c1").unwrap().name;
+        let table: Value = serde_json::from_str(&fixture("name-cases")).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            assert_eq!(name(case["typed"].as_str().unwrap()), case["name"].as_str().unwrap(), "{case}");
+        }
+        for c in table["spaces"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()) {
+            assert_eq!(name(&format!("a{c}b")), "a b", "U+{:04X}", u32::from(c.chars().next().unwrap()));
+            assert_eq!(name(c), "Viewer");
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! whole process and hands each line to whoever waits: a prompt such as `pause` takes the next line;
 //! while a session runs, a line is a command. Every event the session sends the window goes to
 //! stdout as an `event <json>` line (`state`, `inventory`, `count`, `viewers`, `stats`,
-//! `replay_result`, `clips_folder`, `host_page`): all but the preview's stills, which are no line.
+//! `replay_result`, `clips_folder`, `host_page`, `link`, `reach`): all but the preview's stills, which are
+//! no line. The room's chat, bans and kicks don't go through the session, so they are none either.
 //! The Host page's control socket (`local`) drives a headless run as well as stdin does.
 //! Window mode never starts the reader.
 use crate::control::{Command, Event};
@@ -159,7 +160,7 @@ pub fn event_line(event: &Event) -> String {
 }
 
 /// Prints every event until the session loop's senders are gone, and hands each on to `onward`
-/// (the Host page's listener). A still, a reader or a Host page's room request goes on but prints nothing.
+/// (the Host page's listener and the room). A still or the Stream's parameter sets go on but print nothing.
 pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mpsc::UnboundedSender<Event>) {
     while let Some(event) = events.recv().await {
         if let Some(line) = printed(&event) {
@@ -170,7 +171,7 @@ pub async fn print_events(mut events: mpsc::UnboundedReceiver<Event>, onward: mp
 }
 
 fn printed(event: &Event) -> Option<String> {
-    (!matches!(event, Event::Thumbnail(_) | Event::ToRoom(_) | Event::ParameterSets(_))).then(|| event_line(event))
+    (!matches!(event, Event::Thumbnail(_) | Event::ParameterSets(_))).then(|| event_line(event))
 }
 
 #[cfg(test)]

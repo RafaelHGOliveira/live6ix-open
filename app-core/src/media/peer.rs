@@ -3,9 +3,9 @@
 use super::keyframe::Asks;
 use super::rtp::{Packet, carries_parameter_sets};
 use super::{CONNECT_WAIT, Sockets, sdp};
-use crate::channel::Link;
-use crate::network::{Out, Room};
+use crate::channel::{Heard, Link};
 use crate::protocol::Codec;
+use crate::room::Room;
 use std::net::SocketAddr;
 use std::time::Instant;
 use str0m::format::Codec as Format;
@@ -85,7 +85,7 @@ fn write(rtc: &mut Rtc, track: &mut Track, pt: Pt, ts: u32, at: Instant, marker:
 /// What a peer needs from the hub while it runs.
 pub struct Ctx<'a> {
     pub room: Option<&'a Room>,
-    pub outs: &'a mpsc::UnboundedSender<(u64, Out)>,
+    pub outs: &'a mpsc::UnboundedSender<(u64, Heard)>,
     /// Set when a Viewer wants a keyframe (it joined, or sent a PLI or a FIR).
     pub keyframe: &'a mut bool,
 }
@@ -135,12 +135,8 @@ impl Peer {
 
     /// Whether media flows to it: the connection is up and, on the Punched path, its Viewer is in
     /// the room past the Name gate (what the WHEP token proved on the socket).
-    fn ready(&self, room: Option<&Room>) -> bool {
-        self.connected
-            && match &self.link {
-                None => true,
-                Some(link) => link.joined().is_some_and(|id| room.is_some_and(|room| room.admitted(id))),
-            }
+    fn ready(&self) -> bool {
+        self.connected && self.link.as_ref().is_none_or(Link::admitted)
     }
 
     /// Declares the send stream of a newly negotiated m-line: its SSRC, the payload type of each codec.
@@ -187,10 +183,10 @@ impl Peer {
         }
     }
 
-    /// What the room sends the Viewer's data channel.
-    pub fn out(&mut self, out: Out) {
+    /// What the room tells the Viewer's data channel.
+    pub fn hear(&mut self, heard: Heard) {
         if let Some(link) = &mut self.link {
-            link.out(&mut self.rtc, out);
+            link.hear(&mut self.rtc, heard);
         }
     }
 
@@ -215,7 +211,7 @@ impl Peer {
         if self.open {
             return;
         }
-        if self.ready(ctx.room) {
+        if self.ready() {
             self.open = true;
             self.gated = true;
             *ctx.keyframe = true;
@@ -270,13 +266,6 @@ impl Peer {
             Some(link) => link.deadline(),
             None if !self.connected => Some(self.born + CONNECT_WAIT),
             None => None,
-        }
-    }
-
-    /// Leaves the room, if it was in it.
-    pub fn leave(&mut self, room: Option<&Room>) {
-        if let (Some(link), Some(room)) = (&mut self.link, room) {
-            link.leave(room);
         }
     }
 }
