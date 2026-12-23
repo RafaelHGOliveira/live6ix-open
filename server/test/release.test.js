@@ -144,6 +144,8 @@ test('the upload creates the source release first, then the zip\'s release with 
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'app/ffmpeg/LICENSE.txt']) {
       assert.ok(notes.includes(`(https://github.com/${REPO}/blob/v1.2.3/${name})`) && existsSync(join(ROOT, name)), notes);
     }
+    // ADR 0008: the first run after an elevated App's update is still elevated.
+    assert.match(notes, /Updating from 0\.8\.3 or older.*close Live6ix and open it again/);
   } finally {
     done();
   }
