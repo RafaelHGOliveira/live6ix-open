@@ -675,8 +675,8 @@ mod tests {
         let amf = ["h264_amf", "hevc_amf", "av1_amf"];
         let (approved, direct, calls) = direct_probes(|_| Probe::Passed).await;
         assert_eq!((approved, direct), (amf.map(String::from).to_vec(), amf.map(String::from).to_vec()));
-        assert_eq!(calls.len(), 4, "three AMF and libx264: {calls:?}");
-        assert_eq!(calls[3], ("libx264".into(), Chain::READBACK), "only AMF is tried that way");
+        assert_eq!(calls.len(), 4, "three AMF and libopenh264: {calls:?}");
+        assert_eq!(calls[3], ("libopenh264".into(), Chain::READBACK), "only AMF is tried that way");
     }
 
     #[tokio::test]

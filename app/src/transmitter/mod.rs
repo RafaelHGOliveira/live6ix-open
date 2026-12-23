@@ -3,6 +3,7 @@ pub mod args;
 pub mod control;
 pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, KILL_WAIT, Publish, Settings, Status, kill, policy};
 pub mod process;
+mod zero_copy;
 
 use crate::audio::engine;
 use crate::job::Job;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
+use zero_copy::ZeroCopy;
 
 pub struct Transmitter {
     stop: watch::Sender<bool>,
@@ -187,6 +189,7 @@ async fn once(
     let chain = crate::encoders::chain(&encoder.encoder);
     let process::Running { mut child, mut stdin, mut progress, tail } =
         process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, chain, source_size), job, &encoder.encoder)?;
+    let mut zero_copy = chain.direct.then(|| ZeroCopy::new(&encoder.encoder));
     // Only the keyframes asked for from here on: those of an earlier run are no news to this one.
     let mut asked = keyframes.clone();
     asked.mark_unchanged();
@@ -248,7 +251,11 @@ async fn once(
     let exit = loop {
         tokio::select! {
             r = child.wait() => break Some(r?),
+            _ = ZeroCopy::stalled(&mut zero_copy) => break kill(&mut child).await,
             Some(p) = progress.recv() => {
+                if let Some(run) = &mut zero_copy {
+                    run.progress(p.frame);
+                }
                 if !streaming && p.frame > 0 {
                     streaming = true;
                     let _ = status.send(Status::Streaming(encoder.codec));
@@ -292,12 +299,10 @@ async fn once(
     writer.abort();
     let tail = tail.lock().unwrap().text();
     let ended = classify(exit.and_then(|e| e.code()), requested, &tail);
-    // The probe is 5 frames at 720p: a live that fails straight from the GPU goes on through memory (issue #123).
-    if chain.direct && matches!(ended, Ended::Failed(_)) {
-        eprintln!("encoders: {} failed straight from the GPU; through memory from here on", encoder.encoder);
-        crate::encoders::drop_direct(&encoder.encoder);
-    }
-    Ok(ended)
+    Ok(match &zero_copy {
+        Some(run) => run.ended(ended),
+        None => ended,
+    })
 }
 
 #[cfg(test)]

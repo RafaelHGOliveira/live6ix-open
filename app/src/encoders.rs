@@ -45,6 +45,10 @@ pub fn latency_flags(encoder: &str) -> bool {
 /// by the inventory; a run that fails takes its encoder out until the App closes.
 static DIRECT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// The tests that write `DIRECT`, one at a time.
+#[cfg(test)]
+pub static DIRECT_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub fn set_direct(list: Vec<String>) {
     *DIRECT.lock().unwrap() = list;
 }
@@ -335,8 +339,9 @@ mod tests {
         assert!(latency_flags("h264_qsv"));
     }
 
-    #[test]
-    fn an_encoder_that_fails_straight_from_the_gpu_goes_back_to_the_readback() {
+    #[tokio::test]
+    async fn an_encoder_that_fails_straight_from_the_gpu_goes_back_to_the_readback() {
+        let _alone = DIRECT_TESTS.lock().await;
         set_direct(vec!["hevc_amf".into(), "av1_amf".into()]);
         assert_eq!(chain("av1_amf"), Chain::DIRECT);
         assert_eq!(chain("h264_amf"), Chain::READBACK, "never approved that way");
