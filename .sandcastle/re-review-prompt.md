@@ -21,7 +21,7 @@ Do not review untouched code again and do not raise new nits about it. You may r
 
 - Do NOT edit files, commit, push, merge, approve or close anything.
 - Post exactly one review with `gh pr review {{PR}} --comment --body-file <file>`.
-- Start with a one-line verdict: **ready to merge** (no blockers left) or **needs changes** (at least one blocker). Then `### Blockers`: each blocker still unresolved (keep the id it had in your last review) or introduced by the fix, with `file:line`, what is wrong and a concrete fix. Then `### Nits`: optional points for the owner; nobody fixes them automatically. Say plainly when a section is empty.
+- Start with a one-line verdict naming the commit you read (`git rev-parse --short HEAD`), in these words, which live6ix's `merge-guard` hook looks for: ``**ready to merge** at `<commit>` `` (no blockers left) or ``**needs changes** at `<commit>` `` (at least one blocker). Then `### Blockers`: each blocker still unresolved (keep the id it had in your last review) or introduced by the fix, with `file:line`, what is wrong and a concrete fix. Then `### Nits`: optional points for the owner; nobody fixes them automatically. Say plainly when a section is empty.
 
 When the review is posted, output the blockers as JSON between `<verdict>` and `</verdict>` tags, with `"repeat": true` on every blocker you already raised in your last review that is still not resolved, for example `<verdict>{"blockers":[{"id":"B1","summary":"one line","repeat":true}]}</verdict>` (an empty list when there are none), then:
 
