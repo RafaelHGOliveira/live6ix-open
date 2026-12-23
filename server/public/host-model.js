@@ -15,6 +15,11 @@ export const DRAWS = ['room', 'bans', 'form', 'formAgain', 'start', 'encoder', '
 const ENDED = ['ended', 'stats', 'preview'];
 const RECONNECTING = { badge: 'reconnecting', label: 'Reconnecting', log: null };
 
+// How long until the Preview pauses, in ms, or null while the Broadcaster is on the page: it costs their
+// PC a decode. A tab still visible on another monitor behind a game is only out of focus (issue #122):
+// longer there, for a glance elsewhere; hidden, a quick alt-tab keeps it.
+export const previewAwayMs = (hidden, focused) => (hidden ? 5000 : focused ? null : 10000);
+
 // The link card's Reach lines from the App's `reach` (reach.json, issues #30, #31, #34): who can
 // watch, its one next step as the App words it, and the link to send, the first one: none while
 // the checks run, and the LAN's only when no internet Path holds (issue #63).
