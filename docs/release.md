@@ -116,12 +116,12 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
-   Then check that the zip's App runs by itself, with no FFmpeg around. A release build asks for administrator rights; `RunAsInvoker` runs it without them, and `inventory` opens no window and no port, so an agent can do this:
+   Then check that the zip's App runs by itself, with no FFmpeg around. `inventory` opens no window and no port, so an agent can do this:
 
    ```powershell
    $t = New-Item -ItemType Directory "$env:TEMP\live6ix ção $(New-Guid)"
    Expand-Archive build\release-<version>\Live6ix-<version>.zip "$t\app"
-   $env:__COMPAT_LAYER = 'RunAsInvoker'; $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
+   $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
    & "$t\app\live6ix-open.exe" inventory | Out-String     # lists the PC's encoders
    $LASTEXITCODE                                          # 0

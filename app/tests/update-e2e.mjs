@@ -124,7 +124,7 @@ async function main(work, asked) {
     const folder = join(dir, 'app');
     mkdirSync(folder);
     for (const [name, bytes] of files) writeFileSync(join(folder, name), bytes);
-    // A release that asks for administrator rights runs without them, and Windows asks nothing.
+    // The releases up to 0.8.3 ask for administrator rights (ADR 0008): run without them, Windows asks nothing.
     process.env.__COMPAT_LAYER = 'RunAsInvoker';
     const said = await run([join(folder, APP)], { dir, served });
     const wrong = faults({ said, folder, files: [...files.keys()], from, version, exe });
