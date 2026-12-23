@@ -183,7 +183,7 @@ mod tests {
 
     /// tests/fixtures/release.zip is `zip()` of scripts/release-zip.mjs over three entries: live6ix-open.exe
     /// ("live6ix-open.exe of the fixture\n" 100 times, so deflated), ffmpeg.exe (one line) and
-    /// `sourcePointer("0.2.0")` as FFMPEG-SOURCE.txt.
+    /// the FFMPEG-SOURCE.txt that zips had up to 0.8.3.
     #[test]
     fn a_zip_from_release_zip_mjs_gives_its_files_back() {
         let dir = scratch("fixture");

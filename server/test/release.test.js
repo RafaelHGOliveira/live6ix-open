@@ -138,9 +138,12 @@ test('the upload creates the source release first, then the zip\'s release with 
     assert.deepEqual(calls[1], out.args);
     assert.equal(out.args.at(-1), out.zip);
     assert.ok(!asked.some((q) => q.args[0] === 'api'), 'nothing touches the updates branch');
-    // FFMPEG-SOURCE.txt names that release and the tar's hash.
-    const pointer = readZip(readFileSync(out.zip)).get('FFMPEG-SOURCE.txt').toString();
-    assert.ok(pointer.includes(`/releases/download/${tagOf(source)}/ffmpeg-source.tar`) && pointer.includes(sha256(source)), pointer);
+    // The zip holds the App alone, so the notes beside it name that release and the licenses, as of this tag.
+    const notes = readFileSync(out.args[out.args.indexOf('--notes-file') + 1], 'utf8');
+    assert.ok(notes.includes(`/releases/tag/${tagOf(source)})`), notes);
+    for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
+      assert.ok(notes.includes(`(https://github.com/${REPO}/blob/v1.2.3/${name})`) && existsSync(join(ROOT, name)), notes);
+    }
   } finally {
     done();
   }

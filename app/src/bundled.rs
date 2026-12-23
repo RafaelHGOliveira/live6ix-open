@@ -43,7 +43,7 @@ pub fn ffmpeg(exe_dir: &Path, wanted: Option<PathBuf>, local: &Path, bundle: Opt
     };
     let bin = local.join("bin");
     let ffmpeg = unpack(&bin, FFMPEG, bundle.ffmpeg, bundle.sha256).map_err(|why| screen_share_core::siblings::unpack_failed(&bin.display().to_string(), &why))?;
-    // The notices are also on every GitHub release; one that can't be written stops nothing.
+    // Every GitHub release's notes link the notices too; one that can't be written stops nothing.
     let _ = notices(&local.join("notices"), bundle.notices);
     Ok(ffmpeg)
 }

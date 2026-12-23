@@ -88,8 +88,8 @@ fn deflate(out: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// FFMPEG-SOURCE.txt, word for word as scripts/release-zip.mjs's `sourcePointer` writes it into the
-/// Release zip, with its `sourceTag`.
+/// FFMPEG-SOURCE.txt: where FFmpeg's Corresponding Source is, on the release whose tag
+/// scripts/release-zip.mjs's `sourceTag` gives (server/test/release-zip.test.js compares them).
 fn source_pointer(version: &str, sha256: &str) -> String {
     const REPO: &str = "https://github.com/RafaelHGOliveira/live6ix-open";
     let tag = format!("ffmpeg-{version}-{}", &sha256[..12]);

@@ -120,7 +120,7 @@ _Avoid_: token, invite, password
 
 ### Releases
 
-**Release zip**: what a GitHub release ships: the App, its only program, with the license, the third-party notices and FFmpeg's license and source pointer. Unsigned.
+**Release zip**: what a GitHub release ships: the App and no other file; the App carries its licenses and notices. Unsigned.
 
 **Update manifest**: the Ed25519-signed file, an asset of each release, that names the version and the zip's SHA-256; the App updates only from a manifest that verifies against its embedded key.
 

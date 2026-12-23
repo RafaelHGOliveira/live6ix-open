@@ -57,7 +57,7 @@ jobs:
             $env:GH_TOKEN = ''
             & "$last\app\live6ix-open.exe" inventory | Out-Null
             Copy-Item "$last\local\bin\ffmpeg.exe" "$dir\ffmpeg.exe"
-            Copy-Item "$last\app\FFMPEG-LICENSE.txt" "$dir\LICENSE.txt"
+            Copy-Item "$last\local\notices\FFMPEG-LICENSE.txt" "$dir\LICENSE.txt"
           }
           exit 0
       - uses: actions/upload-artifact@v4
@@ -106,7 +106,7 @@ jobs:
           path: app/target/release/live6ix-open.exe
           if-no-files-found: error
           retention-days: 7
-      - name: The exe unpacks the pinned ffmpeg.exe
+      - name: The exe unpacks the pinned ffmpeg.exe and the licenses
         env:
           SCREEN_SHARE_LOCAL: ${{ runner.temp }}\check\local
           SCREEN_SHARE_CONFIG: ${{ runner.temp }}\check\config.json
@@ -116,6 +116,10 @@ jobs:
           $pin = (Get-Content app\ffmpeg\ffmpeg.exe.sha256).Split(' ')[0]
           $hash = (Get-FileHash "$env:SCREEN_SHARE_LOCAL\bin\ffmpeg.exe").Hash.ToLower()
           if ($hash -ne $pin) { throw "the App unpacked $hash, not the pinned $pin" }
+          # The zip holds the exe alone: these are the only copies of the licenses that come with it.
+          foreach ($name in 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt') {
+            if (-not (Test-Path "$env:SCREEN_SHARE_LOCAL\notices\$name")) { throw "the App didn't unpack $name" }
+          }
           (Get-FileHash app\target\release\live6ix-open.exe).Hash.ToLower()
           exit 0
   attest:
