@@ -3,16 +3,6 @@
 //! properties. No Slint here, so it tests without a window.
 use crate::protocol::StreamState;
 
-pub mod form;
-pub mod host;
-
-/// docs/protocol/<name>.json as `T`, for the view modules' tests.
-#[cfg(test)]
-pub(crate) fn fixture<T: serde::de::DeserializeOwned>(name: &str) -> T {
-    let text = std::fs::read_to_string(format!("{}/../docs/protocol/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Step(String),

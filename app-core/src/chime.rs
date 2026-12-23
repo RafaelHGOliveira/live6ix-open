@@ -112,21 +112,6 @@ fn pcm(s: f32) -> i16 {
     (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
-/// When a `count` rings the chime (`page.js`): while live, on a change against the last count
-/// seen, rising if it went up. Every count, live or not, becomes the one the next is compared to,
-/// so a stop (everyone leaves at once) and the first count are no news.
-#[derive(Debug, Default)]
-pub struct Cue {
-    watching: Option<u32>,
-}
-
-impl Cue {
-    pub fn count(&mut self, watching: u32, live: bool) -> Option<Tone> {
-        let before = self.watching.replace(watching)?;
-        (live && before != watching).then_some(if watching > before { Tone::Rising } else { Tone::Falling })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,17 +193,4 @@ mod tests {
         assert_eq!(s.len(), 18_240 * CHANNELS);
         assert!(s.chunks(CHANNELS).all(|f| f[0] == f[1]));
         assert!(s.iter().all(|x| x.is_finite()));
-    }
-
-    #[test]
-    fn a_count_rings_only_while_live_and_only_on_a_change() {
-        let mut cue = Cue::default();
-        assert_eq!(cue.count(0, true), None, "the first count is the baseline");
-        assert_eq!(cue.count(1, true), Some(Tone::Rising));
-        assert_eq!(cue.count(1, true), None);
-        assert_eq!(cue.count(3, true), Some(Tone::Rising));
-        assert_eq!(cue.count(2, true), Some(Tone::Falling));
-        assert_eq!(cue.count(0, false), None, "stopping drops everyone at once: no news");
-        assert_eq!(cue.count(1, true), Some(Tone::Rising), "compared with the count seen while stopped");
-    }
-}
+    }}

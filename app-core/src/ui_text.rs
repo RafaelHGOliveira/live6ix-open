@@ -62,6 +62,9 @@ pub fn status_text(state: StreamState, streamed: bool, codec: Option<Codec>, con
 /// The audio engine's warning when the chosen microphone is gone (app's `audio::engine`).
 pub const MIC_MISSING: &str = "The chosen microphone isn't connected: nothing from it goes on air.";
 
+/// The Host page's note under the app list (index.html) when this Windows can't capture sound per app.
+pub const NO_EXCLUSION: &str = "This Windows does not allow separating sound by app: the entire PC sound will go out.";
+
 /// The warning when a Reconfigure fails and the Stream restarts instead.
 pub fn bitrate_failed(error: &str) -> String {
     format!("The bitrate didn't change on the air ({error}): restarting the stream")
@@ -131,7 +134,7 @@ pub fn documented() -> Vec<String> {
             crate::transmitter::UPLOAD_WARNING,
             crate::transmitter::ENCODER_WARNING,
             crate::transmitter::CPU_WARNING,
-            crate::view::form::NO_EXCLUSION,
+            NO_EXCLUSION,
             crate::view::CLOSE_REPLAY,
         ]
         .map(String::from),
@@ -183,6 +186,12 @@ mod tests {
         assert_eq!(status_text(StreamState::Replay, true, None, &c, None), "◆ Replay active");
         assert_eq!(status_text(StreamState::Error, true, None, &c, Some("FFmpeg exited\nmore")), "! Error: FFmpeg exited");
         assert_eq!(status_text(StreamState::Error, false, None, &c, None), "! Error: unknown");
+    }
+
+    #[test]
+    fn the_note_on_separating_sound_is_the_pages() {
+        let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/public/index.html")).unwrap();
+        assert!(html.contains(NO_EXCLUSION), "NO_EXCLUSION differs from index.html");
     }
 
     /// Issue #38: the docs quote every Reach text, next step and failure message word for word.
