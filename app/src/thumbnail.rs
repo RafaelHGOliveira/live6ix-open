@@ -4,7 +4,7 @@ use crate::inventory;
 use crate::job::Job;
 use crate::protocol::Source;
 use crate::transmitter::args;
-use crate::transmitter::policy::{StderrTail, drain};
+use crate::transmitter::policy::{StderrTail, drain, for_log};
 use crate::transmitter::process::CREATE_NO_WINDOW;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -228,8 +228,9 @@ async fn read_images<R: AsyncRead + Unpin>(stdout: &mut R, source: &Source, slot
 /// One FFmpeg run, from spawn to stall, exit, a minimized window or a stop; the child is killed
 /// and waited before it returns.
 async fn once(ffmpeg: &Path, job: &Job, source: &Source, slot: &watch::Sender<Option<Still>>, stop: &mut watch::Receiver<bool>) -> Run {
+    let Some(captured) = inventory::capture_source(source) else { return Run::Ended { images: 0 } };
     let spawned = Command::new(ffmpeg)
-        .args(ffmpeg_args(source, inventory::source_size(source)))
+        .args(ffmpeg_args(&captured, inventory::source_size(source)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -253,10 +254,10 @@ async fn once(ffmpeg: &Path, job: &Job, source: &Source, slot: &watch::Sender<Op
     let tail = Arc::new(Mutex::new(StderrTail::default()));
     drain(child.stderr.take(), tail.clone());
     let (run, images) = read_images(&mut stdout, source, slot, stop).await;
-    let _ = child.kill().await;
+    let _ = crate::transmitter::kill(&mut child).await; // the session loop waits for it (`want`)
     let text = tail.lock().unwrap().text();
     if images == 0 && let Some(line) = text.lines().last() {
-        eprintln!("thumbnail: FFmpeg gave no image: {line}");
+        eprintln!("thumbnail: FFmpeg gave no image: {}", for_log(line));
     }
     run
 }

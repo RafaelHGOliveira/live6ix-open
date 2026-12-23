@@ -81,6 +81,8 @@ thread_local! {
     /// What `refresh_inventory` lists on this thread (a `tokio::test` runs on its own), e.g. once a
     /// window closed; none lists the same as before.
     pub static LISTED: RefCell<Option<Inventory>> = const { RefCell::new(None) };
+    /// What a transmitter started on this thread puts in the Replay buffer at once (`replay::test_stream`).
+    pub static REPLAY_FEED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The picker's answer per starting folder; none is a cancel.
@@ -159,6 +161,9 @@ pub struct TestTransmitter {
 impl Transmitter<TestPlatform> for TestTransmitter {
     fn start(settings: Arc<Settings>, job: Arc<TestJob>, config: StreamConfig, sound: Sound, encoder: Encoder, _status: mpsc::UnboundedSender<Status>) -> Self {
         job.codecs.lock().unwrap().push(encoder.codec);
+        if let Some(output) = &settings.replay {
+            REPLAY_FEED.with_borrow(|bytes| output.buffer.start_stretch(output.source.clone()).push(bytes));
+        }
         TestTransmitter { audio_on_air: AtomicBool::new(true), bitrate_on_air: AtomicBool::new(true), bitrates: Mutex::new(Vec::new()), keyframes: AtomicUsize::new(0), source: config.source, bitrate_kbps: config.bitrate_kbps, sounds: Mutex::new(vec![sound]), job, replay: settings.replay.is_some(), stream: settings.stream }
     }
 

@@ -281,6 +281,16 @@ pub fn classify(exit_code: Option<i32>, requested: bool, stderr_tail: &str) -> E
     Ended::Failed(if tail.is_empty() { format!("FFmpeg exited with {exit_code:?}") } else { tail.to_string() })
 }
 
+/// `tail` for the log, which people attach to public issues. FFmpeg's own errors can name only what its
+/// arguments have: loopback ports, a monitor's number or a window's handle (gfxcapture reads titles only
+/// to search by them), the encoder. A driver's DLL writes to the same stderr, and a path there can carry
+/// the Windows user's name: that line is left out.
+pub fn for_log(tail: &str) -> String {
+    let has_path = |line: &str| line.contains(":\\") || line.contains(":/Users");
+    let lines: Vec<&str> = tail.lines().map(|line| if has_path(line) { "(a line with a path left out)" } else { line }).collect();
+    lines.join("\n")
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Restart(Duration),
@@ -729,5 +739,13 @@ mod tests {
     fn a_refused_publish_is_ffmpeg_s_failure() {
         // FFmpeg failing to send to a port is its own error.
         assert_eq!(classify(Some(1), false, "Connection refused"), Ended::Failed("Connection refused".into()));
+    }
+
+    #[test]
+    fn the_log_has_ffmpeg_s_lines_but_none_with_a_path() {
+        let slave = r"[tee @ 0000021c] Slave '[f=matroska:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125': error opening: I/O error";
+        let left_out = "(a line with a path left out)";
+        let tail = format!("{slave}\nlayer C:\\Users\\ana\\layer.dll failed\nC:/Users/ana/layer.json: not found\nError opening output files: I/O error");
+        assert_eq!(for_log(&tail), format!("{slave}\n{left_out}\n{left_out}\nError opening output files: I/O error"));
     }
 }
