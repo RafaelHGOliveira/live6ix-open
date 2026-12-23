@@ -466,20 +466,6 @@ impl<P: Platform> App<'_, P> {
                 self.follow_air();
                 self.causes.report(&tab, &report, now);
             }
-            // The room's own: the Host page's requests to the network listener, and back what the
-            // Host pages hear of it (issue #28).
-            Command::ToRoom(request) => {
-                let _ = self.events.send(control::Event::ToRoom(request));
-            }
-            Command::Chat(entry) => {
-                let _ = self.events.send(control::Event::Chat(entry));
-            }
-            Command::Bans(bans) => {
-                let _ = self.events.send(control::Event::Bans { bans });
-            }
-            Command::Kicked { ids, name, ban } => {
-                let _ = self.events.send(control::Event::Kicked { ids, name, ban });
-            }
             // A Viewer joined or lost packets (the media hub, coalesced to one a second): the
             // running FFmpeg makes a keyframe, when it knows how.
             Command::Keyframe => {
@@ -1105,7 +1091,8 @@ mod tests {
         let env = env("control-socket");
         let (commands_tx, commands) = mpsc::unbounded_channel();
         let (events, page_events) = mpsc::unbounded_channel();
-        let local = crate::local::Local::start(0, page_events, commands_tx).await.unwrap();
+        let room = room::Room::start(mpsc::unbounded_channel().1, commands_tx.clone());
+        let local = crate::local::Local::start(0, page_events, commands_tx, room).await.unwrap();
         let url = local.url();
         let (path, key) = url.strip_prefix("http://").unwrap().split_once('#').unwrap();
         let (_shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
@@ -1165,7 +1152,7 @@ mod tests {
         let ((to_local, local_events), (to_room, room_events), (to_test, mut seen)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel(), mpsc::unbounded_channel());
         tokio::spawn(control::fan_out(session_events, vec![to_local, to_room, to_test]));
         let room = room::Room::start(room_events, commands_tx.clone());
-        let _local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
+        let _local = crate::local::Local::start(0, local_events, commands_tx.clone(), room.clone()).await.unwrap();
         let network = crate::network::Network::start(0, room.clone()).await.unwrap();
         // The media hub, on loopback: the App answers a Viewer's WHEP with it once a Stream is on air.
         let media = crate::media::Media::start(crate::media::Settings::loopback(), crate::media::Ingest::bind().unwrap(), Some(room.clone()), commands_tx.clone()).unwrap();
@@ -1312,7 +1299,7 @@ mod tests {
             let ((to_local, local_events), (to_room, room_events)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
             tokio::spawn(control::fan_out(session_events, vec![to_local, to_room]));
             let room = room::Room::start(room_events, commands_tx.clone());
-            let local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
+            let local = crate::local::Local::start(0, local_events, commands_tx.clone(), room.clone()).await.unwrap();
             let network = crate::network::Network::start(0, room).await.unwrap();
             Wired { local, network, commands: commands_tx, control: Control { commands, events } }
         }

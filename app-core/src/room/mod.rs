@@ -7,14 +7,17 @@
 //!
 //! The room takes its Viewers from either transport: the Viewer socket (`network`), or the Punched
 //! path's data channel (`channel`, issue #33), which carries the same messages. One room, one limit,
-//! one chat, the same bans and rate limits, all behind one lock.
+//! one chat, the same bans and rate limits. The Host pages (`local`) take part in it too: they hear the
+//! chat, the bans and the kicks, and kick, ban, unban and chat. All of it is behind one lock, so
+//! everyone hears it in one order and a page that joins misses nothing. The three only carry messages,
+//! pings and closes. The session hears what decides On air: `Command::Room` and `Command::Report`.
 //!
 //! What follows from the Viewers' `capabilities` (Auto's Audience, the counts, the lists) and how a
 //! name or a chat text is cleaned are pure rules, apart (`rules`).
 mod rules;
 
-pub use rules::{CHAT_BURST, CHAT_HISTORY, CHAT_WINDOW, ChatEntry, Declared, HOST_NAME, MAX_CHAT, MAX_ID, MAX_LISTED, PublicBan, RateLimit, ToRoom};
-pub use rules::{advice, audience, clean_chat, host_count, viewer_count, viewers};
+pub use rules::{Declared, RateLimit, audience, host_count, viewers};
+use rules::{CHAT_BURST, CHAT_HISTORY, CHAT_WINDOW, ChatEntry, HOST_NAME, MAX_ID, PublicBan, Said, clean_chat, viewer_count};
 
 use crate::control::{Command, Event};
 use crate::local::{random_bytes, same_secret};
@@ -84,9 +87,15 @@ impl Default for Limits {
     }
 }
 
-/// The room, cheap to clone: each transport and the media hub hold it.
+/// The room, cheap to clone: both listeners and the media hub hold it.
 #[derive(Clone)]
 pub struct Room(Arc<Shared>);
+
+/// A Host page's place in the room, and what it asks of it. Dropped, the page is out.
+pub(crate) struct HostSeat {
+    room: Room,
+    id: u64,
+}
 
 struct Shared {
     commands: mpsc::UnboundedSender<Command>,
@@ -97,6 +106,7 @@ struct Shared {
 struct Hub {
     next: u64,
     sockets: Vec<Socket>,
+    pages: Vec<Page>,
     /// The Viewers' `state` (`viewer_state`), as last sent.
     state: String,
     /// The media hub WHEP goes to, once it runs (`Room::set_media`).
@@ -162,6 +172,14 @@ impl Socket {
     }
 }
 
+/// A Host page.
+struct Page {
+    id: u64,
+    tell: Box<dyn Fn(String) + Send>,
+    /// Its chat messages: `CHAT_BURST` per `CHAT_WINDOW`, as live-control held each host page.
+    chat: RateLimit,
+}
+
 /// What the room sends one Viewer, whichever its transport.
 pub(crate) enum Out {
     Text(String),
@@ -176,6 +194,7 @@ pub(crate) enum Out {
 }
 
 /// Why a Viewer can't join.
+#[derive(Debug)]
 pub(crate) enum Refused {
     Banned,
     Full,
@@ -228,9 +247,14 @@ fn chat_send(text: &str) -> Option<Option<String>> {
     (m["type"] == "chat_send").then(|| m["text"].as_str().and_then(clean_chat))
 }
 
-/// A message as it goes on the wire, from its event.
-fn wire(event: &Event) -> String {
-    serde_json::to_string(event).expect("events serialize")
+/// Whether a `kick`'s or an `unban`'s `id` is one the App could have given (LIMITS.md).
+fn names_one(id: &str) -> bool {
+    (1..=MAX_ID).contains(&id.chars().count())
+}
+
+/// The `bans` message (bans.json).
+fn bans(bans: &[Ban]) -> String {
+    serde_json::json!({ "type": "bans", "bans": bans.iter().map(|b| &b.public).collect::<Vec<_>>() }).to_string()
 }
 
 /// Counts one more `at` for `ip` in `limits`; false past `burst` per `window`. Idle addresses are
@@ -244,10 +268,8 @@ fn allow(limits: &mut HashMap<IpAddr, RateLimit>, ip: IpAddr, burst: usize, wind
 }
 
 impl Room {
-    /// This Live's room, empty. The session's `events` give the Viewers their `state`, the media hub
-    /// what is on air and the room the Host page's requests; the Viewers' declarations go to the session
-    /// as `Command::Room`, and what the Host pages hear of the room as `Command::Chat`, `Bans` and
-    /// `Kicked`.
+    /// This Live's room, empty. The session's `events` give the Viewers their `state` and the media hub
+    /// what is on air; the session hears the Viewers' declarations and reports in `commands`.
     pub fn start(events: mpsc::UnboundedReceiver<Event>, commands: mpsc::UnboundedSender<Command>) -> Room {
         Room::limited(events, commands, Limits::default())
     }
@@ -256,6 +278,7 @@ impl Room {
         let hub = Hub {
             next: 0,
             sockets: Vec::new(),
+            pages: Vec::new(),
             state: waiting(),
             media: None,
             room: Vec::new(),
@@ -299,7 +322,6 @@ impl Room {
                         hub.state = text;
                     }
                 }
-                Event::ToRoom(request) => self.to_room(&mut hub, request),
                 Event::ParameterSets(sets) => {
                     if let Some(media) = &hub.media {
                         media.parameter_sets(sets);
@@ -348,6 +370,19 @@ impl Room {
         let id = hub.next;
         hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false, heard: None });
         Ok(id)
+    }
+
+    /// A Host page joins: `bans` and `chat_history` (even when empty), then `chat`, `bans` and `kicked` as
+    /// they come, with nothing lost or doubled between the two. `tell` is called under the room's lock: it
+    /// only queues.
+    pub(crate) fn host_joins(&self, tell: impl Fn(String) + Send + 'static) -> HostSeat {
+        let mut hub = self.hub();
+        tell(bans(&hub.bans));
+        tell(serde_json::json!({ "type": "chat_history", "messages": hub.chat }).to_string());
+        hub.next += 1;
+        let id = hub.next;
+        hub.pages.push(Page { id, tell: Box::new(tell), chat: RateLimit::default() });
+        HostSeat { room: self.clone(), id }
     }
 
     /// Something came from the Viewer socket `id`.
@@ -494,30 +529,11 @@ impl Room {
         if hub.chat.len() > CHAT_HISTORY {
             hub.chat.pop_front();
         }
-        let text = wire(&Event::Chat(entry.for_viewers()));
+        let text = serde_json::to_string(&Said { entry: &entry.for_viewers() }).expect("messages serialize");
         for socket in hub.sockets.iter_mut().filter(|socket| !socket.removed) {
             socket.send(Out::Text(text.clone()));
         }
-        let _ = self.0.commands.send(Command::Chat(entry));
-    }
-
-    /// The Host page's Kick, Ban, Unban or chat.
-    fn to_room(&self, hub: &mut Hub, request: ToRoom) {
-        match request {
-            ToRoom::Kick { id, ban } => self.kick(hub, &id, ban),
-            ToRoom::Unban { id } => {
-                let before = hub.bans.len();
-                hub.bans.retain(|b| b.public.id != id);
-                if hub.bans.len() != before {
-                    self.tell_bans(hub);
-                }
-            }
-            ToRoom::Say { text } => self.say(hub, ChatEntry { id: 0, at: 0, name: HOST_NAME.into(), text, host: true, tab: None }),
-        }
-    }
-
-    fn tell_bans(&self, hub: &Hub) {
-        let _ = self.0.commands.send(Command::Bans(hub.bans.iter().map(|b| b.public.clone()).collect()));
+        hub.tell_pages(serde_json::json!(Said { entry: &entry }).to_string());
     }
 
     /// Every socket of the tab out now, with `removed`; their WHEP sessions cut; the Host pages hear
@@ -542,7 +558,7 @@ impl Room {
             if hub.bans.len() > MAX_BANS {
                 hub.bans.remove(0);
             }
-            self.tell_bans(hub);
+            hub.tell_pages(bans(&hub.bans));
             for (i, socket) in hub.sockets.iter().enumerate() {
                 if socket.removed || out.contains(&i) || browser.is_none() || socket.browser != browser {
                     continue;
@@ -566,7 +582,7 @@ impl Room {
         }
         let cut: Vec<String> = tabs.iter().flat_map(|t| take_sessions(&mut hub.sessions, t)).collect();
         cut_sessions(hub.media.as_ref(), cut);
-        let _ = self.0.commands.send(Command::Kicked { ids: tabs, name, ban });
+        hub.tell_pages(serde_json::json!({ "type": "kicked", "ids": tabs, "name": name, "ban": ban }).to_string());
         self.changed(hub);
     }
 
@@ -624,7 +640,56 @@ impl Room {
     }
 }
 
+impl HostSeat {
+    /// The page's chat message (chat_send.json), cleaned. An invalid or blank one, or one past the page's
+    /// rate, is dropped without a word.
+    pub(crate) fn say(&self, text: &str) {
+        let Some(text) = clean_chat(text) else { return };
+        let mut hub = self.room.hub();
+        let now = Instant::now();
+        if hub.pages.iter_mut().find(|page| page.id == self.id).is_some_and(|page| page.chat.allow(CHAT_BURST, CHAT_WINDOW, now)) {
+            self.room.say(&mut hub, ChatEntry { id: 0, at: 0, name: HOST_NAME.into(), text, host: true, tab: None });
+        }
+    }
+
+    /// Out now (`ban`: and kept out for the rest of the Live): every socket of the tab (kick.json).
+    pub(crate) fn kick(&self, tab: &str, ban: bool) {
+        if names_one(tab) {
+            self.room.kick(&mut self.room.hub(), tab, ban);
+        }
+    }
+
+    /// Takes a ban back (unban.json).
+    pub(crate) fn unban(&self, id: &str) {
+        if !names_one(id) {
+            return;
+        }
+        let mut hub = self.room.hub();
+        let before = hub.bans.len();
+        hub.bans.retain(|b| b.public.id != id);
+        if hub.bans.len() != before {
+            hub.tell_pages(bans(&hub.bans));
+        }
+    }
+}
+
+impl Drop for HostSeat {
+    fn drop(&mut self) {
+        // A lock poisoned by a panic: this may be that panic unwinding, and a second one would abort.
+        if let Ok(mut hub) = self.room.0.hub.lock() {
+            hub.pages.retain(|page| page.id != self.id);
+        }
+    }
+}
+
 impl Hub {
+    /// One message to every Host page.
+    fn tell_pages(&self, text: String) {
+        for page in &self.pages {
+            (page.tell)(text.clone());
+        }
+    }
+
     /// The open Viewer socket past the Name gate whose token this is, and what it declared.
     fn of_token(&self, token: &str) -> Option<(&Socket, &Declared)> {
         let socket = self.sockets.iter().find(|socket| !token.is_empty() && same_secret(token, &socket.token) && !socket.removed)?;
@@ -648,22 +713,5 @@ fn cut_sessions(media: Option<&Handle>, sessions: Vec<String>) {
     }
 }
 
-/// What the listener's tests look at in here.
 #[cfg(test)]
-impl Room {
-    pub(crate) fn sockets(&self) -> usize {
-        self.hub().sockets.iter().filter(|s| !s.removed).count()
-    }
-
-    /// What waits for the first socket; none within once it fell behind.
-    pub(crate) fn waiting(&self) -> Option<Option<usize>> {
-        self.hub().sockets.first().map(|s| s.out.as_ref().map(|out| QUEUE - out.capacity()))
-    }
-
-    pub(crate) fn fill_tabs(&self) {
-        let mut hub = self.hub();
-        for n in 1..MAX_TABS {
-            hub.sessions.push(Sessions { tab: format!("t{n}"), name: String::new(), ip: IpAddr::from([127, 0, 0, 1]), browser: None, ids: Vec::new(), alone: None });
-        }
-    }
-}
+mod tests;

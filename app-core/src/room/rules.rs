@@ -52,23 +52,20 @@ impl ChatEntry {
     }
 }
 
+/// A chat message on its own (chat.json, chat-host.json); `chat_history` has the bare entries.
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "chat")]
+pub struct Said<'a> {
+    #[serde(flatten)]
+    pub entry: &'a ChatEntry,
+}
+
 /// A ban as the Host page sees it (bans.json): never its IP or Browser mark.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct PublicBan {
     pub id: String,
     pub name: String,
     pub at: u64,
-}
-
-/// What the Host page asks of the room (kick.json, unban.json, chat_send.json), through the session
-/// to the network listener, which holds the Viewers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ToRoom {
-    /// Out now (`ban`: and kept out for the rest of the Live): every socket of the tab `id`.
-    Kick { id: String, ban: bool },
-    Unban { id: String },
-    /// The Host page's chat message, already cleaned and not blank.
-    Say { text: String },
 }
 
 /// A raw `chat_send.text` as one line: line breaks, control and format characters and odd spaces
@@ -262,6 +259,17 @@ mod tests {
 
     fn viewer(tab: &str, name: &str, codecs: &[Codec], watching: bool) -> Declared {
         Declared { tab: tab.into(), name: name.into(), codecs: codecs.to_vec(), whep_failed: false, network_failure: false, path_failure: false, watching }
+    }
+
+    #[test]
+    fn a_chat_message_goes_as_its_fixtures_and_never_with_the_tab_to_a_viewer() {
+        let value = |name: &str| serde_json::from_str::<Value>(&fixture(name)).unwrap();
+        let chat = ChatEntry { id: 17, at: 1760450000000, name: "Dalua".into(), text: "que jogada".into(), host: false, tab: Some("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into()) };
+        assert_eq!(serde_json::to_value(Said { entry: &chat }).unwrap(), value("chat-host"));
+        assert_eq!(serde_json::to_string(&Said { entry: &chat.for_viewers() }).unwrap(), r#"{"type":"chat","id":17,"at":1760450000000,"name":"Dalua","text":"que jogada"}"#);
+        assert_eq!(serde_json::to_value(Said { entry: &chat.for_viewers() }).unwrap(), value("chat"));
+        let host = ChatEntry { id: 16, at: 1760449990000, name: "Rafael".into(), text: "bora".into(), host: true, tab: None };
+        assert_eq!(serde_json::to_value([&host, &chat.for_viewers()]).unwrap(), value("chat_history")["messages"]);
     }
 
     #[test]

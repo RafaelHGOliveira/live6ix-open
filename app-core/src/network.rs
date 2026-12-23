@@ -370,8 +370,7 @@ mod tests {
     use super::*;
     use crate::control::{Command, Event};
     use crate::protocol::{Codec, State, StreamState};
-    use crate::reports::Report;
-    use crate::room::{MAX_VIEWERS, SIGNALING, ToRoom};
+    use crate::room::{MAX_VIEWERS, SIGNALING};
     use serde_json::Value;
     use std::net::Ipv6Addr;
     use tokio_tungstenite::tungstenite;
@@ -583,30 +582,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_watching_viewer_s_stats_reports_reach_the_session_under_its_first_tab() {
-        let (network, _events, mut commands) = started().await;
-        let mut ws = viewer(&network).await;
-        send(&mut ws, &fixture("playback")).await;
-        send(&mut ws, &fixture("capabilities").replace(r#""watching": true"#, r#""watching": false"#)).await;
-        assert!(matches!(commands.recv().await, Some(Command::Room(room)) if !room[0].watching), "the report before it was dropped");
-        send(&mut ws, &fixture("playback")).await;
-        send(&mut ws, &fixture("capabilities").replace("1b9d6bcd", "another0")).await;
-        let Some(Command::Room(room)) = commands.recv().await else { panic!("the room") };
-        assert!(room[0].watching, "nor one while it doesn't watch");
-        assert_eq!(room[0].tab, "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "a later tab doesn't move the first");
-        send(&mut ws, &fixture("playback")).await;
-        let report = Report::parse(&fixture("playback")).unwrap();
-        let Some(Command::Report { socket, tab, report: got }) = commands.recv().await else { panic!("the report") };
-        assert_eq!((got, tab.as_str()), (report, "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"));
-        let mut other = viewer(&network).await;
-        send(&mut other, &fixture("capabilities").replace("Dalua", "tavinho").replace("1b9d6bcd", "7c0e2f4a")).await;
-        assert!(matches!(commands.recv().await, Some(Command::Room(_))));
-        send(&mut other, &fixture("playback")).await;
-        let Some(Command::Report { socket: second, .. }) = commands.recv().await else { panic!("the second report") };
-        assert_ne!(socket, second, "each socket counts apart");
-    }
-
-    #[tokio::test]
     async fn a_socket_must_say_hello_as_a_viewer() {
         let (network, _events, mut commands) = started().await;
         let mut ws = connect(&network, Ipv4Addr::LOCALHOST).await;
@@ -622,7 +597,7 @@ mod tests {
         use crate::media::tests::{Offer as ViewerOffer, Wants};
         use crate::media::{Ingest, Media, Settings};
         use crate::protocol::Codec;
-        let (network, events, mut commands) = started().await;
+        let (network, _events, mut commands) = started().await;
         let (base, secret) = parts(&network);
         let http = client();
         let (mut ws, token) = viewer_with_token(&network).await;
@@ -671,7 +646,7 @@ mod tests {
         assert!(!live.packets_for(Duration::from_millis(400)).await.is_empty(), "the media reaches the session before the Kick");
 
         // A Kick takes the token with it, and its media session in the hub.
-        events_kick(&events);
+        network.shared.room.host_joins(drop).kick("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", false);
         assert_eq!(until(&mut ws, |m| m["type"] == "removed").await, serde_json::json!({ "type": "removed", "banned": false }));
         assert_eq!(post(format!("?token={token}"), offer).await.unwrap().status(), 403, "and its token admits nothing more");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -785,7 +760,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_viewer_that_stopped_reading_holds_at_most_a_queue_and_is_closed() {
+    async fn a_viewer_that_stopped_reading_is_closed_once_it_fell_behind() {
         let (network, events, mut commands) = started().await;
         // Its socket's own buffers small, so the listener's writes soon wait.
         let tcp = tokio::net::TcpSocket::new_v4().unwrap();
@@ -796,22 +771,28 @@ mod tests {
         send(&mut stuck, &fixture("hello-viewer")).await;
         send(&mut stuck, &fixture("capabilities")).await;
         assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room.len() == 1));
-        let text = "x".repeat(room::MAX_CHAT);
-        let waiting = || network.shared.room.waiting();
-        let mut most = 0;
-        for _ in 0..200_000 {
-            events.send(Event::ToRoom(ToRoom::Say { text: text.clone() })).unwrap();
-            match waiting() {
-                Some(Some(n)) => most = most.max(n),
-                _ => break,
+        // The `state` over and over, past what its queue and the buffers on the way hold. Whatever it says
+        // next closes it, with nowhere for the close itself to go; silent, `SILENT` does.
+        let state: State = serde_json::from_str(&fixture("state")).unwrap();
+        let mut said = 0;
+        let left = async {
+            for n in 1.. {
+                let state = State { state: if n % 2 == 0 { StreamState::Stopped } else { StreamState::Restarting }, ..state.clone() };
+                events.send(Event::State(state)).unwrap();
+                tokio::task::yield_now().await;
+                if n % 5000 == 0 {
+                    send(&mut stuck, &fixture("playback")).await;
+                    said += 1;
+                }
+                while let Ok(command) = commands.try_recv() {
+                    if matches!(command, Command::Room(room) if room.is_empty()) {
+                        return;
+                    }
+                }
             }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(waiting(), Some(None), "its queue is gone, not growing (at most {most} waited)");
-        // Whatever it says next closes it; silent, `SILENT` does.
-        send(&mut stuck, &fixture("playback")).await;
-        let left = async { while !matches!(commands.recv().await, Some(Command::Room(room)) if room.is_empty()) {} };
-        tokio::time::timeout(Duration::from_secs(10), left).await.expect("out of the room");
+        };
+        tokio::time::timeout(Duration::from_secs(30), left).await.expect("out of the room");
+        assert!(said < room::MESSAGES, "for falling behind, not for the {said} messages it sent");
     }
 
     #[tokio::test]
@@ -835,7 +816,6 @@ mod tests {
         assert_eq!(next(&mut hello("other-1").await).await, serde_json::json!({ "close": FULL }), "a second tab of a browser whose first is there");
         let mut back = hello("mine").await;
         assert_eq!(next(&mut back).await["type"], "hello_ok", "its own place");
-        assert_eq!(network.shared.room.sockets(), MAX_VIEWERS);
         tokio::spawn(async move { while let Some(Ok(_)) = back.next().await {} });
         assert_eq!(next(&mut hello("mine").await).await, serde_json::json!({ "close": FULL }), "and it holds it");
     }
@@ -863,124 +843,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(2000)).await;
         assert!(commands.try_recv().is_err() && !reading.is_finished(), "and it stays, with nothing to say");
         drop(gone);
-    }
-
-    /// A listener on a room with these waits and a hub streaming H.264 on loopback, FFmpeg's part played here.
-    struct OnAir {
-        network: Network,
-        events: mpsc::UnboundedSender<Event>,
-        commands: mpsc::UnboundedReceiver<Command>,
-        video: crate::media::tests::Ffmpeg,
-        ms: u64,
-        _media: crate::media::Media,
-    }
-
-    impl OnAir {
-        async fn new(waits: room::Limits) -> OnAir {
-            use crate::media::{Ingest, Media, Settings};
-            let (network, events, commands) = limited(Limits::default(), waits).await;
-            let ingest = Ingest::bind().unwrap();
-            let ports = ingest.ports();
-            let media = Media::start(Settings::loopback(), ingest, None, mpsc::unbounded_channel().0).unwrap();
-            network.shared.room.set_media(media.handle());
-            media.handle().on_air(Some(Codec::H264));
-            OnAir { network, events, commands, video: crate::media::tests::Ffmpeg::video(ports, 1), ms: 0, _media: media }
-        }
-
-        /// A Viewer's socket past the Name gate, under this tab and Browser mark, and its WHEP token.
-        async fn socket(&self, tab: &str, browser: &str) -> (Ws, String) {
-            let mut ws = connect(&self.network, Ipv4Addr::LOCALHOST).await;
-            send(&mut ws, &serde_json::json!({ "type": "hello", "role": "viewer", "browser": browser }).to_string()).await;
-            let token = next(&mut ws).await["token"].as_str().unwrap().to_string();
-            send(&mut ws, &fixture("capabilities").replace("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", tab)).await;
-            until(&mut ws, |m| m["type"] == "count" && m["watching"].as_u64() > Some(0)).await;
-            (ws, token)
-        }
-
-        /// A WHEP session with that token, connected.
-        async fn watch(&self, token: &str) -> crate::media::tests::Client {
-            use crate::media::tests::{Offer as ViewerOffer, Wants};
-            let (base, secret) = parts(&self.network);
-            let offer = ViewerOffer::new(Wants::media()).await;
-            let answer = client().post(format!("{base}/{secret}/direct?token={token}")).body(offer.sdp.clone()).send().await.unwrap();
-            assert_eq!(answer.status(), 201);
-            let mut live = offer.answered(&answer.text().await.unwrap());
-            live.connected().await;
-            live
-        }
-
-        /// Whether the media reaches that session now.
-        async fn reaches(&mut self, live: &mut crate::media::tests::Client) -> bool {
-            live.packets_for(Duration::from_millis(50)).await;
-            for (n, payload) in crate::media::tests::key_frame(Codec::H264).iter().enumerate() {
-                self.video.send(self.ms, n == 2, payload);
-            }
-            self.ms += 33;
-            !live.packets_for(Duration::from_millis(400)).await.is_empty()
-        }
-
-        fn kick(&self, tab: &str, ban: bool) {
-            self.events.send(Event::ToRoom(ToRoom::Kick { id: tab.into(), ban })).unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn media_with_no_viewer_socket_ends_after_the_grace_and_a_reconnection_within_it_keeps_it() {
-        let alone = Duration::from_millis(1500);
-        let mut air = OnAir::new(room::Limits { alone, ..Default::default() }).await;
-        let (left, token) = air.socket("tab-left", "mark-1").await;
-        let mut left_media = air.watch(&token).await;
-        let (back, token) = air.socket("tab-back", "mark-2").await;
-        let mut back_media = air.watch(&token).await;
-        drop((left, back));
-        let _again = air.socket("tab-back", "mark-2").await;
-        assert!(air.reaches(&mut left_media).await && air.reaches(&mut back_media).await, "the video goes on through a reconnection");
-        tokio::time::sleep(alone).await;
-        assert!(!air.reaches(&mut left_media).await, "nobody in the room any more: cut");
-        assert!(air.reaches(&mut back_media).await, "the one that came back keeps its session");
-    }
-
-    #[tokio::test]
-    async fn a_kick_and_a_ban_find_the_media_whose_socket_is_gone() {
-        let mut air = OnAir::new(room::Limits::default()).await;
-        let (kicked, token) = air.socket("tab-kicked", "mark-1").await;
-        let mut kicked_media = air.watch(&token).await;
-        let (hidden, token) = air.socket("tab-hidden", "mark-2").await;
-        let mut hidden_media = air.watch(&token).await;
-        let (_seen, _) = air.socket("tab-seen", "mark-2").await;
-        drop((kicked, hidden));
-        while air.network.shared.room.sockets() > 1 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(air.reaches(&mut kicked_media).await && air.reaches(&mut hidden_media).await, "both still watch");
-        air.kick("tab-kicked", false);
-        air.kick("tab-seen", true);
-        let mut told = Vec::new();
-        while told.len() < 2 {
-            if let Command::Kicked { ids, ban, .. } = tokio::time::timeout(Duration::from_secs(5), air.commands.recv()).await.expect("in time").unwrap() {
-                told.push((ids, ban));
-            }
-        }
-        assert_eq!(told, [(vec!["tab-kicked".to_string()], false), (vec!["tab-seen".to_string(), "tab-hidden".to_string()], true)]);
-        assert!(!air.reaches(&mut kicked_media).await, "the Kick cut it");
-        assert!(!air.reaches(&mut hidden_media).await, "the Ban took the same browser's other tab");
-    }
-
-    #[tokio::test]
-    async fn a_tab_too_many_takes_the_oldest_one_s_media_with_it() {
-        let mut air = OnAir::new(room::Limits::default()).await;
-        let (_ws, token) = air.socket("tab-oldest", "mark-1").await;
-        let mut oldest = air.watch(&token).await;
-        air.network.shared.room.fill_tabs();
-        assert!(air.reaches(&mut oldest).await);
-        let (_ws, token) = air.socket("tab-newest", "mark-2").await;
-        let mut newest = air.watch(&token).await;
-        assert!(!air.reaches(&mut oldest).await, "forgotten, so cut: no Kick would find it");
-        assert!(air.reaches(&mut newest).await);
-    }
-
-    fn events_kick(events: &mpsc::UnboundedSender<Event>) {
-        events.send(Event::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
     }
 
     /// Signaling is rate-limited per address (issue #28): WHEP offers and hang-ups and Viewer

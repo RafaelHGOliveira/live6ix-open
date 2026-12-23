@@ -40,7 +40,7 @@ The App serves the Viewers itself: `app-core/src/network.rs`, on every IPv4 inte
 | Life | the App pings every Viewer socket each 20 s, which a browser answers by itself; one with nothing read from it for 50 s is dropped and leaves the room (`network::PING`, `SILENT`). One that sends more than 100 messages in 10 s (`room::MESSAGES`), or has 256 of the App's waiting (`QUEUE`), closes with 1013, on the data channel too: the page comes back by itself and gets the `state` and the chat again |
 | viewer → App | `capabilities` (below): the Name gate passed; every socket's last one is the room (`Command::Room`): Auto's Audience is what all of them declare (none: nothing restricts), and the host gets `count` and `viewers` from it. The socket's tab is its first `capabilities`' (a later one can't move it). `playback` while it declares `watching` (below). `chat_send` (Live chat, below). Anything else is ignored, and everything from a socket being removed |
 | App → viewer | `state` (`state-viewer.json`): `streaming` with `codec`, `restarting` while it starts or Restarts, `waiting` otherwise (stopped, Replay only, error); sent when it changes. `count` (Viewer `count`, below) when the room changes. `chat` (below). `removed` then close 4403 on a Kick or Ban. At End stream, `ended` with `reason: "app_closed"`, then close 1000 |
-| host → App, room | `kick`, `unban` and `chat_send` from a Host page (local listener) go through the session (`Command::ToRoom`, `Event::ToRoom`) to this listener; `chat`, `bans` and `kicked` come back (`Command::Chat`, `Bans`, `Kicked`) to every Host page. A Host page that joins gets `bans` (`[]` without any) and `chat_history` after the kept messages |
+| host → App, room | `kick`, `unban` and `chat_send` from a Host page (local listener) go straight to the room (`app-core/src/room/`), never to the session; `chat`, `bans` and `kicked` come from it to every Host page. A Host page that joins gets `bans` (`[]` without any) and `chat_history` after the kept messages |
 
 ## The Punched path (issue #33)
 
@@ -215,8 +215,8 @@ private window gets past it. Accepted for v1; the Host page's room card says so.
 
 | What | Limit | Who keeps it |
 |---|---|---|
-| `kick` (host page → App) | `id` 1–64 chars (a `viewers` tab); `ban` boolean; anything else ignored. A tab with neither a socket nor a WHEP session left does nothing | `local.rs` checks |
-| `unban` (host page → App) | `id` 1–64 chars (a `bans` entry); an unknown one does nothing | `local.rs` checks |
+| `kick` (host page → App) | `id` 1–64 chars (a `viewers` tab); `ban` boolean; anything else ignored. A tab with neither a socket nor a WHEP session left does nothing | `room/` |
+| `unban` (host page → App) | `id` 1–64 chars (a `bans` entry); an unknown one does nothing | `room/` |
 | `bans` (App → host page) | at most 100 entries (`room::MAX_BANS`, oldest dropped); `{id, name, at}`, never the IP or browser mark | `room/` |
 | `kicked` (App → host page) | `ids` the tabs removed (the kicked one first), `name`, `ban`; only after a kick that removed a socket or a WHEP session | `room/` |
 | `removed` (App → viewer) | `banned` boolean; always followed by close 4403 | `room/` |
@@ -231,9 +231,8 @@ answer, since the page redraws its settings form on a `rejected`.
 
 ## Live chat (spec 2026-10-14-live-chat)
 
-The App holds the chat itself, in memory for the Live (`room/`, issue #28): the limits below
-are the App's, `local.rs` for the Host pages' and `room/` for the Viewers'. The Host page's name
-is "Host" (no login). Nothing of it is written to disk.
+The App holds the chat itself, in memory for the Live (`app-core/src/room/`, issue #28), and keeps
+the limits below, the Viewers' and the Host pages'. The Host page's name is "Host" (no login). Nothing of it is written to disk.
 
 `chat_send` (viewer or host page → control, `chat_send.json`): `text`, 1 to 300 UTF-16 code units
 (`MAX_CHAT`, `public/chat.js`). The server cleans it (`cleanChat`: line breaks, control and format

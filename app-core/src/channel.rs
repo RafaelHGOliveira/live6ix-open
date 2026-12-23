@@ -195,14 +195,13 @@ pub async fn serve(media: Handle, mut offers: mpsc::UnboundedReceiver<Asked>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{Command, Event as AppEvent};
+    use crate::control::Command;
     use crate::media::tests::{Client, Ffmpeg, Offer as ViewerOffer, Wants, WAIT, delta_frame, key_frame, pts};
     use crate::media::{Ingest, MAX_PEERS, MAX_PUNCHED, Media, Settings};
     use crate::network::Network;
     use crate::protocol::Codec;
     use crate::reach::stand_ins;
     use crate::reports::Report;
-    use crate::room::ToRoom;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite;
@@ -252,7 +251,7 @@ mod tests {
     /// path; its link.
     struct Live {
         network: Network,
-        events: mpsc::UnboundedSender<AppEvent>,
+        room: Room,
         commands: mpsc::UnboundedReceiver<Command>,
         relay: stand_ins::FakeRelay,
         link: String,
@@ -263,9 +262,8 @@ mod tests {
 
     async fn live() -> Live {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (events, room_events) = mpsc::unbounded_channel();
         let (commands_tx, commands) = mpsc::unbounded_channel();
-        let room = Room::start(room_events, commands_tx.clone());
+        let room = Room::start(mpsc::unbounded_channel().1, commands_tx.clone());
         let network = Network::start(0, room.clone()).await.unwrap();
         let ingest = Ingest::bind().unwrap();
         let ffmpeg = ingest.ports();
@@ -300,7 +298,7 @@ mod tests {
         assert_eq!(state.text, "Friends anywhere can try; some networks may not connect");
         let link = state.link().unwrap().to_string();
         assert!(link.starts_with(&format!("http://127.0.0.1:9/rendezvous/#{}.", network.secret())), "{link}");
-        Live { network, events, commands, relay, link, ffmpeg, media, _reach: reach }
+        Live { network, room, commands, relay, link, ffmpeg, media, _reach: reach }
     }
 
     impl Live {
@@ -371,7 +369,7 @@ mod tests {
         assert_eq!(heard["text"], "oi from the socket");
 
         // Kick: `removed`, then the close the socket would get, then the channel goes; out of the room.
-        live.events.send(AppEvent::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
+        live.room.host_joins(drop).kick("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", false);
         assert_eq!(viewer.until(|m| m["type"] == "removed").await, json!({ "type": "removed", "banned": false }));
         assert_eq!(viewer.next().await, json!({ "type": "close", "code": 4403 }));
         socket_next(&mut ws, |m| m["type"] == "count" && m["viewers"] == json!([{ "name": "tavinho", "you": true }])).await;
@@ -431,7 +429,7 @@ mod tests {
         assert_eq!(viewer.until(|m| m["type"] == "chat").await["text"], "still here", "the room is the same");
 
         // Kick: the peer goes, media with it.
-        live.events.send(AppEvent::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: false })).unwrap();
+        live.room.host_joins(drop).kick("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", false);
         assert_eq!(viewer.until(|m| m["type"] == "removed").await, json!({ "type": "removed", "banned": false }));
         tokio::time::sleep(Duration::from_millis(1300)).await;
         live.play(&mut video, &mut audio, 200, 2, true).await;
@@ -445,7 +443,9 @@ mod tests {
         let (mut viewer, _) = live.viewer("8f14e45f-1111-467f-a8f8-1ad2ab1d2e4c").await;
         viewer.send(&fixture("capabilities"));
         live.command(|c| matches!(c, Command::Room(r) if r.len() == 1)).await;
-        live.events.send(AppEvent::ToRoom(ToRoom::Kick { id: "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into(), ban: true })).unwrap();
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let host = live.room.host_joins(move |text| drop(tell.send(text)));
+        host.kick("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", true);
         assert_eq!(viewer.until(|m| m["type"] == "removed").await, json!({ "type": "removed", "banned": true }));
         assert_eq!(viewer.next().await, json!({ "type": "close", "code": 4403 }));
         // The same browser again: banned before it joins.
@@ -457,9 +457,8 @@ mod tests {
         let (mut other, _) = join(&live.relay.url, &live.link).await;
         other.send(&fixture("hello-viewer").replace("5f0c6a1e-3b7d-4c2a-9e8f-1a2b3c4d5e6f", "aaaaaaaa-2222-467f-a8f8-1ad2ab1d2e4c"));
         assert_eq!(other.next().await["type"], "removed", "the IP its channel's ICE selected is banned");
-        let Command::Bans(bans) = live.command(|c| matches!(c, Command::Bans(_))).await else { unreachable!() };
-        live.events.send(AppEvent::ToRoom(ToRoom::Unban { id: bans[0].id.clone() })).unwrap();
-        live.command(|c| matches!(c, Command::Bans(b) if b.is_empty())).await;
+        let ban = std::iter::from_fn(|| told.try_recv().ok()).find_map(|m| serde_json::from_str::<Value>(&m).unwrap()["bans"][0]["id"].as_str().map(String::from)).expect("the ban");
+        host.unban(&ban);
         let (mut last, _) = live.viewer("aaaaaaaa-3333-467f-a8f8-1ad2ab1d2e4c").await;
         last.until(|m| m["type"] == "count").await;
         live.network.end().await;

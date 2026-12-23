@@ -124,13 +124,13 @@ async fn run() -> ExitCode {
         });
         page_events
     };
-    // Every event to the Host pages' listener and to the room (issues #27 and #28), which both transports
-    // of the Viewers share.
+    // Every event to the Host pages' listener and to the room (issues #27 and #28), which the Viewers of both
+    // transports and the Host pages share.
     let (to_local, local_events) = tokio::sync::mpsc::unbounded_channel();
     let (to_room, room_events) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(control::fan_out(page_events, vec![to_local, to_room]));
     let room = Room::start(room_events, commands_tx.clone());
-    let local = match Local::start(0, local_events, commands_tx.clone()).await {
+    let local = match Local::start(0, local_events, commands_tx.clone(), room.clone()).await {
         Ok(local) => local,
         Err(e) => {
             ui::fatal(&format!("{}: {e}", ui_text::HOST_PAGE_FAILED));

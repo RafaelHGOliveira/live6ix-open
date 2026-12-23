@@ -234,6 +234,24 @@ impl Handle {
         let _ = self.cmds.send(Cmd::Sets(sets));
     }
 
+    /// A stand-in for the hub, for the room's tests: it answers each offer with a session whose id is the
+    /// offer's text, and gives back the ids it is asked to close.
+    #[cfg(test)]
+    pub(crate) fn stand_in() -> (Handle, mpsc::UnboundedReceiver<String>) {
+        let (cmds, mut inbox) = mpsc::unbounded_channel();
+        let (closed, heard) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(cmd) = inbox.recv().await {
+                match cmd {
+                    Cmd::Whep { sdp, reply } => drop(reply.send(Ok(Session { id: sdp, sdp: "the answer".into() }))),
+                    Cmd::Close(id) => drop(closed.send(id)),
+                    _ => {}
+                }
+            }
+        });
+        (Handle { cmds }, heard)
+    }
+
     /// Makes the hub's loop panic (the supervisor's test).
     #[cfg(test)]
     pub(crate) fn boom(&self) {
