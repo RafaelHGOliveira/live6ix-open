@@ -243,9 +243,13 @@ test('one connection carries the data channel and the media: one offer, no secon
   const rv = rendezvous({ relays: ['wss://one.invalid'], secret: SECRET, key: KEY }, relays.Socket);
   await sleep(10);
   const closes = [];
-  const control = channelControl(Promise.resolve(rv), { role: 'viewer' }, () => {}, (code) => { closes.push(code); return false; }, { ice: [], retryDelay: () => 1000 });
+  const heard = [];
+  const control = channelControl(Promise.resolve(rv), { role: 'viewer' }, (m) => heard.push(m), (code) => { closes.push(code); return false; }, { ice: [], retryDelay: () => 1000 });
   await until(() => made[0]?.remote);
   const [pc] = made;
+  // The App's ping (channel.rs `Out::Ping`), as a browser gives a binary message, says nothing to the page.
+  for (const data of [new ArrayBuffer(1), new Blob([new Uint8Array(1)]), '{"type":"count"}']) pc.channel.dispatchEvent(Object.assign(new Event('message'), { data }));
+  assert.deepEqual([heard, closes], [[{ type: 'count' }], []]);
   assert.deepEqual(pc.transceivers, [{ kind: 'audio', direction: 'recvonly' }, { kind: 'video', direction: 'recvonly' }], 'the media\'s m-lines are in the data channel\'s offer');
   assert.equal(pc.channel.label, 'room');
   assert.deepEqual(asked.map((offer) => ({ v: offer.v, type: offer.type, data: offer.data, media: offer.media, token: offer.token })), [{ v: 3, type: 'offer', data: 'v=0 offer audio+video', media: undefined, token: undefined }], 'one offer, with no WHEP token');

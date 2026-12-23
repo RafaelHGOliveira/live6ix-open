@@ -23,12 +23,13 @@ mod rtp;
 mod sdp;
 mod sets;
 
-use crate::channel::Link;
+use crate::channel::{Heard, Link};
 use crate::control::Command;
 use crate::interfaces::Interfaces;
-use crate::network::{self, Out, Room};
+use crate::network;
 use crate::protocol::Codec;
 use crate::reach::stun;
+use crate::room::Room;
 use keyframe::Keyframes;
 use peer::{Ctx, Peer};
 use rtp::{Clock, Packet};
@@ -231,6 +232,24 @@ impl Handle {
     /// or it is a new run that doesn't know yet): put in front of the keyframe each Viewer starts at.
     pub fn parameter_sets(&self, sets: Vec<Vec<u8>>) {
         let _ = self.cmds.send(Cmd::Sets(sets));
+    }
+
+    /// A stand-in for the hub, for the room's tests: it answers each offer with a session whose id is the
+    /// offer's text, and gives back the ids it is asked to close.
+    #[cfg(test)]
+    pub(crate) fn stand_in() -> (Handle, mpsc::UnboundedReceiver<String>) {
+        let (cmds, mut inbox) = mpsc::unbounded_channel();
+        let (closed, heard) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(cmd) = inbox.recv().await {
+                match cmd {
+                    Cmd::Whep { sdp, reply } => drop(reply.send(Ok(Session { id: sdp, sdp: "the answer".into() }))),
+                    Cmd::Close(id) => drop(closed.send(id)),
+                    _ => {}
+                }
+            }
+        });
+        (Handle { cmds }, heard)
     }
 
     /// Makes the hub's loop panic (the supervisor's test).
@@ -659,7 +678,7 @@ async fn supervise(parts: Parts) {
 
 async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Cmd>>>, packets: Arc<tokio::sync::Mutex<mpsc::Receiver<Packet>>>) {
     let (mut inbox, mut packets) = (inbox.lock().await, packets.lock().await);
-    let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Out)>();
+    let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Heard)>();
     let (mut buf4, mut buf6) = (vec![0u8; DATAGRAM], vec![0u8; DATAGRAM]);
     // Not borrowed from `engine`, whose methods the select's branches call.
     let (v4, v6) = (engine.sockets.v4.clone(), engine.sockets.v6.clone());
@@ -682,14 +701,9 @@ async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedRe
                 wake = wake.min(peer.drive(&mut ctx, sockets).await);
                 peer.look(&mut ctx);
             }
-            let (room_ref, now) = (room.as_ref(), Instant::now());
-            peers.retain_mut(|peer| {
-                if !peer.over(now) {
-                    return true;
-                }
-                peer.leave(room_ref);
-                false
-            });
+            // A Punched peer's Viewer leaves the room with it.
+            let now = Instant::now();
+            peers.retain_mut(|peer| !peer.over(now));
             for at in peers.iter().filter_map(Peer::deadline) {
                 wake = wake.min(at);
             }
@@ -718,9 +732,9 @@ async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedRe
                 let Some(cmd) = cmd else { return };
                 engine.command(cmd);
             }
-            Some((key, out)) = outs.recv() => {
+            Some((key, heard)) = outs.recv() => {
                 if let Some(peer) = engine.peers.iter_mut().find(|p| p.link.as_ref().is_some_and(|l| l.key() == key)) {
-                    peer.out(out);
+                    peer.hear(heard);
                 }
             }
             first = packets.recv() => {
@@ -754,6 +768,9 @@ impl Engine {
         let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
         if let Some(peer) = self.peers.iter_mut().find(|p| p.rtc.accepts(&input)) {
             peer.remote = Some(source);
+            if let Some(link) = &mut peer.link {
+                link.alive();
+            }
             if peer.rtc.handle_input(input).is_err() {
                 peer.rtc.disconnect();
             }

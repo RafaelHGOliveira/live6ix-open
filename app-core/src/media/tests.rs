@@ -121,6 +121,10 @@ impl Offer {
                             up.send_replace(true);
                         }
                         Ok(Output::Event(Event::ChannelOpen(id, _))) => open = Some(id),
+                        // The App's ping, which the page drops (it isn't JSON).
+                        Ok(Output::Event(Event::ChannelData(d))) if d.binary => {
+                            let _ = incoming.send(serde_json::json!({ "binary": d.data }));
+                        }
                         Ok(Output::Event(Event::ChannelData(d))) => {
                             let _ = incoming.send(serde_json::from_slice::<Value>(&d.data).unwrap());
                         }

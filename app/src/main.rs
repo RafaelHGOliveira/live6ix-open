@@ -6,6 +6,7 @@ use screen_share::local::Local;
 use screen_share::channel;
 use screen_share::network::{self, Network};
 use screen_share::reach::{self, Reach};
+use screen_share::room::Room;
 use screen_share::transmitter::Publish;
 use screen_share::{bundled, config, console, headless, inventory, job::Job, media, net, paths, replay, restart, ui, ui_text, update, window};
 use screen_share::platform::{Platform, Windows};
@@ -123,11 +124,13 @@ async fn run() -> ExitCode {
         });
         page_events
     };
-    // Every event to both listeners, the Host pages' and the Viewers' (issue #27).
+    // Every event to the Host pages' listener and to the room (issues #27 and #28), which the Viewers of both
+    // transports and the Host pages share.
     let (to_local, local_events) = tokio::sync::mpsc::unbounded_channel();
-    let (to_network, network_events) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(control::fan_out(page_events, vec![to_local, to_network]));
-    let local = match Local::start(0, local_events, commands_tx.clone()).await {
+    let (to_room, room_events) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(control::fan_out(page_events, vec![to_local, to_room]));
+    let room = Room::start(room_events, commands_tx.clone());
+    let local = match Local::start(0, local_events, commands_tx.clone(), room.clone()).await {
         Ok(local) => local,
         Err(e) => {
             ui::fatal(&format!("{}: {e}", ui_text::HOST_PAGE_FAILED));
@@ -135,7 +138,7 @@ async fn run() -> ExitCode {
         }
     };
     // The Viewers' listener, on every interface (IPv6 too, issue #32), behind this Live's Link secret.
-    let network = match Network::start(network::PORT, network_events, commands_tx.clone()).await {
+    let network = match Network::start(network::PORT, room.clone()).await {
         Ok(network) => network,
         Err(e) => {
             ui::fatal(&format!("{}: {e}", ui_text::LINK_FAILED));
@@ -170,14 +173,14 @@ async fn run() -> ExitCode {
     // The media hub (issue #76): the one process that opens the App's UDP port, which every Path
     // and the Punched path's peers share. FFmpeg sends it the Stream (`ingest`); it answers the
     // Viewers' WHEP through the network listener and the Rendezvous's offers into the Viewers' room.
-    let media = match media::Media::start(media::Settings::new(settings.stun.clone(), loopback, local_addresses), ingest, Some(network.room()), commands_tx.clone()) {
+    let media = match media::Media::start(media::Settings::new(settings.stun.clone(), loopback, local_addresses), ingest, Some(room.clone()), commands_tx.clone()) {
         Ok(media) => media,
         Err(e) => {
             ui::fatal(&format!("{}: {e}", ui_text::MEDIA_FAILED));
             return ExitCode::FAILURE;
         }
     };
-    network.set_media(media.handle());
+    room.set_media(media.handle());
     let (offers, asked) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(channel::serve(media.handle(), asked));
     settings.offers = Some(offers);
