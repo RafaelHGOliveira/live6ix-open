@@ -26,7 +26,7 @@ function versionInfo(version) {
 }
 
 // Dummy artifacts as the CI run gives them, and a throwaway key, in a fresh folder.
-function setup({ encrypted } = {}) {
+function setup({ encrypted = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'release test '));
   const { privateKey } = generateKeyPairSync('ed25519');
   const pem = encrypted
@@ -52,7 +52,7 @@ function setup({ encrypted } = {}) {
   const calls = [];
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
-  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, log: () => {} };
+  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, ask: async () => 'test passphrase', log: () => {} };
   return { dir, opts, env, calls, asked, source, privateKey, app, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -462,12 +462,37 @@ test('--app-run signs the exe of that run only once GitHub attests this commit o
 });
 
 test('an encrypted key file asks its passphrase', async () => {
-  const { opts, env, done } = setup({ encrypted: true });
+  const { opts, env, done } = setup();
   try {
     const asked = [];
     const out = await release(opts, { ...env, ask: async (prompt) => { asked.push(prompt); return 'test passphrase'; } });
     assert.deepEqual(asked, ['Passphrase of the update key: ']);
     assert.ok(manifestVerifies(readFileSync(out.manifest, 'utf8'), env.appPublicKey));
+  } finally {
+    done();
+  }
+});
+
+test('UPDATE_KEY\'s own key without a passphrase signs nothing; a dry run\'s test key needs none', async () => {
+  const { opts, env, calls, privateKey, done } = setup({ encrypted: false });
+  try {
+    await assert.rejects(release({ ...opts, run: '1', ffmpegExe: undefined }, env), /test-key\.pem has no passphrase.*not signing/);
+    await assert.rejects(release({ ...opts, app: undefined, appRun: '42' }, env), /has no passphrase/);
+    assert.deepEqual(calls, [], 'nothing was fetched');
+    assert.ok(!existsSync(join(opts.work, MANIFEST)));
+    // An empty passphrase is none, and a clear key after an encrypted one is still there to copy.
+    const clear = readFileSync(opts.key, 'utf8');
+    const encrypted = (passphrase) => privateKey.export({ format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase });
+    writeFileSync(opts.key, encrypted(''));
+    await assert.rejects(release(opts, { ...env, ask: async () => '' }), /has no passphrase/);
+    writeFileSync(opts.key, encrypted('test passphrase') + clear);
+    await assert.rejects(release(opts, env), /a second key in the file/);
+    writeFileSync(opts.key, clear);
+    // The word alone proves nothing.
+    writeFileSync(opts.key, `Not ENCRYPTED\n${readFileSync(opts.key, 'utf8')}`);
+    await assert.rejects(release(opts, env), /has no passphrase/);
+    const out = await release(opts, { ...env, shippedKey: 'ab'.repeat(32) });
+    assert.equal(out.dryRun, true);
   } finally {
     done();
   }
