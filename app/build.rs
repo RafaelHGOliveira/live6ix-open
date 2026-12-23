@@ -19,7 +19,7 @@ fn main() {
 
 /// The `ffmpeg.exe` a release build carries (issue #77, src/bundled.rs): with LIVE6IX_EMBED_FFMPEG
 /// naming the `ffmpeg.exe` of the ffmpeg-exe artifact, beside its LICENSE.txt, a release build
-/// checks it against the pin app/ffmpeg/ffmpeg.exe.sha256 (refusing any other), and deflates it and
+/// checks both against app/ffmpeg/ffmpeg.exe.sha256 and app/ffmpeg/LICENSE.txt (refusing any other), and deflates it and
 /// the notices that go with it into OUT_DIR, which `bundled::BUNDLE` includes. Without it, or in a
 /// debug build, nothing is embedded: FFmpeg is SCREEN_SHARE_FFMPEG or the sibling `ffmpeg.exe`. A
 /// release goes out only with it embedded (scripts/release.mjs checks the exe for the pin).
@@ -44,7 +44,7 @@ fn embed(ffmpeg: &Path, out: &Path) -> String {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("..");
     let pins = manifest.join("ffmpeg");
-    for path in [ffmpeg.to_path_buf(), license_of(ffmpeg), pins.join("ffmpeg.exe.sha256"), pins.join("ffmpeg-source.tar.sha256"), pins.join("release.txt")] {
+    for path in [ffmpeg.to_path_buf(), license_of(ffmpeg), pins.join("LICENSE.txt"), pins.join("ffmpeg.exe.sha256"), pins.join("ffmpeg-source.tar.sha256"), pins.join("release.txt")] {
         println!("cargo::rerun-if-changed={}", path.display());
     }
     let bytes = std::fs::read(ffmpeg).unwrap_or_else(|e| panic!("LIVE6IX_EMBED_FFMPEG {}: {e}", ffmpeg.display()));
@@ -55,6 +55,7 @@ fn embed(ffmpeg: &Path, out: &Path) -> String {
     assert!(source.len() == 64 && source.bytes().all(|b| b.is_ascii_hexdigit()), "app/ffmpeg/ffmpeg-source.tar.sha256 is not a SHA-256: pin the tar of the FFmpeg run first (docs/release.md, step 2)");
     let version = std::fs::read_to_string(pins.join("release.txt")).unwrap().trim().to_string();
     let license = std::fs::read(license_of(ffmpeg)).unwrap_or_else(|e| panic!("FFmpeg's LICENSE.txt, beside LIVE6IX_EMBED_FFMPEG ({}): {e}", license_of(ffmpeg).display()));
+    assert!(license == std::fs::read(pins.join("LICENSE.txt")).unwrap(), "{} is not app/ffmpeg/LICENSE.txt: not embedding it (a new FFmpeg build that changes it changes both, docs/release.md, step 2)", license_of(ffmpeg).display());
     let mut notices = Vec::new();
     for name in ["LICENSE.md", "ADDITIONAL-PERMISSION.md", "THIRD-PARTY-NOTICES.md"] {
         println!("cargo::rerun-if-changed={}", root.join(name).display());

@@ -72,10 +72,6 @@ jobs:
     needs: ffmpeg
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      # LICENSE.txt of the ffmpeg-exe artifact, which nothing else pins: FFmpeg's LGPL and its libraries'.
-      # A new FFmpeg build may change it.
-      LICENSE_SHA256: 5132e74392c52230a34379ce2c2bda2eabc722fc93e8b54ce91e612f035513f0
     steps:
       # The files as they are in git: the runner's git would give them CRLF.
       - run: git config --global core.autocrlf false
@@ -91,7 +87,7 @@ jobs:
           $hash = (Get-FileHash "$dir\ffmpeg.exe").Hash.ToLower()
           if ($hash -ne $pin) { throw "this ffmpeg.exe is $hash, not the pinned ${pin}: run this workflow with ffmpeg_run" }
           $license = (Get-FileHash "$dir\LICENSE.txt").Hash.ToLower()
-          if ($license -ne $env:LICENSE_SHA256) { throw "this LICENSE.txt is $license, not LICENSE_SHA256" }
+          if ($license -ne (Get-FileHash app\ffmpeg\LICENSE.txt).Hash) { throw "this LICENSE.txt is $license, not app\ffmpeg\LICENSE.txt" }
           "LIVE6IX_EMBED_FFMPEG=$dir\ffmpeg.exe" >> $env:GITHUB_ENV
       # From nothing, with no cache another run could have written.
       - name: Build
@@ -117,9 +113,13 @@ jobs:
           $hash = (Get-FileHash "$env:SCREEN_SHARE_LOCAL\bin\ffmpeg.exe").Hash.ToLower()
           if ($hash -ne $pin) { throw "the App unpacked $hash, not the pinned $pin" }
           # The zip holds the exe alone: these are the only copies of the licenses that come with it.
-          foreach ($name in 'LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'FFMPEG-LICENSE.txt', 'FFMPEG-SOURCE.txt') {
-            if (-not (Test-Path "$env:SCREEN_SHARE_LOCAL\notices\$name")) { throw "the App didn't unpack $name" }
+          $notices = "$env:SCREEN_SHARE_LOCAL\notices"
+          $texts = @{ 'LICENSE.md' = 'LICENSE.md'; 'ADDITIONAL-PERMISSION.md' = 'ADDITIONAL-PERMISSION.md'; 'THIRD-PARTY-NOTICES.md' = 'THIRD-PARTY-NOTICES.md'; 'FFMPEG-LICENSE.txt' = 'app\ffmpeg\LICENSE.txt' }
+          foreach ($name in $texts.Keys) {
+            if ((Get-FileHash "$notices\$name").Hash -ne (Get-FileHash $texts[$name]).Hash) { throw "the App's $name is not $($texts[$name])" }
           }
+          $source = (Get-Content app\ffmpeg\ffmpeg-source.tar.sha256).Split(' ')[0]
+          if (-not (Get-Content -Raw "$notices\FFMPEG-SOURCE.txt").Contains($source)) { throw "the App's FFMPEG-SOURCE.txt doesn't name the pinned source $source" }
           (Get-FileHash app\target\release\live6ix-open.exe).Hash.ToLower()
           exit 0
   attest:

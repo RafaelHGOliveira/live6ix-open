@@ -79,7 +79,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
 2. **FFmpeg.** While the pins in `app/ffmpeg/` haven't changed, the build is the last release's: reuse its artifacts, kept in the main checkout as `build\ffmpeg-<the exe pin's first 8 digits>\` (`ffmpeg-exe\` and `ffmpeg-source\`), and go to step 3. The script checks both hashes again. If that folder is gone, make a new build as below: it is reproducible, so it matches the same pins.
 
-   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
+   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins and `app/ffmpeg/LICENSE.txt`, a copy of the artifact's `LICENSE.txt` (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
 
    Keep a new build for the releases after it: download it into the main checkout's `build\ffmpeg-<8 digits>\`.
 
@@ -94,7 +94,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    cargo build --release --locked     # in app\
    ```
 
-   The build stops unless that `ffmpeg.exe` is the one `app/ffmpeg/ffmpeg.exe.sha256` pins. The App is `app\target\release\live6ix-open.exe`, the only program the release ships. Without the variable nothing is embedded, and step 4 refuses that App.
+   The build stops unless that `ffmpeg.exe` is the one `app/ffmpeg/ffmpeg.exe.sha256` pins and its `LICENSE.txt` is `app/ffmpeg/LICENSE.txt`. The App is `app\target\release\live6ix-open.exe`, the only program the release ships. Without the variable nothing is embedded, and step 4 refuses that App.
 
    **Or let GitHub build it**, which leaves the PC free:
 
@@ -114,7 +114,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    The passphrase is asked on a terminal, which an agent doesn't have. An agent runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it, in the background: that opens a window where Rafael types the passphrase, and exits with the script's code once it is done. The passphrase goes nowhere else. The window closes on success; the zip's SHA-256 is in `build\release-<version>\version-windows.json`.
 
    It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses and the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published) and the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
    Then check that the zip's App runs by itself, with no FFmpeg around. A release build asks for administrator rights; `RunAsInvoker` runs it without them, and `inventory` opens no window and no port, so an agent can do this:
 

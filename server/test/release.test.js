@@ -141,7 +141,7 @@ test('the upload creates the source release first, then the zip\'s release with 
     // The zip holds the App alone, so the notes beside it name that release and the licenses, as of this tag.
     const notes = readFileSync(out.args[out.args.indexOf('--notes-file') + 1], 'utf8');
     assert.ok(notes.includes(`/releases/tag/${tagOf(source)})`), notes);
-    for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) {
+    for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'app/ffmpeg/LICENSE.txt']) {
       assert.ok(notes.includes(`(https://github.com/${REPO}/blob/v1.2.3/${name})`) && existsSync(join(ROOT, name)), notes);
     }
   } finally {

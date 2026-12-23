@@ -76,6 +76,8 @@ test('the zip holds the App and nothing else', () => {
 test('the App carries its licenses, the notices and the pointer to FFmpeg\'s source', () => {
   const build = readFileSync(join(ROOT, 'app', 'build.rs'), 'utf8');
   assert.match(build, /for name in \["LICENSE\.md", "ADDITIONAL-PERMISSION\.md", "THIRD-PARTY-NOTICES\.md"\]/);
+  assert.match(build, /notices\.push\(\(name, std::fs::read\(root\.join\(name\)\)/);
+  assert.match(build, /assert!\(license == std::fs::read\(pins\.join\("LICENSE\.txt"\)\)/, 'the license is the one in app/ffmpeg');
   assert.match(build, /notices\.push\(\("FFMPEG-LICENSE\.txt", license\)\)/);
   assert.match(build, /notices\.push\(\("FFMPEG-SOURCE\.txt", source_pointer\(/);
 });
@@ -85,6 +87,7 @@ test('the App carries its licenses, the notices and the pointer to FFmpeg\'s sou
 test('one story about ffmpeg.exe\'s license: LGPL v2.1 or later, no x264', () => {
   const text = (...path) => readFileSync(join(ROOT, ...path), 'utf8');
   assert.match(text('app', 'build.rs'), /licensed under the GNU LGPL version 2\.1 or later \(FFMPEG-LICENSE\.txt\)/);
+  assert.match(text('app', 'ffmpeg', 'LICENSE.txt'), /^\s*GNU LESSER GENERAL PUBLIC LICENSE\s+Version 2\.1\b/);
   const notices = text('THIRD-PARTY-NOTICES.md');
   const section = notices.slice(notices.indexOf('## FFmpeg (`ffmpeg.exe`)'), notices.indexOf('\n## ', notices.indexOf('## FFmpeg (`ffmpeg.exe`)') + 1));
   assert.match(section, /licensed as a whole under the GNU LGPL version 2\.1 or later, with no GPL component linked/);
