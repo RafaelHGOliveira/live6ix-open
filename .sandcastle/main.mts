@@ -8,17 +8,18 @@ import { agentSandbox } from "./sandbox.mts";
 // One ticket (label Sandcastle) per run, up to a reviewed PR:
 //   0. host picks the ticket and the base: dependencies closed -> starts from main;
 //      dependency with an open Sandcastle PR -> stacks on that PR's branch
-//   1. implementer (Opus at EFFORT, a fresh session per ticket) reads the ticket and its
-//      context, writes a short plan, codes, runs the checks it can inside the sandbox and
-//      commits on its own branch (bwrap sandbox, no push). Its plan goes in the PR body.
+//   1. planner (PLANNER) reads the ticket and its context and prints a plan; it changes nothing.
+//      implementer (IMPLEMENTER, a fresh session per ticket) gets the ticket and that plan,
+//      codes, runs the checks it can inside the sandbox and commits on its own branch (bwrap
+//      sandbox, no push). The plan, with the implementer's deviations, goes in the PR body.
 //   2. host runs the SUITE steps in a worktree of that branch, pushes and opens the PR
 //      (draft while the suite is red). Merging is the owner's call.
 //   3. red suite: the log goes back to the implementer's own session to fix; no review yet
-//   4. green suite (or no fix rounds left): reviewer (Opus, EFFORT). The first review is a fresh,
+//   4. green suite (or no fix rounds left): reviewer (REVIEWER). The first review is a fresh,
 //      independent session that gets the issue, the plan, the diff and the suite result, never
 //      the implementer's transcript. A re-review resumes the reviewer's own session, scoped to
 //      "were the blockers resolved, and did the fix break anything?"
-//   5. the verdict separates blockers from nits; only blockers trigger the fixer (Opus, EFFORT),
+//   5. the verdict separates blockers from nits; only blockers trigger the fixer (IMPLEMENTER),
 //      which resumes the implementer's session. A fresh fixer session only when the round-2
 //      review repeats a blocker. Nits stay in the review on the PR for the owner.
 //   Suite fixes and review fixes share FIX_ROUNDS.
@@ -29,14 +30,17 @@ import { agentSandbox } from "./sandbox.mts";
 // Resume a branch/PR:  SANDCASTLE_BRANCH=<branch> npx tsx .sandcastle/main.mts
 // Only rerun the suite: SANDCASTLE_BRANCH=<branch> SANDCASTLE_RETEST=1 npx tsx .sandcastle/main.mts
 
-const MODEL = "opus"; // every agent: implementer, reviewer and fixer. An alias, never a pinned model id
-// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else high.
+// Models by alias, never a pinned id: the claude CLI resolves an alias to its newest version.
+const PLANNER = "opus";
+const IMPLEMENTER = "sonnet"; // also the suite fixer and the fixer
+const REVIEWER = "opus";
+// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else medium.
 type Effort = "low" | "medium" | "high";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high"];
-const EFFORT = (process.env.SANDCASTLE_EFFORT || "high") as Effort;
+const EFFORT = (process.env.SANDCASTLE_EFFORT || "medium") as Effort;
 if (!EFFORTS.includes(EFFORT)) throw new Error(`SANDCASTLE_EFFORT must be ${EFFORTS.join(", ")}; got "${EFFORT}"`);
-// Every agent is built through this helper, so the model and the effort live in one place.
-const agent = (effort: Effort = EFFORT, model: string = MODEL) => claudeCode(model, { effort });
+// Every agent is built through this helper, so the effort lives in one place.
+const agent = (model: string) => claudeCode(model, { effort: EFFORT });
 const FIX_ROUNDS = 2;
 const LABEL = "Sandcastle";
 const MAIN = "main";
@@ -132,7 +136,7 @@ function runSuite(branch: string, base: string): Suite {
 // .sandcastle/logs/ so a resumed run (SANDCASTLE_BRANCH) continues the same sessions.
 type Blocker = { id: string; summary: string; repeat?: boolean };
 type State = {
-  plan?: string; // the implementer's plan, shown in the PR body
+  plan?: string; // the planner's plan as the implementer left it, shown in the PR body
   implementer?: string; // implementer's session id: suite and review fixes resume it
   reviewer?: string; // reviewer's session id: re-reviews resume it
   reviewedSha?: string; // the head the last review saw
@@ -204,9 +208,9 @@ function prBody(branch: string, base: string, s: Suite, issue?: string): { body:
   const log = ownLog(branch, base, "%B%x00").split("\x00").map((c) => c.trim()).filter(Boolean).join("\n\n---\n\n");
   const stacked = base === MAIN ? "" :
     `> Stacked on \`${base}\`. Merge the PR below first; GitHub retargets this one to ${MAIN}.\n`;
-  const planText = state.plan ?? "_(no plan: the implementer printed none, or this branch predates the plan)_";
+  const planText = state.plan ?? "_(no plan: no agent printed one, or this branch predates the plan)_";
   const planCut = planText.length > PLAN_MAX;
-  const plan = ["", "## Plan (implementer)", "",
+  const plan = ["", "## Plan", "",
     planCut ? planText.slice(0, PLAN_MAX - PLAN_CUT_NOTE.length) + PLAN_CUT_NOTE : planText].join("\n");
   const tail = [
     plan,
@@ -226,7 +230,7 @@ function prBody(branch: string, base: string, s: Suite, issue?: string): { body:
     "_Opened by Sandcastle. Do not merge without the owner's review._",
   ].join("\n");
   const room = BODY_MAX - stacked.length - tail.length - 2;
-  const full = planCut ? `${log}\n\n## Plan (implementer)\n\n${planText}` : log;
+  const full = planCut ? `${log}\n\n## Plan\n\n${planText}` : log;
   if (log.length <= room) return { body: [stacked, log, tail].join("\n"), full: planCut ? full : undefined };
   const cut = log.slice(0, room - CUT_NOTE.length) + CUT_NOTE;
   return { body: [stacked, cut, tail].join("\n"), full };
@@ -275,7 +279,7 @@ async function review(pr: string, branch: string, issue?: string): Promise<boole
   const before = reviewBodies(pr).length;
   const opts = (re: boolean): AgentOpts => ({
     name: re ? "re-reviewer" : "reviewer",
-    agent: agent(),
+    agent: agent(REVIEWER),
     promptFile: re ? "./.sandcastle/re-review-prompt.md" : "./.sandcastle/review-prompt.md",
     promptArgs: { PR: pr, BRANCH: branch, ISSUE: issue ?? "", REVIEWED: state.reviewedSha ?? "" },
     maxIterations: 1,
@@ -297,14 +301,14 @@ async function review(pr: string, branch: string, issue?: string): Promise<boole
   return true;
 }
 
-// Fixes resume the implementer's session (EFFORT). Review blockers go to the fixer in a
+// Fixes resume the implementer's session (IMPLEMENTER). Review blockers go to the fixer in a
 // fresh session only when the reviewer repeated a blocker it had already raised.
 async function fix(kind: "suite" | "review", pr: string, branch: string) {
   const repeated = kind === "review" && (state.blockers ?? []).some((b) => b.repeat);
   if (repeated) console.log("The reviewer repeated a blocker: fresh fixer session.");
   const { r } = await runAgent({
     name: kind === "suite" ? "suite-fixer" : "fixer",
-    agent: agent(),
+    agent: agent(IMPLEMENTER),
     promptFile: kind === "suite" ? "./.sandcastle/suite-fix-prompt.md" : "./.sandcastle/fix-prompt.md",
     promptArgs: { PR: pr, BRANCH: branch },
     maxIterations: 1,
@@ -423,19 +427,36 @@ if (!branch) {
       ? `It already contains the work of PR #${pick.on}, which is not merged yet: build on it, do not redo it.`
       : "It is the current main.",
   };
-  const branchStrategy = { type: "branch", branch, baseBranch: baseRef(base) } as const;
+  // Both agents start from this commit, even if the base moves or is deleted while the planner works.
+  const start = git("rev-parse", baseRef(base));
+  // The planner gets a throwaway local branch: whatever it might write never reaches the implementer.
+  const planBranch = `${branch}-plan`;
+  const planned = await run({
+    name: "planner",
+    sandbox: sandbox(),
+    agent: agent(PLANNER),
+    promptFile: "./.sandcastle/plan-prompt.md",
+    promptArgs: args,
+    maxIterations: 1,
+    branchStrategy: { type: "branch", branch: planBranch, baseBranch: start },
+  });
+  if (planned.preservedWorktreePath) git("worktree", "remove", "--force", planned.preservedWorktreePath);
+  git("branch", "-q", "-D", planBranch);
+  const plan = tagged(planned.stdout, "plan");
+  if (!plan) console.log("The planner printed no <plan>; the implementer writes its own.");
+  const branchStrategy = { type: "branch", branch, baseBranch: start } as const;
   const work = await run({
     name: "worker",
     sandbox: sandbox(),
-    agent: agent(),
+    agent: agent(IMPLEMENTER),
     promptFile: "./.sandcastle/prompt.md",
-    promptArgs: args,
+    promptArgs: { ...args, PLAN: plan ?? "(The planner printed no plan: write your own in step 2.)" },
     maxIterations: 1,
     branchStrategy,
   });
-  // fresh implementer session per ticket; its id and plan are kept for the fixes and the PR body
-  state = { implementer: sessionOf(work), plan: tagged(work.stdout, "plan") };
-  if (!state.plan) console.log("The implementer printed no <plan>; the PR body says so.");
+  // fresh implementer session per ticket; its id and the plan are kept for the fixes and the PR body
+  state = { implementer: sessionOf(work), plan: tagged(work.stdout, "plan") ?? plan };
+  if (!state.plan) console.log("No agent printed a <plan>; the PR body says so.");
   saveState(branch, state);
   if (!work.commits.length) {
     // otherwise the same ticket would be picked again on the next loop
