@@ -3,6 +3,7 @@ pub mod args;
 pub mod control;
 pub use screen_share_core::transmitter::{CAPTURE_GONE, FFMPEG_FAILED, KILL_WAIT, Publish, Settings, Status, kill, policy};
 pub mod process;
+mod zero_copy;
 
 use crate::audio::engine;
 use crate::job::Job;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
+use zero_copy::ZeroCopy;
 
 pub struct Transmitter {
     stop: watch::Sender<bool>,
@@ -184,9 +186,10 @@ async fn once(
     let target = args::Target { stream, control: control.local_addr()?.port(), replay: replay_port };
     // The stream's zero (spec 5.1): one per FFmpeg run, before the spawn.
     let t0 = crate::audio::timeline::T0::now();
-    let latency = crate::encoders::latency_flags(&encoder.encoder);
+    let chain = crate::encoders::chain(&encoder.encoder);
     let process::Running { mut child, mut stdin, mut progress, tail } =
-        process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, latency, source_size), job, &encoder.encoder)?;
+        process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, chain, source_size), job, &encoder.encoder)?;
+    let mut zero_copy = chain.direct.then(|| ZeroCopy::new(&encoder.encoder));
     // Only the keyframes asked for from here on: those of an earlier run are no news to this one.
     let mut asked = keyframes.clone();
     asked.mark_unchanged();
@@ -248,7 +251,11 @@ async fn once(
     let exit = loop {
         tokio::select! {
             r = child.wait() => break Some(r?),
+            _ = ZeroCopy::stalled(&mut zero_copy) => break kill(&mut child).await,
             Some(p) = progress.recv() => {
+                if let Some(run) = &mut zero_copy {
+                    run.progress(p.frame);
+                }
                 if !streaming && p.frame > 0 {
                     streaming = true;
                     let _ = status.send(Status::Streaming(encoder.codec));
@@ -291,7 +298,11 @@ async fn once(
     drop(audio);
     writer.abort();
     let tail = tail.lock().unwrap().text();
-    Ok(classify(exit.and_then(|e| e.code()), requested, &tail))
+    let ended = classify(exit.and_then(|e| e.code()), requested, &tail);
+    Ok(match &zero_copy {
+        Some(run) => run.ended(ended),
+        None => ended,
+    })
 }
 
 #[cfg(test)]
