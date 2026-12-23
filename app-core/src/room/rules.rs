@@ -1,6 +1,6 @@
-//! Who is in the Live (issue #27): each Viewer socket's `capabilities`, and what follows from them:
-//! Auto's Audience, the host `count` with its Codec advice, the host `viewers` list and each
-//! Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
+//! The room's pure rules. Who is in the Live (issue #27): each Viewer socket's `capabilities`, and what
+//! follows from them: Auto's Audience, the host `count` with its Codec advice, the host `viewers` list
+//! and each Viewer's own `count`. live-control's server/src/count.js, moved into the App. And the room's
 //! own messages (issue #28): the Live chat, Kick and Ban, as the Host page sends and reads them.
 use crate::protocol::{Advice, Blocked, Codec, HostCount, Viewer, ViewerState};
 use serde::{Deserialize, Serialize};

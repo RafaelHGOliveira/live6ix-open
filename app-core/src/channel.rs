@@ -6,7 +6,7 @@
 //! public address. **[NAT assumption]**
 //!
 //! The channel carries the Viewer socket's JSON messages unchanged, one per data-channel message,
-//! and joins the same room as the socket's Viewers (`network::Room`): one room, one 15-Viewer limit,
+//! and joins the same room as the socket's Viewers (`room::Room`): one room, one 15-Viewer limit,
 //! one chat, one Presence log, the same bans. Where the socket closes with a code, the channel gets
 //! the matching final message first (`removed` on Kick or Ban, `ended` at End stream), then `close`
 //! with that code (close.json), then the peer goes. A Ban by IP matches the address the channel's
@@ -16,8 +16,8 @@
 //! the socket's WHEP token used to prove: no token, no second ICE connection. A Kick or a Ban
 //! closes the peer, media and all.
 use crate::media::{CONNECT_WAIT, Handle};
-use crate::network::{self, Out, Refused, Room};
 use crate::reach::{Answer, Asked};
+use crate::room::{self, Out, Refused, Room};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use str0m::channel::ChannelId;
@@ -75,12 +75,12 @@ impl Link {
         }
         if let Some(id) = self.joined {
             if !room.take(id, text) {
-                self.close(rtc, network::BUSY);
+                self.close(rtc, room::BUSY);
             }
             return;
         }
-        let Some(browser) = network::viewer_hello(text) else { return self.close(rtc, network::NO_HELLO) };
-        let (tx, mut rx) = mpsc::channel(network::QUEUE);
+        let Some(browser) = room::viewer_hello(text) else { return self.close(rtc, room::NO_HELLO) };
+        let (tx, mut rx) = mpsc::channel(room::QUEUE);
         let ip = remote.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |r| r.ip());
         match room.join(tx, ip, browser) {
             Ok(id) => {
@@ -96,7 +96,7 @@ impl Link {
                 }));
             }
             Err(Refused::Banned) => self.out(rtc, Out::Removed(true)),
-            Err(Refused::Full) => self.close(rtc, network::FULL),
+            Err(Refused::Full) => self.close(rtc, room::FULL),
         }
     }
 
@@ -108,10 +108,10 @@ impl Link {
         match out {
             Out::Text(text) => self.send(rtc, &text),
             Out::Ping => {} // ICE keeps this one's life
-            Out::Behind => self.close(rtc, network::BUSY),
+            Out::Behind => self.close(rtc, room::BUSY),
             Out::Removed(banned) => {
                 self.send(rtc, &serde_json::json!({ "type": "removed", "banned": banned }).to_string());
-                self.close(rtc, network::REMOVED);
+                self.close(rtc, room::REMOVED);
             }
             Out::End => {
                 self.send(rtc, r#"{"type":"ended","reason":"app_closed"}"#);
@@ -147,8 +147,8 @@ impl Link {
         if self.opened.is_none() && now.duration_since(self.born) > CONNECT_WAIT {
             rtc.disconnect();
         }
-        if self.joined.is_none() && self.opened.is_some_and(|at| now.duration_since(at) > network::HELLO_WAIT) {
-            self.close(rtc, network::NO_HELLO);
+        if self.joined.is_none() && self.opened.is_some_and(|at| now.duration_since(at) > room::HELLO_WAIT) {
+            self.close(rtc, room::NO_HELLO);
         }
         !rtc.is_alive()
     }
@@ -161,7 +161,7 @@ impl Link {
         match (self.closing, self.opened, self.joined) {
             (Some(at), _, _) => Some(at),
             (None, _, Some(_)) => None,
-            (None, Some(opened), None) => Some(opened + network::HELLO_WAIT),
+            (None, Some(opened), None) => Some(opened + room::HELLO_WAIT),
             (None, None, None) => Some(self.born + CONNECT_WAIT),
         }
     }
@@ -263,13 +263,14 @@ mod tests {
 
     async fn live() -> Live {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (events, network_events) = mpsc::unbounded_channel();
+        let (events, room_events) = mpsc::unbounded_channel();
         let (commands_tx, commands) = mpsc::unbounded_channel();
-        let network = Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+        let room = Room::start(room_events, commands_tx.clone());
+        let network = Network::start(0, room.clone()).await.unwrap();
         let ingest = Ingest::bind().unwrap();
         let ffmpeg = ingest.ports();
-        let media = Media::start(Settings::loopback(), ingest, Some(network.room()), commands_tx).unwrap();
-        network.set_media(media.handle());
+        let media = Media::start(Settings::loopback(), ingest, Some(room.clone()), commands_tx).unwrap();
+        room.set_media(media.handle());
         let (offers, asked) = mpsc::unbounded_channel();
         tokio::spawn(serve(media.handle(), asked));
         let relay = stand_ins::relay().await;
@@ -473,7 +474,7 @@ mod tests {
         rude.send(r#"{"type":"chat_send","text":"hi"}"#);
         assert_eq!(rude.next().await, json!({ "type": "close", "code": 4400 }));
         let mut viewers = Vec::new();
-        for i in 0..network::MAX_VIEWERS {
+        for i in 0..room::MAX_VIEWERS {
             let (secret, _) = fragment(&live.link);
             let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/api/ws/{secret}", live.network.port())).await.unwrap();
             ws.send(tungstenite::Message::Text(fixture("hello-viewer").replace("5f0c6a1e-3b7d", &format!("{i:08}-3b7d")).into())).await.unwrap();
@@ -492,7 +493,7 @@ mod tests {
         for n in 0..=100 {
             viewer.send(&fixture("capabilities").replace("Dalua", &format!("n{n}")));
         }
-        assert_eq!(viewer.until(|m| m["type"] == "close").await["code"], network::BUSY);
+        assert_eq!(viewer.until(|m| m["type"] == "close").await["code"], room::BUSY);
         live.command(|c| matches!(c, Command::Room(room) if room.is_empty())).await;
     }
 
@@ -504,7 +505,7 @@ mod tests {
         let (mut viewer, _) = live.viewer("8f14e45f-4444-467f-a8f8-1ad2ab1d2e4c").await;
         viewer.send(&fixture("capabilities"));
         viewer.until(|m| m["type"] == "count" && m["watching"] == 1).await;
-        tokio::time::sleep(network::HELLO_WAIT + Duration::from_secs(1)).await;
+        tokio::time::sleep(room::HELLO_WAIT + Duration::from_secs(1)).await;
         let before = live.media.turns.load(std::sync::atomic::Ordering::Relaxed);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let turns = live.media.turns.load(std::sync::atomic::Ordering::Relaxed) - before;

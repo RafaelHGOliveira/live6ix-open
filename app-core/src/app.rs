@@ -1162,13 +1162,14 @@ mod tests {
         let env = env("network");
         let (commands_tx, commands) = mpsc::unbounded_channel();
         let (events, session_events) = mpsc::unbounded_channel();
-        let ((to_local, local_events), (to_network, network_events), (to_test, mut seen)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel(), mpsc::unbounded_channel());
-        tokio::spawn(control::fan_out(session_events, vec![to_local, to_network, to_test]));
+        let ((to_local, local_events), (to_room, room_events), (to_test, mut seen)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel(), mpsc::unbounded_channel());
+        tokio::spawn(control::fan_out(session_events, vec![to_local, to_room, to_test]));
+        let room = room::Room::start(room_events, commands_tx.clone());
         let _local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
-        let network = crate::network::Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+        let network = crate::network::Network::start(0, room.clone()).await.unwrap();
         // The media hub, on loopback: the App answers a Viewer's WHEP with it once a Stream is on air.
-        let media = crate::media::Media::start(crate::media::Settings::loopback(), crate::media::Ingest::bind().unwrap(), Some(network.room()), commands_tx.clone()).unwrap();
-        network.set_media(media.handle());
+        let media = crate::media::Media::start(crate::media::Settings::loopback(), crate::media::Ingest::bind().unwrap(), Some(room.clone()), commands_tx.clone()).unwrap();
+        room.set_media(media.handle());
         let link = network.link_on(std::net::Ipv4Addr::LOCALHOST.into());
         let (base, secret) = link.rsplit_once('/').unwrap();
         let wrong: String = secret.chars().rev().collect();
@@ -1308,10 +1309,11 @@ mod tests {
         pub async fn wired() -> Wired {
             let (commands_tx, commands) = mpsc::unbounded_channel();
             let (events, session_events) = mpsc::unbounded_channel();
-            let ((to_local, local_events), (to_network, network_events)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-            tokio::spawn(control::fan_out(session_events, vec![to_local, to_network]));
+            let ((to_local, local_events), (to_room, room_events)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+            tokio::spawn(control::fan_out(session_events, vec![to_local, to_room]));
+            let room = room::Room::start(room_events, commands_tx.clone());
             let local = crate::local::Local::start(0, local_events, commands_tx.clone()).await.unwrap();
-            let network = crate::network::Network::start(0, network_events, commands_tx.clone()).await.unwrap();
+            let network = crate::network::Network::start(0, room).await.unwrap();
             Wired { local, network, commands: commands_tx, control: Control { commands, events } }
         }
 
@@ -1526,7 +1528,7 @@ mod tests {
             let mut host = host_page(&local).await;
             let mut room = Vec::new();
             let mut names = Vec::new();
-            for i in 0..crate::network::MAX_VIEWERS {
+            for i in 0..room::MAX_VIEWERS {
                 let mut ws = viewer(&network, if i % 2 == 0 { HERE } else { ELSEWHERE }, None).await;
                 assert_eq!(next(&mut ws).await["type"], "hello_ok", "Viewer {}", i + 1);
                 send(&mut ws, &gate(&format!("v{i}"), &format!("v{i}"))).await;

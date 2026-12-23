@@ -16,11 +16,12 @@ fn without_the_variable_this_process_is_on_every_interface() {
 async fn the_started_listener_and_media_hub_are_on_every_interface() {
     use screen_share_core::media::{Ingest, Media, Settings};
     use screen_share_core::network::Network;
+    use screen_share_core::room::Room;
     use tokio::sync::mpsc;
 
     let (_events, from_session) = mpsc::unbounded_channel();
     let (commands, _heard) = mpsc::unbounded_channel();
-    let network = Network::start(0, from_session, commands.clone()).await.unwrap();
+    let network = Network::start(0, Room::start(from_session, commands.clone())).await.unwrap();
     let settings = Settings { port: 0, ..Settings::new(Vec::new(), false, Vec::new) };
     let media = Media::start(settings, Ingest::bind().unwrap(), None, commands).unwrap();
     for (table, port) in [("tcp", network.port()), ("tcp6", network.port()), ("udp", media.port()), ("udp6", media.port())] {
