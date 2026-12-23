@@ -14,7 +14,7 @@
 
 # Task
 
-You are a senior reviewer. Review pull request #{{PR}} (branch `{{BRANCH}}`, already checked out here) before the owner decides whether to merge it. The PR body has the implementer's plan (your spec) and the host suite result. You see only the issue, the plan, the diff, the code and the tests, not how the implementer worked: judge what is in front of you.
+You are a senior reviewer. Review pull request #{{PR}} (branch `{{BRANCH}}`, already checked out here) before the owner decides whether to merge it. The PR body has the plan the implementer worked from (your spec) and the host suite result. You see only the issue, the plan, the diff, the code and the tests, not how the implementer worked: judge what is in front of you.
 
 1. Read the linked issue (`gh issue view <N>`) and the ADRs it cites under `docs/adr/`, so you judge the change against what was asked.
 2. Read `AGENTS.md` (and the `AGENTS.md` of each directory the diff touches), `GLOSSARY.md` and `CODING_STANDARDS.md` (where they exist), which is what a review checks here, and check the change follows them.
