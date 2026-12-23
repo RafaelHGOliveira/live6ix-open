@@ -7,11 +7,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/livesix.ico");
-        // A release build always runs elevated, for FFmpeg's REALTIME GPU class (src/priority.rs);
-        // builds with debug assertions stay asInvoker so agents and the e2e can start them.
-        if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none() {
-            res.set_manifest(ELEVATED);
-        }
+        // No elevation: this process reads what strangers send it (ADR 0008).
         res.compile().expect("assets/livesix.ico");
     }
     bundle();
@@ -114,13 +110,3 @@ fn source_pointer(version: &str, sha256: &str) -> String {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-
-const ELEVATED: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-</assembly>"#;

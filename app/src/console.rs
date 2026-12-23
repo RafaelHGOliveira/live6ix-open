@@ -81,7 +81,7 @@ pub fn open_browser(url: &str) {
     if std::env::var_os("SCREEN_SHARE_NO_BROWSER").is_some() {
         return;
     }
-    // Elevated (a release build), ShellExecute would start the browser elevated too.
+    // Elevated (`priority::elevated`), ShellExecute would start the browser elevated too.
     if crate::priority::elevated() {
         match through_explorer(url) {
             Ok(()) => return,
