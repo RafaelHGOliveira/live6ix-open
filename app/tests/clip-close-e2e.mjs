@@ -79,6 +79,7 @@ export function fault(file, seconds) {
     return e.message;
   }
   if (!found.vide) return 'it has no video';
+  if (!found.soun) return 'it has no audio';
   const short = Object.entries(found).filter(([, s]) => s < seconds - SLACK_S);
   return short.length ? `cut short of the ${seconds.toFixed(1)} s recorded: ${short.map(([kind, s]) => `${kind} ${s.toFixed(1)} s`).join(', ')}` : null;
 }

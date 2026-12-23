@@ -32,6 +32,7 @@ test('a whole Clip has no fault, and each way one can be broken is named', () =>
   assert.match(fault(clip(track('vide', 13), track('soun', 13)), 20), /cut short of the 20\.0 s recorded: vide 13\.0 s, soun 13\.0 s/);
   assert.match(fault(clip(track('vide', 20), track('soun', 5)), 20), /recorded: soun 5\.0 s$/);
   assert.match(fault(clip(track('soun', 20)), 20), /no video/);
+  assert.match(fault(clip(track('vide', 20)), 20), /no audio/);
   // Killed while it writes: no index, or a box that stops half way.
   assert.match(fault(whole.subarray(0, 12 + 508), 20), /no index/);
   assert.match(fault(whole.subarray(0, 300), 20), /mdat box isn't finished/);

@@ -10,7 +10,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only, and th
 5. sign the Update manifest, `version-windows.json`, into the work folder;
 6. upload (issue #64):
    - `ffmpeg-source.tar` to FFmpeg's own source release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, first 12 digits>`. This release is a pre-release, so it never becomes Latest. The hash in its tag gives each FFmpeg build its own release, so a new build (a new patch, a new toolchain) never meets the tar an older zip points to. The script creates it when it's missing, and otherwise checks that it already carries the same tar;
-   - the zip alone to the release `v<version>`, a draft by default;
+   - the zip alone to a draft of the release `v<version>`, the only one of that tag;
 7. once Rafael has checked that draft, `publish` makes it public, with its tag at the commit the App was built from, and `announce` commits the manifest as the only file of the `updates` branch.
 
 A Live6ix release carries only its zip, next to GitHub's own "Source code" archives. The App reads the manifest from the `updates` branch at `https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json`. Pages has no part in it and serves only the Rendezvous page. raw.githubusercontent.com caches a file for about 5 minutes, so an announcement reaches the Apps within a few minutes. Publishing and announcing are separate steps. Nothing is announced before its zip is public, and a draft never removes the manifest the Apps read.
@@ -34,12 +34,12 @@ It refuses to upload when the source release already exists but doesn't carry th
 `publish` refuses, and publishes nothing, when:
 
 - the manifest isn't signed with `UPDATE_KEY`'s own key, or the release doesn't carry the zip it names, as for `announce` below;
-- the release doesn't exist or is already published;
+- the release doesn't exist or is already published, or the tag has more than one release (it prints their addresses);
 - nothing says which commit the App was built from. A draft made with `--app-run` has it as its target, because GitHub attested it, and `publish` has GitHub attest it again for the App inside the zip. An exe given with `--app` could come from any checkout, so its draft records none: give `--commit <sha>`, and answer for it;
 - that commit isn't on `main`, isn't at this version, or isn't the draft's target when both are given;
 - the tag `v<version>` already exists at another commit (GitHub would leave it there), or the Latest release is newer;
 - `main` has commits after that one. It lists them, and goes on only with `--not-included <main's tip>`, which it prints: commits that land later stop it again;
-- a github.com link in the notes won't open. The tag doesn't exist yet, so a file linked at `v<version>` is looked up with git at that commit; the others are asked for over HTTP. The part of a link after `#` isn't checked.
+- a github.com link in the notes won't open, or couldn't be checked. At times GitHub refuses `/commits/` pages to whoever has no account (429): wait some minutes, or link `/compare/<from>...<to>` or `/commit/<sha>` instead. The tag doesn't exist yet, so a file linked at `v<version>` is looked up with git at that commit; the others are asked for over HTTP. The part of a link after `#` isn't checked.
 
 `announce` refuses, and writes nothing, when:
 
@@ -134,6 +134,8 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 
    If it stops with "has no passphrase", give the key file one first ("Storing it", above): trying again in the window changes nothing until then.
 
+   It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
+
    It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.3 or older to close the App and open it again (ADR 0008). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
@@ -176,7 +178,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs publish --version <version>     # after --app in step 4: --commit <the commit you built>
    ```
 
-   It refuses for the reasons above, and nothing is public then. Read its list of commits left out of the release before you add `--not-included`: the notes must promise none of them. Don't publish on GitHub's page or with `gh api` instead: a `PATCH` of the draft without `tag_name` resets its tag to `untagged-…`, and without `target_commitish` the tag can land on whatever `main` is at.
+   It refuses for the reasons above, and nothing is public then. If the release has to be built or signed again, delete the draft first (step 4). Read its list of commits left out of the release before you add `--not-included`: the notes must promise none of them. Don't publish on GitHub's page or with `gh api` instead: a `PATCH` of the draft without `tag_name` resets its tag to `untagged-…`, and without `target_commitish` the tag can land on whatever `main` is at.
 
    The zip is now public, but no App hears of it yet. Publishing also deploys the Rendezvous page (`.github/workflows/rendezvous-pages.yml`), which the Punched path's links open. Don't announce before the new page is up: an App whose payload version (`punched::VERSION`) is newer than the page's gives links that page can't use. The command waits for that run (25 minutes at most) and for the page to have the version (11 more), then says when to announce.
 
@@ -226,7 +228,7 @@ Do this before the first real release, and again whenever this procedure changes
    ```
 
    Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`, and that the zip holds `live6ix-open.exe` alone. Then check that it refuses: edit one byte of `$t\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again. It must stop with "ffmpeg.exe is … says …" and sign nothing. Put the byte back.
-4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with the zip alone. The key isn't `UPDATE_KEY`'s own, so the script treats the run as a dry run: it uses the local tar only and never creates or changes the FFmpeg source release, it refuses `--publish`, and it uploads only as a `0.0.x`, a tag no real release has. Delete the draft when you're done. Never run `announce` for a dry run. It would refuse anyway, because the manifest isn't signed with `UPDATE_KEY`'s key.
+4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with the zip alone. The key isn't `UPDATE_KEY`'s own, so the script treats the run as a dry run: it uses the local tar only and never creates or changes the FFmpeg source release, and it uploads only as a `0.0.x`, a tag no real release has. Delete the draft when you're done. Never run `announce` for a dry run. It would refuse anyway, because the manifest isn't signed with `UPDATE_KEY`'s key.
 5. **The update, locally** (optional): build an older App with `version = "0.0.0"`, the same `LIVE6IX_UPDATE_KEY` and the same `LIVE6IX_EMBED_FFMPEG`, and put its `live6ix-open.exe` alone in a new folder. Serve `$t\work` on `http://127.0.0.1:8000` with the paths the App asks for:
 
    ```powershell

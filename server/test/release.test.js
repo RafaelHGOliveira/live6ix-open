@@ -4,6 +4,7 @@
 // whose public half is manifest-signed.key: update.rs's a_manifest_from_release_mjs_verifies reads it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,10 +61,12 @@ function setup({ encrypted = true } = {}) {
 // by default), `branch` is the `updates` branch's head and `current` the manifest on it (none by
 // default); a tree or a commit answers a made-up sha, a ref write the ref at the sha it was given.
 // `ref` replaces a ref write's answer: a function that throws (GitHub refusing) or returns null (a 404).
-function github({ releases = {}, branch = null, current = null, ref } = {}) {
+// `list` is every release of the repo, drafts included, as `gh api --paginate --jq` prints them.
+function github({ releases = {}, branch = null, current = null, ref, list = [] } = {}) {
   const asked = [];
   const query = (args, input) => {
     asked.push({ args, input });
+    if (listing(args)) return jsonLines(list);
     if (args[0] === 'release') return releases[args[2]] ? JSON.stringify(releases[args[2]]) : null;
     if (args[1].includes('/contents/')) return current;
     if (args.length === 2) return branch && JSON.stringify({ object: { sha: branch } });
@@ -72,6 +75,11 @@ function github({ releases = {}, branch = null, current = null, ref } = {}) {
   };
   return { query, asked };
 }
+
+// The question for every release of the repo: all the pages of it.
+const listing = (args) => args.includes('--paginate') && args[2].startsWith(`repos/${REPO}/releases?`);
+const jsonLines = (list) => list.map((r) => `${JSON.stringify(r)}\n`).join('');
+const entry = (tag, draft, id) => ({ tag_name: tag, draft, html_url: `https://github.com/${REPO}/releases/tag/${draft ? `untagged-${id}` : tag}` });
 
 const writes = (asked) => asked.filter((q) => q.args.includes('-X'));
 
@@ -114,13 +122,38 @@ test('an exe of another version, or of none, is never signed', async () => {
   }
 });
 
-test('the upload is a draft release unless --publish', async () => {
+test('the upload is always a draft: --publish is refused, naming the publish command', async () => {
   const { opts, env, calls, done } = setup();
   try {
     await release({ ...opts, upload: true }, env);
     assert.ok(calls.at(-1).includes('--draft'));
-    await release({ ...opts, upload: true, publish: true }, env);
-    assert.ok(!calls.at(-1).includes('--draft'));
+    // --no-upload, so that even without the check nothing goes to GitHub.
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release.mjs'), '--app', opts.app, '--version', '1.2.3', '--work', opts.work, '--no-upload', '--publish'], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /--publish is gone.*release\.mjs publish --version/);
+  } finally {
+    done();
+  }
+});
+
+test('a version that already has a draft, or is published, is refused before the passphrase is asked', async () => {
+  const { opts, env, calls, done } = setup();
+  try {
+    const others = [entry('v1.2.30', true, 9), entry('v1.2.2', false)];
+    const run = (list, more) => {
+      const gh = github({ list: [...others, ...list] });
+      return release({ ...opts, upload: true, ...more }, { ...env, query: gh.query, ask: async () => { throw new Error('the passphrase was asked'); } });
+    };
+    await assert.rejects(run([entry('v1.2.3', true, 1)]), /already has a draft \(.*untagged-1\).*not signing.*copy the notes.*gh release delete v1\.2\.3 -R \S+ --yes$/);
+    await assert.rejects(run([entry('v1.2.3', true, 1), entry('v1.2.3', true, 2)]), /already has 2 drafts \(.*untagged-1, .*untagged-2\).*once for each/);
+    // A published one isn't to be deleted, whatever drafts are beside it.
+    await assert.rejects(run([entry('v1.2.3', true, 1), entry('v1.2.3', false)]), (e) => /already published.*a new version/.test(e.message) && !/delete/.test(e.message));
+    // A GitHub that shows no releases at all proves nothing.
+    await assert.rejects(release({ ...opts, upload: true }, { ...env, query: () => null }), /found no releases/);
+    assert.deepEqual(calls, [], 'nothing went up');
+    // Another version's don't count, and --no-upload doesn't ask.
+    await assert.rejects(run([]), /the passphrase was asked/);
+    await release(opts, { ...env, query: () => { throw new Error('GitHub was asked'); } });
   } finally {
     done();
   }
@@ -137,7 +170,7 @@ test('the upload creates the source release first, then the zip\'s release with 
     assert.equal(calls[0].at(-1), join(opts.ffmpegSource, 'ffmpeg-source.tar'));
     assert.deepEqual(calls[1], out.args);
     assert.equal(out.args.at(-1), out.zip);
-    assert.ok(!asked.some((q) => q.args[0] === 'api'), 'nothing touches the updates branch');
+    assert.ok(!asked.some((q) => q.args[0] === 'api' && !listing(q.args)), 'nothing touches the updates branch');
     // The zip holds the App alone, so the notes beside it name that release and the licenses, as of this tag.
     const notes = readFileSync(out.args[out.args.indexOf('--notes-file') + 1], 'utf8');
     assert.ok(notes.includes(`/releases/tag/${tagOf(source)})`), notes);
@@ -193,11 +226,10 @@ test('the tar must be the repo\'s pin, wherever the artifacts come from; a place
   }
 });
 
-test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0.x, never touches the source release, and refuses --publish', async () => {
+test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0.x, and never touches the source release', async () => {
   const { opts, env, calls, asked, app, done } = setup();
   try {
     const dry = { ...env, shippedKey: 'ab'.repeat(32) };
-    await assert.rejects(release({ ...opts, version: '0.0.1', upload: true, publish: true }, dry), /dry run .*never publishes/);
     // A real release's tag (the App's own version, by default): its draft could be published as one.
     await assert.rejects(release({ ...opts, upload: true }, dry), /uploads only as 0\.0\.x, never as 1\.2\.3/);
     assert.deepEqual(calls, [], 'nothing went up');
@@ -210,7 +242,7 @@ test('a dry run (a test key, not UPDATE_KEY\'s) uploads its draft only, as a 0.0
     assert.equal(out.dryRun, true);
     assert.deepEqual(calls, [out.args], 'the draft alone');
     assert.ok(out.args.includes('--draft'));
-    assert.deepEqual(asked, [], 'the source release was not even looked at');
+    assert.ok(asked.every((q) => listing(q.args)), 'the source release was not even looked at');
   } finally {
     done();
   }
@@ -330,6 +362,7 @@ const TIP = 'd'.repeat(40);
 function world(out, env) {
   const it = {
     draft: { ...published(out), isDraft: true, targetCommitish: BUILT, databaseId: 77, body: `[the license](https://github.com/${REPO}/blob/v1.2.3/LICENSE.md), and [the source](https://github.com/${REPO}/releases/tag/ffmpeg-1).` },
+    list: [entry('v1.2.3', true, 1), entry('v1.2.2', false)],
     tag: null, // the tag's commit
     latest: 'v1.2.2', before: 3, // the Latest release and its punched::VERSION
     commits: '', // on main, after BUILT
@@ -345,6 +378,7 @@ function world(out, env) {
   const next = (list) => (list.length > 1 ? list.shift() : list[0]);
   const query = (args, input) => {
     asked.push({ args, input });
+    if (listing(args)) return jsonLines(it.list);
     if (args[0] === 'release') return it.draft && JSON.stringify(it.draft);
     if (args[0] === 'run') return JSON.stringify([...(it.oldRuns ?? []), ...(patched && it.runs.length ? [next(it.runs)] : [])]);
     if (args.includes('-X')) { patched = true; const is = it.patch(); return is && JSON.stringify(is); }
@@ -367,6 +401,7 @@ function world(out, env) {
   const get = async (url) => {
     got.push(url);
     if (url.endsWith('/static/rendezvous.js')) return { status: 200, text: `export const VERSION = ${next(it.pages)};\n` };
+    if (typeof it.statuses[url] === 'string') throw new Error(it.statuses[url]);
     return { status: it.statuses[url] ?? 200, text: '' };
   };
   const exec = (args) => { if (args[args.indexOf('--source-digest') + 1] !== it.attested) throw new Error('no attestation'); };
@@ -429,6 +464,7 @@ test('publish refuses, writing nothing, for each thing that is not as it should 
     const link = (path) => (it) => { it.draft.body = `see https://github.com/${path}.`; };
     const cases = [
       ['no release', (it) => { it.draft = null; }, /no release v1\.2\.3/],
+      ['two drafts of the tag', (it) => { it.list.push(entry('v1.2.3', true, 2)); }, /has 2 releases[^]*untagged-1 \(a draft\)\n[^]*untagged-2 \(a draft\)\n[^]*not publishing/],
       ['already published', (it) => { it.draft.isDraft = false; }, /already published/],
       ['another zip', (it) => { it.draft.assets[0].digest = `sha256:${'1'.repeat(64)}`; }, /but the manifest names.*not publishing/],
       ['another size', (it) => { it.draft.assets[0].size++; }, /but the manifest names/],
@@ -444,7 +480,9 @@ test('publish refuses, writing nothing, for each thing that is not as it should 
       ['more commits since they were confirmed', (it) => { it.commits = 'abc1234 A later fix'; }, /--not-included d{12}\./, { notIncluded: 'c'.repeat(12) }],
       ['a file not at the commit', link(`${REPO}/blob/v1.2.3/docs/new.md#part`), /docs\/new\.md#part: no such file at b+/],
       ['a file the release does not carry', link(`${REPO}/releases/download/v1.2.3/other.zip`), /has no such file/],
-      ['a dead link', (it) => { link('someone/gone')(it); it.statuses['https://github.com/someone/gone'] = 404; }, /someone\/gone: HTTP 404/],
+      ['a dead link', (it) => { link('someone/gone')(it); it.statuses['https://github.com/someone/gone'] = 404; }, /won't open[^]*someone\/gone: HTTP 404/],
+      ['a page GitHub gives no answer about', (it) => { link('someone/x/commits/main')(it); it.statuses['https://github.com/someone/x/commits/main'] = 429; }, /^Error: couldn't check[^]*commits\/main: HTTP 429\n[^]*\/compare\/[^]*not publishing/],
+      ['a page the network gives no answer about', (it) => { link('someone/x')(it); it.statuses['https://github.com/someone/x'] = 'fetch failed'; }, /^Error: couldn't check[^]*someone\/x: fetch failed/],
     ];
     for (const [what, change, message, more] of cases) {
       const w = world(out, env);
