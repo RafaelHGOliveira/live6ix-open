@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZIP_FILES, assemble, zip } from '../../scripts/release-zip.mjs';
-import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, exeVersions, manifestVerifies, publicHex, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
+import { MANIFEST, REPO, SOURCE_PIN_PLACEHOLDER, UPDATES_BRANCH, announce, appKey, checkZip, exeVersions, manifestVerifies, publicHex, publish, readZip, release, sha256, signManifest, signedMessage } from '../../scripts/release.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -322,6 +322,180 @@ test('announce refuses, writing nothing, unless the release is published with th
   }
 });
 
+const BUILT = 'b'.repeat(40);
+const TIP = 'd'.repeat(40);
+
+// GitHub, git and the web around the draft v1.2.3 of `out`, built from BUILT and with nothing after it on main.
+// `it` is that world, which a case changes; `said` is what publish logs, `asked` what it asked gh for.
+function world(out, env) {
+  const it = {
+    draft: { ...published(out), isDraft: true, targetCommitish: BUILT, databaseId: 77, body: `[the license](https://github.com/${REPO}/blob/v1.2.3/LICENSE.md), and [the source](https://github.com/${REPO}/releases/tag/ffmpeg-1).` },
+    tag: null, // the tag's commit
+    latest: 'v1.2.2', before: 3, // the Latest release and its punched::VERSION
+    commits: '', // on main, after BUILT
+    onMain: [BUILT], cargo: '1.2.3', files: ['LICENSE.md'],
+    attested: BUILT,
+    patch: () => { it.tag ??= BUILT; return { draft: false, tag_name: 'v1.2.3' }; },
+    runs: [{ databaseId: 5, status: 'in_progress' }, { databaseId: 5, status: 'completed', conclusion: 'success', url: 'run 5' }], // one a look
+    pages: [2, 3], // the page's VERSION, one a look
+    statuses: {}, // a URL's, when not 200
+  };
+  const [asked, said, got] = [[], [], []];
+  let patched = false;
+  const next = (list) => (list.length > 1 ? list.shift() : list[0]);
+  const query = (args, input) => {
+    asked.push({ args, input });
+    if (args[0] === 'release') return it.draft && JSON.stringify(it.draft);
+    if (args[0] === 'run') return JSON.stringify([...(it.oldRuns ?? []), ...(patched && it.runs.length ? [next(it.runs)] : [])]);
+    if (args.includes('-X')) { patched = true; const is = it.patch(); return is && JSON.stringify(is); }
+    if (args[1].endsWith('/git/ref/tags/v1.2.3')) return it.tag && JSON.stringify({ object: { sha: it.tag } });
+    if (args[1].endsWith('/releases/latest')) return it.latest && JSON.stringify({ tag_name: it.latest });
+    if (args[1].endsWith(`/contents/app-core/src/reach/punched.rs?ref=${it.latest}`)) return `pub const VERSION: u64 = ${it.before};`;
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  const git = (args) => {
+    const fails = () => { throw new Error(`git ${args.join(' ')} failed`); };
+    if (args[0] === 'fetch') return '';
+    if (args[0] === 'rev-parse') return args.at(-1) === 'origin/main' ? TIP : [BUILT, TIP].find((sha) => sha.startsWith(args.at(-1).split('^')[0])) ?? fails();
+    if (args[0] === 'merge-base') return it.onMain.includes(args[2]) ? '' : fails();
+    if (args[0] === 'cat-file') return it.files.some((f) => args[2] === `${BUILT}:${f}`) ? '' : fails();
+    if (args[0] === 'log') return args.at(-1) === `${BUILT}..${TIP}` ? it.commits : fails();
+    if (args[1] === `${BUILT}:app/Cargo.toml`) return `[package]\nname = "x"\nversion = "${it.cargo}"\n`;
+    if (args[1] === `${BUILT}:app-core/src/reach/punched.rs`) return 'pub const VERSION: u64 = 3;\n';
+    return fails();
+  };
+  const get = async (url) => {
+    got.push(url);
+    if (url.endsWith('/static/rendezvous.js')) return { status: 200, text: `export const VERSION = ${next(it.pages)};\n` };
+    return { status: it.statuses[url] ?? 200, text: '' };
+  };
+  const exec = (args) => { if (args[args.indexOf('--source-digest') + 1] !== it.attested) throw new Error('no attestation'); };
+  let clock = 0;
+  const run = (opts = {}) => publish({ version: '1.2.3', manifestPath: out.manifest, ...opts }, { shippedKey: env.shippedKey, query, exec, git, get, sleep: async (ms) => { clock += ms; }, now: () => clock, log: (s) => said.push(s) });
+  return { it, asked, said, got, run, clock: () => clock };
+}
+
+test('publish makes the draft public as Latest with its tag at the built commit, waits for the page and says when to announce', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const same = world(out, env);
+    // A run of this tag from before: never taken for the one this starts.
+    same.it.oldRuns = [{ databaseId: 1, status: 'completed', conclusion: 'failure', url: 'run 1' }];
+    assert.deepEqual(await same.run(), { commit: BUILT, changed: false });
+    const [patch, ...more] = writes(same.asked);
+    assert.deepEqual(more, [], 'one write, and no announcement');
+    assert.deepEqual(patch.args.slice(0, 4), ['api', '-X', 'PATCH', `repos/${REPO}/releases/77`]);
+    assert.deepEqual(JSON.parse(patch.input), { tag_name: 'v1.2.3', target_commitish: BUILT, draft: false, prerelease: false, make_latest: 'true' });
+    assert.equal(same.clock(), 30_000, 'one more look for the run, and one for the page');
+    assert.match(same.said.at(-1), /^Announce now:\n.*announce --version 1\.2\.3/);
+    assert.deepEqual(same.got.slice(0, 1), [`https://github.com/${REPO}/releases/tag/ffmpeg-1`], 'the link at the tag is git\'s to check');
+    // The payload version changed since the last release, or can't be told: 10 minutes more.
+    for (const change of [{ before: 2 }, { latest: null }]) {
+      const changed = world(out, env);
+      Object.assign(changed.it, change);
+      assert.equal((await changed.run()).changed, true);
+      assert.match(changed.said.at(-1), /^Announce at .*10 minutes from now/);
+    }
+    // Links at the tag that no file answers: the release's own page and zip, and a comparison, asked for at the commit.
+    const links = world(out, env);
+    links.it.draft.body = `https://github.com/${REPO}/releases/tag/v1.2.3 https://github.com/${REPO}/releases/download/v1.2.3/Live6ix-1.2.3.zip https://github.com/${REPO}/compare/v1.2.2...v1.2.3.`;
+    await links.run();
+    assert.equal(links.got[0], `https://github.com/${REPO}/compare/v1.2.2...${BUILT}`);
+  } finally {
+    done();
+  }
+});
+
+test('publish takes a commit nothing proves only from --commit, and main\'s later commits only with --not-included', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const byHand = world(out, env);
+    Object.assign(byHand.it, { attested: null, commits: 'abc1234 A later fix' });
+    byHand.it.draft.targetCommitish = 'main';
+    await byHand.run({ commit: BUILT.slice(0, 8), notIncluded: TIP.slice(0, 12) });
+    assert.equal(JSON.parse(writes(byHand.asked)[0].input).target_commitish, BUILT, 'the whole SHA');
+    assert.ok(byHand.said.some((s) => /on your word/.test(s)) && byHand.said.some((s) => s.includes('abc1234 A later fix')), byHand.said.join('\n'));
+  } finally {
+    done();
+  }
+});
+
+test('publish refuses, writing nothing, for each thing that is not as it should be', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const link = (path) => (it) => { it.draft.body = `see https://github.com/${path}.`; };
+    const cases = [
+      ['no release', (it) => { it.draft = null; }, /no release v1\.2\.3/],
+      ['already published', (it) => { it.draft.isDraft = false; }, /already published/],
+      ['another zip', (it) => { it.draft.assets[0].digest = `sha256:${'1'.repeat(64)}`; }, /but the manifest names.*not publishing/],
+      ['another size', (it) => { it.draft.assets[0].size++; }, /but the manifest names/],
+      ['no commit known', (it) => { it.draft.targetCommitish = 'main'; }, /nothing says which commit.*--commit/],
+      ['a branch as --commit', () => {}, /is not a commit's SHA/, { commit: 'main' }],
+      ['a commit out of main', (it) => { it.onMain = []; }, /is no commit of origin\/main/],
+      ['--commit against the draft\'s target', (it) => { it.onMain.push(TIP); }, /--commit is d+, but the draft targets b+/, { commit: TIP }],
+      ['a target GitHub does not attest', (it) => { it.attested = TIP; }, /doesn't attest that the App .* was built from b+/],
+      ['a commit of another version', (it) => { it.cargo = '1.2.2'; }, /is version 1\.2\.2, not 1\.2\.3/],
+      ['the tag at another commit', (it) => { it.tag = TIP; }, /already exists, at d+, not at b+/],
+      ['a newer Latest release', (it) => { it.latest = 'v1.10.0'; }, /v1\.10\.0 is the Latest release, newer/],
+      ['later commits on main', (it) => { it.commits = 'abc1234 A later fix'; }, /--not-included d{12}\./],
+      ['more commits since they were confirmed', (it) => { it.commits = 'abc1234 A later fix'; }, /--not-included d{12}\./, { notIncluded: 'c'.repeat(12) }],
+      ['a file not at the commit', link(`${REPO}/blob/v1.2.3/docs/new.md#part`), /docs\/new\.md#part: no such file at b+/],
+      ['a file the release does not carry', link(`${REPO}/releases/download/v1.2.3/other.zip`), /has no such file/],
+      ['a dead link', (it) => { link('someone/gone')(it); it.statuses['https://github.com/someone/gone'] = 404; }, /someone\/gone: HTTP 404/],
+    ];
+    for (const [what, change, message, more] of cases) {
+      const w = world(out, env);
+      change(w.it);
+      await assert.rejects(w.run(more), message, what);
+      assert.deepEqual(writes(w.asked), [], `${what}: nothing written`);
+    }
+    // A manifest of a dry run, and a zip in the work folder that isn't the one signed.
+    const dry = world(out, { shippedKey: 'ab'.repeat(32) });
+    await assert.rejects(dry.run(), /isn't signed with UPDATE_KEY's key.*not publishing/);
+    const other = world(out, env);
+    writeFileSync(out.zip, 'another zip');
+    await assert.rejects(other.run(), /Live6ix-1\.2\.3\.zip is .*the manifest says/);
+    assert.deepEqual([...dry.asked, ...writes(other.asked)], []);
+  } finally {
+    done();
+  }
+});
+
+test('publish that fails once the release may be public says so, and what is left to do', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const isPublic = /v1\.2\.3 is public already[^]*don't announce until[^]*const VERSION = 3;[^]*announce --version 1\.2\.3/;
+    const cases = [
+      ['the tag elsewhere', (it) => { it.patch = () => { it.tag = TIP; return { draft: false, tag_name: 'v1.2.3' }; }; }, /the tag v1\.2\.3 is at d+, not b+/],
+      ['the tag never there', (it) => { it.patch = () => ({ draft: false, tag_name: 'v1.2.3' }); }, /no tag v1\.2\.3 in 1 min/],
+      ['the tag reset', (it) => { it.patch = () => ({ draft: false, tag_name: 'untagged-1' }); }, /of the tag untagged-1/],
+      ['the run failed', (it) => { it.runs = [{ databaseId: 5, status: 'completed', conclusion: 'failure', url: 'run 5' }]; }, /ended in failure: run 5/],
+      ['no run', (it) => { it.runs = []; }, /didn't end in 25 min/],
+      ['the old page', (it) => { it.pages = [2]; }, /didn't get to VERSION 3 in 11 min: it says 2/],
+    ];
+    for (const [what, change, message] of cases) {
+      const w = world(out, env);
+      change(w.it);
+      await assert.rejects(w.run(), (e) => { assert.match(e.message, message, what); assert.match(e.message, isPublic, what); return true; });
+      assert.ok(!w.said.some((s) => s.startsWith('Announce')), what);
+      assert.ok(w.clock() <= 37 * 60_000, `${what}: it waited ${w.clock()} ms`);
+    }
+    // The write itself failing: GitHub may have done it (a timeout), or not (a 404).
+    const lost = world(out, env);
+    lost.it.patch = () => { throw new Error('HTTP 502'); };
+    await assert.rejects(lost.run(), /HTTP 502\nGitHub may have published v1\.2\.3 all the same[^]*Still a draft: nothing is public/);
+    const refused = world(out, env);
+    refused.it.patch = () => null;
+    await assert.rejects(refused.run(), /workflow scope[^]*Nothing is public/);
+  } finally {
+    done();
+  }
+});
+
 test('announce never takes a manifest signed with a test key: a dry run never announces', async () => {
   const { opts, env, done } = setup();
   try {
@@ -458,6 +632,9 @@ test('--app-run signs the exe of that run only once GitHub attests this commit o
       ['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', 'c0ffee', '--deny-self-hosted-runners'],
     ]);
     assert.deepEqual(readZip(readFileSync(out.zip)).get('live6ix-open.exe'), app('1.2.3'));
+    // The release keeps the commit GitHub attested, for `publish`; an --app exe proves none.
+    assert.equal(out.args[out.args.indexOf('--target') + 1], 'c0ffee');
+    assert.ok(!(await release(opts, { ...env, head: 'c0ffee' })).args.includes('--target'));
     await assert.rejects(release({ ...opts, appRun: '42' }, env), /--app or --app-run, not both/);
     const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'app-windows.yml'), 'utf8');
     assert.ok(workflow.includes('name: live6ix-open-exe') && workflow.includes("github.ref == 'refs/heads/main'"), dir);
