@@ -47,7 +47,7 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 #thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 #thumb-note { position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; place-items: center; text-align: center; color: #fff; }
 #thumb-note[hidden] { display: none; }
-/* Over the black stage while the preview is off (hidden by the host, or paused with the tab in the background). */
+/* Over the black stage while the preview is off (hidden by the host, or paused with the page hidden or out of focus). */
 #preview-off { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--muted); background: var(--surface); }
 #preview-off[hidden] { display: none; }
 #preview-off .icon { width: 28px; height: 28px; }

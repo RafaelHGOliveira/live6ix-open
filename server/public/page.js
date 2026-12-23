@@ -10,7 +10,7 @@ import { whepPath, ICE_SERVERS, keepsWhep, validId, followConnection, UNREACHABL
 import { NONE, pinch, pan } from './zoom.js';
 import { titleWith, CHAT_TONE_GAP_MS, nameColor } from './chat.js';
 import { chatPanel } from './chat-panel.js';
-import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines, roomGroups } from './host-model.js';
+import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines, roomGroups, previewAwayMs } from './host-model.js';
 import { REASONS } from './ended.js';
 import { endScreen } from './end-screen.js';
 import { foldCard, foldDetails } from './fold.js';
@@ -715,8 +715,6 @@ function hostMode(key) {
   // The host can turn the preview off (it costs a viewer's download and a decode); this browser
   // remembers it.
   const PREVIEW_KEY = 'preview';
-  // Hidden this long, the preview goes (its stream and the GPU's decode); a quick alt-tab keeps it.
-  const PREVIEW_AWAY_MS = 5000;
   let previewOn = true;
   try { previewOn = localStorage.getItem(PREVIEW_KEY) !== 'off'; } catch {}
   let previewAway = false;
@@ -774,6 +772,8 @@ function hostMode(key) {
   new IntersectionObserver((entries) => { chatInView = entries.at(-1).intersectionRatio >= 0.5; seeChat(); }, { threshold: [0, 0.5] }).observe($('host-chat'));
   const onVisible = () => { seeChat(); drawTitle(); watchAway(); };
   document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('focus', watchAway);
+  window.addEventListener('blur', watchAway);
   // The Replay settings fold (issue #87); Save replay is on the Start row, never folded.
   const replayFold = foldCard($('replay-toggle'), $('replay-body'), 'host-replay');
   let replayAlert = false; // both off or the hotkey refused: the folded settings open once, not remembered
@@ -1200,21 +1200,21 @@ function hostMode(key) {
     // Off, the stage stays black: a closed connection would leave the last frame up.
     const source = previewOn && !previewAway ? previewStream : null;
     if (previewVideo.srcObject !== source) previewVideo.srcObject = source;
-    $('preview-off').hidden = (previewOn && !previewAway) || ended;
-    $('preview-off').querySelector('span').textContent = previewOn ? 'Preview paused while this tab is in the background' : 'Preview hidden';
+    // Paused is said only on air: before Start the stage has the Thumbnail, which this would cover.
+    $('preview-off').hidden = (previewOn && !(previewAway && host.state?.state === 'streaming')) || ended;
+    $('preview-off').querySelector('span').textContent = previewOn ? 'Preview paused. Click the page to resume.' : 'Preview hidden';
     const button = $('preview-toggle');
     button.hidden = ended;
     button.querySelector('use').setAttribute('href', previewOn ? '#i-eye-off' : '#i-eye');
     button.querySelector('span').textContent = previewOn ? 'Hide preview' : 'Show preview';
   }
   function watchAway() {
-    if (document.hidden) {
-      if (awayTimer) return;
-      awayTimer = setTimeout(() => { awayTimer = null; previewAway = true; drawPreviewToggle(); updatePreview(); }, PREVIEW_AWAY_MS);
+    clearTimeout(awayTimer);
+    const wait = previewAwayMs(document.hidden, document.hasFocus());
+    if (wait !== null) {
+      if (!previewAway) awayTimer = setTimeout(() => { previewAway = true; drawPreviewToggle(); updatePreview(); }, wait);
       return;
     }
-    clearTimeout(awayTimer);
-    awayTimer = null;
     if (!previewAway) return;
     previewAway = false;
     drawPreviewToggle();
@@ -1370,6 +1370,8 @@ function hostMode(key) {
       $('host').hidden = true;
       clearTimeout(awayTimer);
       document.removeEventListener('visibilitychange', onVisible); // or a hide at the gate would write the host's title
+      window.removeEventListener('focus', watchAway);
+      window.removeEventListener('blur', watchAway);
       document.title = TITLE;
       viewerMode();
       return false;

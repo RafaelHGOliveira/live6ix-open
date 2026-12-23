@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHostModel, replayStatus, videoStatus, audioStatus, errorView } from '../public/host-model.js';
+import { createHostModel, replayStatus, videoStatus, audioStatus, errorView, previewAwayMs } from '../public/host-model.js';
 import { GRACE_MS } from '../public/presence.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../docs/protocol/${name}.json`, import.meta.url), 'utf8'));
@@ -523,4 +523,11 @@ test('the README quotes the Host page\'s failure lines', () => {
   ended.closed(4404);
   lines.push(ended.status().text);
   for (const line of lines) assert.ok(readme.includes(line), `README.md doesn't quote: ${line}`);
+});
+
+test('the Preview pauses with the tab hidden or out of focus, never while the Broadcaster is on the page', () => {
+  assert.equal(previewAwayMs(false, true), null);
+  assert.equal(previewAwayMs(false, false), 10000, 'visible on another monitor, the game has the focus');
+  assert.equal(previewAwayMs(true, false), 5000);
+  assert.equal(previewAwayMs(true, true), 5000, 'hidden wins');
 });
