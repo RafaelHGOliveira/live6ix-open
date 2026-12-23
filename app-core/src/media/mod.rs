@@ -23,13 +23,13 @@ mod rtp;
 mod sdp;
 mod sets;
 
-use crate::channel::Link;
+use crate::channel::{Heard, Link};
 use crate::control::Command;
 use crate::interfaces::Interfaces;
 use crate::network;
 use crate::protocol::Codec;
 use crate::reach::stun;
-use crate::room::{Out, Room};
+use crate::room::Room;
 use keyframe::Keyframes;
 use peer::{Ctx, Peer};
 use rtp::{Clock, Packet};
@@ -678,7 +678,7 @@ async fn supervise(parts: Parts) {
 
 async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Cmd>>>, packets: Arc<tokio::sync::Mutex<mpsc::Receiver<Packet>>>) {
     let (mut inbox, mut packets) = (inbox.lock().await, packets.lock().await);
-    let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Out)>();
+    let (outs_tx, mut outs) = mpsc::unbounded_channel::<(u64, Heard)>();
     let (mut buf4, mut buf6) = (vec![0u8; DATAGRAM], vec![0u8; DATAGRAM]);
     // Not borrowed from `engine`, whose methods the select's branches call.
     let (v4, v6) = (engine.sockets.v4.clone(), engine.sockets.v6.clone());
@@ -732,9 +732,9 @@ async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedRe
                 let Some(cmd) = cmd else { return };
                 engine.command(cmd);
             }
-            Some((key, out)) = outs.recv() => {
+            Some((key, heard)) = outs.recv() => {
                 if let Some(peer) = engine.peers.iter_mut().find(|p| p.link.as_ref().is_some_and(|l| l.key() == key)) {
-                    peer.out(out);
+                    peer.hear(heard);
                 }
             }
             first = packets.recv() => {
@@ -768,6 +768,9 @@ impl Engine {
         let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
         if let Some(peer) = self.peers.iter_mut().find(|p| p.rtc.accepts(&input)) {
             peer.remote = Some(source);
+            if let Some(link) = &mut peer.link {
+                link.alive();
+            }
             if peer.rtc.handle_input(input).is_err() {
                 peer.rtc.disconnect();
             }

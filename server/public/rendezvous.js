@@ -247,7 +247,8 @@ const gathered = (pc) => new Promise((ready) => {
 });
 
 // The Viewer socket's stand-in (page.js `control`): a data channel to the App's peer, the same
-// messages one per data-channel message. The App's final `close` message stands for the socket's
+// messages one per data-channel message; one that isn't JSON is dropped (the App's ping, a zero byte,
+// which the browser acknowledges by itself). The App's final `close` message stands for the socket's
 // close code; a channel that fails or drops is code 1006. onClose(code) returns false when the
 // close is final; otherwise it connects again after `retryDelay(failures)`. The same connection
 // carries the media: its audio and video m-lines are in the one offer, and `pc()` gives the

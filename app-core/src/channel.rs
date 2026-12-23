@@ -27,22 +27,46 @@ use tokio::sync::mpsc;
 /// How long the final messages have to leave before the peer goes.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
+/// Messages kept of a Viewer that speaks before the room answered its `hello`: the page waits for its
+/// `hello_ok`. More closes it with `BUSY`.
+const EARLY: usize = 8;
+
 /// What a peer's data channel does in the room: from `ChannelOpen` to the `close` message.
 pub struct Link {
-    /// Its key in the room's messages to it (`outs`).
+    /// Its key in the messages to it (`outs`).
     key: u64,
     born: Instant,
     channel: Option<ChannelId>,
     opened: Option<Instant>,
-    /// Its place in the room, once its `hello` let it in; it goes with the peer.
-    seat: Option<Seat>,
+    place: Place,
+    /// Pinged by the room: the next datagram from the peer is the answer.
+    pinged: bool,
     /// After its final message: when it goes.
     closing: Option<Instant>,
 }
 
+/// Where a link's Viewer stands with the room.
+enum Place {
+    /// No `hello` yet.
+    Outside,
+    /// Its `hello` is with the room, which may take seconds to answer (`Room::join`); what it says meanwhile.
+    Joining(Vec<String>),
+    /// In: it leaves with the peer.
+    In(Seat),
+}
+
+/// What a link hears through the hub's loop, from the task that waits on the room for it.
+pub(crate) enum Heard {
+    /// The answer to its `hello`.
+    Joined(Result<Seat, Refused>),
+    Room(Out),
+    /// The room's queue for it ended.
+    Behind,
+}
+
 impl Link {
     pub fn new(key: u64) -> Link {
-        Link { key, born: Instant::now(), channel: None, opened: None, seat: None, closing: None }
+        Link { key, born: Instant::now(), channel: None, opened: None, place: Place::Outside, pinged: false, closing: None }
     }
 
     pub fn key(&self) -> u64 {
@@ -51,7 +75,16 @@ impl Link {
 
     /// Whether its Viewer is in the room past the Name gate (`Seat::admitted`): the media may flow.
     pub fn admitted(&self) -> bool {
-        self.seat.as_ref().is_some_and(Seat::admitted)
+        matches!(&self.place, Place::In(seat) if seat.admitted())
+    }
+
+    /// A datagram came from the peer.
+    pub fn alive(&mut self) {
+        if std::mem::take(&mut self.pinged)
+            && let Place::In(seat) = &self.place
+        {
+            seat.alive();
+        }
     }
 
     fn send(&mut self, rtc: &mut Rtc, text: &str) {
@@ -68,47 +101,71 @@ impl Link {
         }
     }
 
-    fn take(&mut self, rtc: &mut Rtc, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Out)>, text: &str) {
+    fn take(&mut self, rtc: &mut Rtc, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Heard)>, text: &str) {
         if self.closing.is_some() {
             return;
         }
-        if let Some(seat) = &self.seat {
-            if !seat.take(text) {
-                self.close(rtc, room::BUSY);
-            }
-            return;
+        match &mut self.place {
+            Place::Outside => {}
+            Place::Joining(early) if early.len() < EARLY => return early.push(text.to_string()),
+            Place::In(seat) if seat.take(text) => return,
+            Place::Joining(_) | Place::In(_) => return self.close(rtc, room::BUSY),
         }
         let Some(browser) = room::viewer_hello(text) else { return self.close(rtc, room::NO_HELLO) };
+        self.place = Place::Joining(Vec::new());
         let (tx, mut rx) = mpsc::channel(room::QUEUE);
         let ip = remote.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |r| r.ip());
-        match room.join(tx, ip, browser) {
-            Ok(seat) => {
-                self.seat = Some(seat);
-                let (key, outs) = (self.key, outs.clone());
-                // It ends with the seat, whose queue closes; `Behind` then finds no peer.
-                tokio::spawn(async move {
-                    while let Some(out) = rx.recv().await {
-                        if outs.send((key, out)).is_err() {
-                            return;
-                        }
-                    }
-                    let _ = outs.send((key, Out::Behind));
-                });
+        let (key, outs, room) = (self.key, outs.clone(), room.clone());
+        // Apart from the hub's loop, which has every other Viewer to serve. A peer that went meanwhile takes
+        // no seat: nobody hears `Joined`, and the seat in it is dropped.
+        tokio::spawn(async move {
+            let joined = room.join(tx, ip, browser).await;
+            if outs.send((key, Heard::Joined(joined))).is_err() {
+                return;
             }
-            Err(Refused::Banned) => self.out(rtc, Out::Removed(true)),
-            Err(Refused::Full) => self.close(rtc, room::FULL),
+            while let Some(out) = rx.recv().await {
+                if outs.send((key, Heard::Room(out))).is_err() {
+                    return;
+                }
+            }
+            let _ = outs.send((key, Heard::Behind));
+        });
+    }
+
+    /// The room's answer, then what it sends: as the socket sends it, the closes as final messages.
+    pub(crate) fn hear(&mut self, rtc: &mut Rtc, heard: Heard) {
+        if self.closing.is_some() {
+            return;
+        }
+        match heard {
+            Heard::Joined(Ok(seat)) => {
+                let taken = match &self.place {
+                    Place::Joining(early) => early.iter().all(|text| seat.take(text)),
+                    _ => true,
+                };
+                self.place = Place::In(seat);
+                if !taken {
+                    self.close(rtc, room::BUSY);
+                }
+            }
+            Heard::Joined(Err(Refused::Banned)) => self.out(rtc, Out::Removed(true)),
+            Heard::Joined(Err(Refused::Full)) => self.close(rtc, room::FULL),
+            Heard::Room(out) => self.out(rtc, out),
+            Heard::Behind => self.close(rtc, room::BUSY),
         }
     }
 
-    /// What the room sends: as the socket sends it, the closes as final messages.
-    pub(crate) fn out(&mut self, rtc: &mut Rtc, out: Out) {
-        if self.closing.is_some() {
-            return;
-        }
+    fn out(&mut self, rtc: &mut Rtc, out: Out) {
         match out {
             Out::Text(text) => self.send(rtc, &text),
-            Out::Ping => {} // ICE keeps this one's life
-            Out::Behind => self.close(rtc, room::BUSY),
+            // One byte that is no message: the page drops it (rendezvous.js `channelControl` reads JSON
+            // only), and its browser acknowledges it. str0m sends nothing for an empty one.
+            Out::Ping => {
+                self.pinged = true;
+                if let Some(mut channel) = self.channel.and_then(|id| rtc.channel(id)) {
+                    let _ = channel.write(true, &[0]);
+                }
+            }
             Out::Removed(banned) => {
                 self.send(rtc, &serde_json::json!({ "type": "removed", "banned": banned }).to_string());
                 self.close(rtc, room::REMOVED);
@@ -121,7 +178,7 @@ impl Link {
     }
 
     /// An event of the peer that isn't the media's.
-    pub(crate) fn event(&mut self, rtc: &mut Rtc, event: Event, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Out)>) {
+    pub(crate) fn event(&mut self, rtc: &mut Rtc, event: Event, remote: Option<SocketAddr>, room: &Room, outs: &mpsc::UnboundedSender<(u64, Heard)>) {
         match event {
             Event::ChannelOpen(id, _) if self.channel.is_none() => {
                 self.channel = Some(id);
@@ -147,22 +204,22 @@ impl Link {
         if self.opened.is_none() && now.duration_since(self.born) > CONNECT_WAIT {
             rtc.disconnect();
         }
-        if self.seat.is_none() && self.opened.is_some_and(|at| now.duration_since(at) > room::HELLO_WAIT) {
+        if matches!(self.place, Place::Outside) && self.opened.is_some_and(|at| now.duration_since(at) > room::HELLO_WAIT) {
             self.close(rtc, room::NO_HELLO);
         }
         !rtc.is_alive()
     }
 
     /// When `over` next has something to check: the end of its closing, else its `hello`'s deadline
-    /// while its channel is open and it hasn't joined, else the connection's while it isn't open.
-    /// None once it joined: only str0m's own timers wake it then. A deadline `over` already acted
+    /// while its channel is open and it hasn't said it, else the connection's while it isn't open.
+    /// None once it did: only str0m's own timers wake it then. A deadline `over` already acted
     /// on is never given again, so the loop doesn't spin on one in the past.
     pub fn deadline(&self) -> Option<Instant> {
-        match (self.closing, self.opened, &self.seat) {
+        match (self.closing, self.opened, &self.place) {
             (Some(at), _, _) => Some(at),
-            (None, _, Some(_)) => None,
-            (None, Some(opened), None) => Some(opened + room::HELLO_WAIT),
-            (None, None, None) => Some(self.born + CONNECT_WAIT),
+            (None, _, Place::Joining(_) | Place::In(_)) => None,
+            (None, Some(opened), Place::Outside) => Some(opened + room::HELLO_WAIT),
+            (None, None, Place::Outside) => Some(self.born + CONNECT_WAIT),
         }
     }
 }
@@ -251,9 +308,14 @@ mod tests {
     }
 
     async fn live() -> Live {
+        live_with(room::Limits::default()).await
+    }
+
+    /// `live`, with the room's waits.
+    async fn live_with(waits: room::Limits) -> Live {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (commands_tx, commands) = mpsc::unbounded_channel();
-        let room = Room::start(mpsc::unbounded_channel().1, commands_tx.clone());
+        let room = Room::limited(mpsc::unbounded_channel().1, commands_tx.clone(), waits);
         let network = Network::start(0, room.clone()).await.unwrap();
         let ingest = Ingest::bind().unwrap();
         let ffmpeg = ingest.ports();
@@ -473,6 +535,42 @@ mod tests {
         let (mut sixteenth, _) = join(&live.relay.url, &live.link).await;
         sixteenth.send(&fixture("hello-viewer"));
         assert_eq!(sixteenth.next().await, json!({ "type": "close", "code": 4429 }), "one limit for both transports");
+    }
+
+    /// The room's own rule, as on the socket: `room::tests` has who gets a place. A peer that is gone holds
+    /// its place until its ICE gives up, over 20 s later, and `FULL` is final to the page.
+    #[tokio::test]
+    async fn a_page_back_from_another_network_takes_its_dead_peer_s_place_in_a_full_live_and_not_a_live_one_s() {
+        let live = live_with(room::Limits { probe: Duration::from_millis(1500), ..Default::default() }).await;
+        let mut others = Vec::new();
+        for _ in 2..room::MAX_VIEWERS {
+            let (out, heard) = mpsc::channel(room::QUEUE);
+            others.push((live.room.join(out, IpAddr::V4(Ipv4Addr::LOCALHOST), None).await.unwrap(), heard));
+        }
+        let (gone, _) = live.viewer("8f14e45f-6666-467f-a8f8-1ad2ab1d2e4c").await;
+        let (mut there, _) = live.viewer("8f14e45f-7777-467f-a8f8-1ad2ab1d2e4c").await;
+        drop(gone);
+        let (mut back, _) = live.viewer("8f14e45f-6666-467f-a8f8-1ad2ab1d2e4c").await;
+        // What it says before the room answers waits, as on the socket: here its `hello_ok` came first.
+        back.send(&fixture("capabilities"));
+        back.until(|m| m["type"] == "count" && m["watching"] == 1).await;
+        let (mut second, _) = join(&live.relay.url, &live.link).await;
+        second.send(&fixture("hello-viewer").replace("5f0c6a1e-3b7d-4c2a-9e8f-1a2b3c4d5e6f", "8f14e45f-7777-467f-a8f8-1ad2ab1d2e4c"));
+        assert_eq!(second.next().await, json!({ "type": "close", "code": 4429 }), "a second tab of a browser whose first is there, saying nothing");
+        there.until(|m| *m == json!({ "binary": [0] })).await;
+        there.send(&fixture("capabilities").replace("1b9d6bcd", "7c0e2f4a"));
+        there.until(|m| m["type"] == "count" && m["watching"] == 2).await;
+    }
+
+    /// Two messages at once, the second before the room answered the first: both count, as on the socket.
+    #[tokio::test]
+    async fn what_a_viewer_says_while_the_room_decides_waits_for_its_seat() {
+        let mut live = live().await;
+        let (mut viewer, _) = join(&live.relay.url, &live.link).await;
+        viewer.send(&fixture("hello-viewer"));
+        viewer.send(&fixture("capabilities"));
+        live.command(|c| matches!(c, Command::Room(room) if room.len() == 1)).await;
+        assert_eq!(viewer.next().await["type"], "hello_ok");
     }
 
     #[tokio::test]

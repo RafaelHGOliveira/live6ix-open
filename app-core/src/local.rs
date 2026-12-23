@@ -699,7 +699,7 @@ mod tests {
         let (local, _events, mut commands) = started().await;
         // The Viewer the fixtures name.
         let (out, mut heard) = mpsc::channel(crate::room::QUEUE);
-        let Ok(viewer) = local.shared.room.join(out, std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), None) else { panic!("an empty room") };
+        let Ok(viewer) = local.shared.room.join(out, std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), None).await else { panic!("an empty room") };
         assert!(viewer.take(&fixture("capabilities")));
         assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room.len() == 1));
         let mut ws = hello(&local).await;

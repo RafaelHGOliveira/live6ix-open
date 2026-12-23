@@ -70,7 +70,7 @@ const END_WAIT: Duration = Duration::from_secs(1);
 /// reconnection (its waits are 1, 2, 4 and 8 s), but someone in no list, whom no Kick shows, isn't
 /// left watching.
 const ALONE: Duration = Duration::from_secs(20);
-/// How long a socket has to answer when its own browser asks to come in and the Live is full
+/// How long a Viewer has to answer a ping when its own browser asks to come in and the Live is full
 /// (`Room::make_room`).
 const PROBE: Duration = Duration::from_secs(3);
 
@@ -166,8 +166,8 @@ struct Socket {
     token: String,
     /// Kicked, banned or replaced by its own browser: out of the room now, while its socket closes.
     removed: bool,
-    /// When something last came from it; none for a data channel, which isn't pinged.
-    heard: Option<Instant>,
+    /// When something last came from it (`Seat::alive`).
+    heard: Instant,
 }
 
 impl Socket {
@@ -188,13 +188,12 @@ struct Page {
     chat: RateLimit,
 }
 
-/// What the room sends one Viewer, whichever its transport.
+/// What the room sends one Viewer, whichever its transport. Its queue ends when it fell behind or lost its
+/// place to its own browser: it closes with `BUSY`.
 pub(crate) enum Out {
     Text(String),
-    /// A ping now, out of its turn: the Viewer socket only.
+    /// Whether it is still there: a ping now, which the browser answers by itself (`Seat::alive`).
     Ping,
-    /// Its queue overflowed: it closes with `BUSY`.
-    Behind,
     /// The Live ends: `ended`, then the socket closes.
     End,
     /// Kicked (`false`) or banned (`true`): `removed`, then the socket closes with `REMOVED`.
@@ -358,8 +357,17 @@ impl Room {
 
     /// A Viewer past its `hello` joins from `ip`: `hello_ok` with its WHEP token, the `state`, the chat so
     /// far and the `count` come on `out`, then what the room sends it. Refused when a ban matches its IP or
-    /// Browser mark, or when the Live is full.
-    pub(crate) fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<Seat, Refused> {
+    /// Browser mark, or when the Live is full. The answer comes at once, but for a browser that is in a
+    /// full Live already: that one waits while the room finds out whether it still is (`make_room`).
+    pub(crate) async fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<Seat, Refused> {
+        let joined = self.sit(out.clone(), ip, browser.clone());
+        if matches!(joined, Err(Refused::Full)) && self.make_room(browser.as_deref()).await {
+            return self.sit(out, ip, browser);
+        }
+        joined
+    }
+
+    fn sit(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<Seat, Refused> {
         let mut hub = self.hub();
         if hub.bans.iter().any(|b| b.ip == ip || (browser.is_some() && b.browser == browser)) {
             return Err(Refused::Banned);
@@ -376,7 +384,7 @@ impl Room {
         }
         hub.next += 1;
         let id = hub.next;
-        hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false, heard: None });
+        hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false, heard: Instant::now() });
         Ok(Seat { room: self.clone(), id })
     }
 
@@ -394,15 +402,15 @@ impl Room {
     }
 
     /// In a full Live, the place of a dead socket of this very browser: a page that changed network
-    /// comes back within a second or two, while the socket it left still counts, and `FULL` is final
-    /// to it. Its sockets are pinged now, and one that says nothing within `Limits::probe` leaves the
-    /// room. A tab that is there answers and keeps its place, however quiet it was. True: worth asking
-    /// to join again.
-    pub(crate) async fn make_room(&self, browser: Option<&str>) -> bool {
+    /// comes back within a second or two, while the socket (or the data channel) it left still counts, and
+    /// `FULL` is final to it. Its sockets are pinged now, and one that says nothing within `Limits::probe`
+    /// leaves the room. A tab that is there answers and keeps its place, however quiet it was. True: worth
+    /// trying to sit again.
+    async fn make_room(&self, browser: Option<&str>) -> bool {
         let Some(browser) = browser else { return false };
         let since = Instant::now();
         let mut asked = Vec::new();
-        for socket in self.hub().sockets.iter_mut().filter(|s| !s.removed && s.heard.is_some() && s.browser.as_deref() == Some(browser)) {
+        for socket in self.hub().sockets.iter_mut().filter(|s| !s.removed && s.browser.as_deref() == Some(browser)) {
             socket.send(Out::Ping);
             asked.push(socket.id);
         }
@@ -411,7 +419,7 @@ impl Room {
         }
         tokio::time::sleep(self.0.limits.probe).await;
         let mut hub = self.hub();
-        let Some(dead) = hub.sockets.iter_mut().find(|s| !s.removed && asked.contains(&s.id) && s.heard.is_some_and(|at| at < since)) else {
+        let Some(dead) = hub.sockets.iter_mut().find(|s| !s.removed && asked.contains(&s.id) && s.heard < since) else {
             // It may have left by itself meanwhile.
             return asked.iter().any(|id| !hub.sockets.iter().any(|s| s.id == *id && !s.removed));
         };
@@ -638,10 +646,10 @@ impl Seat {
         true
     }
 
-    /// Something came from the Viewer.
+    /// Something came from the Viewer: the answer to an `Out::Ping` at the least.
     pub(crate) fn alive(&self) {
         if let Some(socket) = self.room.hub().sockets.iter_mut().find(|socket| socket.id == self.id) {
-            socket.heard = Some(Instant::now());
+            socket.heard = Instant::now();
         }
     }
 

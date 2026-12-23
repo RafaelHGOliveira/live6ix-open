@@ -279,7 +279,6 @@ async fn remove(ws: &mut (impl SinkExt<Message> + Unpin), banned: bool) {
 /// One Viewer's socket, from its `hello` until either side closes, the Live ends or the Host page
 /// removes it.
 async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
-    let room = &shared.room;
     let hello = tokio::time::timeout(HELLO_WAIT, ws.recv()).await;
     let Some(browser) = (match &hello {
         Ok(Some(Ok(Message::Text(t)))) => room::viewer_hello(t),
@@ -289,17 +288,11 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         return;
     };
     let (out_tx, mut out) = mpsc::channel(QUEUE);
-    let mut joined = room.join(out_tx.clone(), ip, browser.clone());
-    if matches!(joined, Err(Refused::Full)) && room.make_room(browser.as_deref()).await {
-        joined = room.join(out_tx.clone(), ip, browser);
-    }
-    drop(out_tx);
-    let seat = match joined {
+    let seat = match shared.room.join(out_tx, ip, browser).await {
         Ok(seat) => seat,
         Err(Refused::Banned) => return remove(&mut ws, true).await,
         Err(Refused::Full) => return close(&mut ws, FULL).await,
     };
-    seat.alive();
     let (mut sink, mut stream) = ws.split();
     // Apart, so a peer that takes nothing in (its network gone, or not reading) still runs out of time.
     let writes = async {
@@ -329,7 +322,7 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
                     close(&mut sink, 1000).await;
                     break;
                 }
-                Some(Out::Behind) | None => {
+                None => {
                     close(&mut sink, BUSY).await;
                     break;
                 }

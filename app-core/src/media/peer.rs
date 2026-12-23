@@ -3,9 +3,9 @@
 use super::keyframe::Asks;
 use super::rtp::{Packet, carries_parameter_sets};
 use super::{CONNECT_WAIT, Sockets, sdp};
-use crate::channel::Link;
+use crate::channel::{Heard, Link};
 use crate::protocol::Codec;
-use crate::room::{Out, Room};
+use crate::room::Room;
 use std::net::SocketAddr;
 use std::time::Instant;
 use str0m::format::Codec as Format;
@@ -85,7 +85,7 @@ fn write(rtc: &mut Rtc, track: &mut Track, pt: Pt, ts: u32, at: Instant, marker:
 /// What a peer needs from the hub while it runs.
 pub struct Ctx<'a> {
     pub room: Option<&'a Room>,
-    pub outs: &'a mpsc::UnboundedSender<(u64, Out)>,
+    pub outs: &'a mpsc::UnboundedSender<(u64, Heard)>,
     /// Set when a Viewer wants a keyframe (it joined, or sent a PLI or a FIR).
     pub keyframe: &'a mut bool,
 }
@@ -183,10 +183,10 @@ impl Peer {
         }
     }
 
-    /// What the room sends the Viewer's data channel.
-    pub fn out(&mut self, out: Out) {
+    /// What the room tells the Viewer's data channel.
+    pub fn hear(&mut self, heard: Heard) {
         if let Some(link) = &mut self.link {
-            link.out(&mut self.rtc, out);
+            link.hear(&mut self.rtc, heard);
         }
     }
 

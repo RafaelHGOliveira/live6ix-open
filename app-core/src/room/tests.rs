@@ -3,6 +3,7 @@
 //! closes, the pings, the statuses) is in `network`'s, `channel`'s and `local`'s tests.
 use super::*;
 use crate::protocol::State;
+use futures_util::FutureExt;
 use serde_json::json;
 
 const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -48,10 +49,15 @@ impl Live {
         Live { room, events, commands, closed }
     }
 
-    /// A Viewer past its `hello`, what it got for joining read.
+    /// A Viewer past its `hello`, what it got for joining read, or the refusal: at once.
     fn viewer(&self, ip: IpAddr, mark: Option<&str>) -> Result<Viewer, Refused> {
+        self.waits(ip, mark).now_or_never().expect("no wait")
+    }
+
+    /// `viewer`, for a browser that is in a full Live already.
+    async fn waits(&self, ip: IpAddr, mark: Option<&str>) -> Result<Viewer, Refused> {
         let (out_tx, out) = mpsc::channel(QUEUE);
-        let seat = self.room.join(out_tx, ip, mark.map(String::from))?;
+        let seat = self.room.join(out_tx, ip, mark.map(String::from)).await?;
         let mut viewer = Viewer { seat, out, joined: Vec::new() };
         viewer.joined = viewer.heard();
         Ok(viewer)
@@ -112,7 +118,6 @@ impl Viewer {
                 Ok(Out::Ping) => json!("ping"),
                 Ok(Out::End) => json!("end"),
                 Ok(Out::Removed(banned)) => json!({ "removed": banned }),
-                Ok(Out::Behind) => json!("behind"),
                 Err(mpsc::error::TryRecvError::Empty) => return all,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     all.push(json!("behind"));
@@ -396,6 +401,42 @@ async fn the_live_takes_fifteen_viewers_and_a_place_freed_is_taken() {
     assert!(all[0].says(&gate("A", "a")));
     live.host().seat.kick("a", false);
     assert!(live.viewer(HERE, None).is_ok(), "one being removed holds no place");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_back_from_another_network_takes_its_dead_socket_s_place_in_a_full_live_and_no_one_else_s() {
+    let live = Live::new();
+    let mut dead = live.viewer(HERE, Some("mine")).unwrap();
+    let mut there = live.viewer(HERE, Some("other")).unwrap();
+    let _others: Vec<Viewer> = (2..MAX_VIEWERS).map(|_| live.viewer(HERE, None).unwrap()).collect();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for stranger in [None, Some("stranger")] {
+        assert!(matches!(live.viewer(ELSEWHERE, stranger), Err(Refused::Full)), "full for anyone else, at once");
+    }
+    // A second tab of a browser whose first is there, saying nothing but the answer to a ping.
+    let answers = async {
+        settled().await;
+        assert_eq!(there.heard(), [json!("ping")]);
+        there.seat.alive();
+    };
+    let start = Instant::now();
+    let (second, ()) = tokio::join!(live.waits(HERE, Some("other")), answers);
+    assert!(matches!(second, Err(Refused::Full)));
+    assert!((PROBE..PROBE * 2).contains(&start.elapsed()), "{:?}", start.elapsed());
+    assert!(there.heard().is_empty() && dead.heard().is_empty(), "the one that is there stays, and nobody else is asked");
+
+    let mut back = live.waits(ELSEWHERE, Some("mine")).await.expect("its own place");
+    assert_eq!(dead.heard(), [json!("ping"), json!("behind")], "what is left of it closes");
+    assert!(matches!(live.viewer(ELSEWHERE, None), Err(Refused::Full)), "one place, not two");
+    drop(dead);
+    assert!(matches!(live.viewer(ELSEWHERE, None), Err(Refused::Full)), "nor when it goes at last");
+    // One that leaves by itself while it is asked makes room too.
+    let goes = async {
+        settled().await;
+        assert_eq!(back.heard(), [json!("ping")]);
+        drop(back);
+    };
+    assert!(tokio::join!(live.waits(HERE, Some("mine")), goes).0.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
