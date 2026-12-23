@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAX_NAME, DEFAULT_NAME, cleanName, viewerName, blankName, clientLabel } from '../public/names.js';
+import { fixture } from './helpers.js';
 
 test('limits', () => {
   assert.equal(MAX_NAME, 40);
@@ -23,6 +24,16 @@ test('cleanName: line and paragraph separators and blank-looking letters become 
   assert.equal(cleanName('A B'), 'A B', 'no-break space (Zs)');
   assert.equal(cleanName('ㅤㅤ'), 'Viewer', 'Hangul filler');
   assert.equal(cleanName('⠀'), 'Viewer', 'blank Braille');
+});
+
+test('cleanName: the cases the App\'s own rule reads too (app-core/src/room/rules.rs clean_name)', () => {
+  const { cases, spaces } = fixture('name-cases');
+  for (const { typed, name } of cases) assert.equal(cleanName(typed), name);
+  for (const c of spaces) {
+    const code = `U+${c.codePointAt(0).toString(16)}`;
+    assert.equal(cleanName(`a${c}b`), 'a b', code);
+    assert.equal(cleanName(c), 'Viewer', code);
+  }
 });
 
 test('viewerName: cleaned like the server, label when blank, cut to MAX_NAME', () => {

@@ -76,18 +76,24 @@ pub fn clean_chat(text: &str) -> Option<String> {
         return None;
     }
     let joins = |c: char| matches!(c, '\u{200C}' | '\u{200D}' | '\u{E0020}'..='\u{E007F}');
-    let odd = |c: char| c.is_control() || c.is_whitespace() || format_char(c) || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}');
     let spaced: String = text.chars().map(|c| if odd(c) && !joins(c) { ' ' } else { c }).collect();
     let out = spaced.trim();
     let visible = out.chars().any(|c| !joins(c) && !c.is_whitespace() && !mark(c));
     visible.then(|| out.to_string())
 }
 
-/// Unicode's format characters (Cf), but for the joiners and tags `clean_chat` keeps.
+/// What becomes a space in a name and, but for an emoji sequence's joiners and tags, in a chat text, so
+/// neither can reorder, break or hide what is around it (public/names.js `strip`): control and format
+/// characters, the other spaces and the letters that draw as blank (Hangul fillers, blank Braille).
+fn odd(c: char) -> bool {
+    c.is_control() || c.is_whitespace() || format_char(c) || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}')
+}
+
+/// Unicode's format characters (Cf).
 fn format_char(c: char) -> bool {
     matches!(c, '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}')
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 /// The combining marks that draw nothing on their own: a text of only these is blank.
@@ -167,9 +173,11 @@ impl Declared {
     }
 }
 
-/// Control characters and odd spaces become spaces, then trimmed and cut to 40; blank is "Viewer".
+/// `odd` characters become spaces, then trimmed and cut to 40; blank is "Viewer". The page sends it cleaned
+/// by the same rule (public/names.js `cleanName`; both read docs/protocol/name-cases.json), but whoever has
+/// the link can send anything.
 fn clean_name(name: &str) -> String {
-    let spaced: String = name.chars().map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c }).collect();
+    let spaced: String = name.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
     let cut: String = spaced.trim().chars().take(MAX_NAME).collect();
     let cut = cut.trim_end();
     if cut.is_empty() { "Viewer".into() } else { cut.into() }
@@ -308,6 +316,21 @@ mod tests {
         let long = Declared::parse(&format!(r#"{{"type":"capabilities","codecs":[],"name":"{}","tab":"{}"}}"#, "x".repeat(50), "t".repeat(65)), "c3").unwrap();
         assert_eq!((long.name.chars().count(), long.tab.as_str()), (40, "c3"));
         assert!(Declared::parse(&fixture("hello-viewer"), "c4").is_none(), "another message");
+    }
+
+    /// The page's own rule (public/names.js `cleanName`, which reads the same cases): a page can send any
+    /// name, and one the App let through reaches the Host page and every Viewer.
+    #[test]
+    fn a_name_is_cleaned_as_the_page_cleans_it() {
+        let name = |typed: &str| Declared::parse(&serde_json::json!({ "type": "capabilities", "name": typed }).to_string(), "c1").unwrap().name;
+        let table: Value = serde_json::from_str(&fixture("name-cases")).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            assert_eq!(name(case["typed"].as_str().unwrap()), case["name"].as_str().unwrap(), "{case}");
+        }
+        for c in table["spaces"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()) {
+            assert_eq!(name(&format!("a{c}b")), "a b", "U+{:04X}", u32::from(c.chars().next().unwrap()));
+            assert_eq!(name(c), "Viewer");
+        }
     }
 
     #[test]
