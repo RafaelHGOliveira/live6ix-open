@@ -6,7 +6,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only, and th
 
 2. fetch the CI-built `ffmpeg.exe` with its Corresponding Source;
 3. check every SHA-256, and that the App carries that `ffmpeg.exe` inside itself;
-4. assemble the Release zip (`scripts/release-zip.mjs`): the App, its only program, and the licenses;
+4. assemble the Release zip (`scripts/release-zip.mjs`): the App alone;
 5. sign the Update manifest, `version-windows.json`, into the work folder;
 6. upload (issue #64):
    - `ffmpeg-source.tar` to FFmpeg's own source release, `ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, first 12 digits>`. This release is a pre-release, so it never becomes Latest. The hash in its tag gives each FFmpeg build its own release, so a new build (a new patch, a new toolchain) never meets the tar an older zip points to. The script creates it when it's missing, and otherwise checks that it already carries the same tar;
@@ -15,7 +15,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only, and th
 
 A Live6ix release carries only its zip, next to GitHub's own "Source code" archives. The App reads the manifest from the `updates` branch at `https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json`. Pages has no part in it and serves only the Rendezvous page. raw.githubusercontent.com caches a file for about 5 minutes, so an announcement reaches the Apps within a few minutes. Publishing and announcing are separate steps. Nothing is announced before its zip is public, and a draft never removes the manifest the Apps read.
 
-The zip's `FFMPEG-SOURCE.txt` names the source release and the tar's SHA-256. `ffmpeg.exe` is LGPL v2.1 or later (ADR 0005), and the source may sit on another release for two reasons. LGPL v2.1, section 4, takes source offered from the same place as the object code, and the zip and the source release are both releases of this repository. And "or later" lets Live6ix convey `ffmpeg.exe` under LGPL v3, which carries GPL version 3, section 6(d): the source on another server when clear directions to it sit next to the object code, for as long as the object code is offered. **Keep each FFmpeg source release for as long as any zip that points to it is offered.** Never delete it, nor its tar, while a Live6ix release whose zip names it is still up. v0.6.0 is the exception: its zip points to the `ffmpeg-source.tar` on its own release.
+The zip holds the App alone. Its licenses, the third-party notices and `FFMPEG-SOURCE.txt`, which names the source release and the tar's SHA-256, are inside the App, which unpacks them to `%LOCALAPPDATA%\Live6ix\notices` when it opens (up to v0.8.3 they were in the zip too). The release's notes link the licenses and the source release, and with nothing beside the exe in the zip they are the directions next to the download: **keep those links when you edit the notes.** `ffmpeg.exe` is LGPL v2.1 or later (ADR 0005), and the source may sit on another release for two reasons. LGPL v2.1, section 4, takes source offered from the same place as the object code, and the zip and the source release are both releases of this repository. And "or later" lets Live6ix convey `ffmpeg.exe` under LGPL v3, which carries GPL version 3, section 6(d): the source on another server when clear directions to it sit next to the object code, for as long as the object code is offered. **Keep each FFmpeg source release for as long as any release that points to it is offered.** Never delete it, nor its tar, while a Live6ix release whose zip, App or notes name it is still up. v0.6.0 is the exception: its zip points to the `ffmpeg-source.tar` on its own release.
 
 From the release after v0.7.0 on, the zip holds one program, `live6ix-open.exe`, which carries `ffmpeg.exe` inside itself (ADR 0007, issue #78): the App must be built with `LIVE6IX_EMBED_FFMPEG` (step 3 below). The Apps up to 0.7.0 can't update themselves to such a zip. Those of 0.6.1 to 0.7.0 take an `ffmpeg.exe` out of the zip too (0.6.1 a `mediamtx.exe` as well), refuse a zip without it ("Couldn't update (ffmpeg.exe is not in the zip)") and stay as they were; 0.6.0 looks for the App as `Live6ix.exe` and already couldn't take 0.6.1. Their Broadcaster downloads the new zip by hand. v0.7.0's own zip was the bridge from 0.6.x, with a `mediamtx.exe` that was a short text placeholder; no later zip carries one.
 
@@ -25,7 +25,7 @@ The script refuses to sign when:
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
 - with `--app-run`, GitHub doesn't attest that `app-windows.yml` built that exe on `main` from the commit checked out here;
-- the zip holds any file but the ones checked, or one that differs from what was checked;
+- the zip holds any file but the App, or an App that differs from the one checked;
 - the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key);
 - the key is `UPDATE_KEY`'s own and its file has no passphrase, an empty one, or a second key in it ("Storing it", below).
 
@@ -88,7 +88,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
 2. **FFmpeg.** While the pins in `app/ffmpeg/` haven't changed, the build is the last release's: reuse its artifacts, kept in the main checkout as `build\ffmpeg-<the exe pin's first 8 digits>\` (`ffmpeg-exe\` and `ffmpeg-source\`), and go to step 3. The script checks both hashes again. If that folder is gone, make a new build as below: it is reproducible, so it matches the same pins.
 
-   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
+   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins and `app/ffmpeg/LICENSE.txt`, a copy of the artifact's `LICENSE.txt` (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
 
    Keep a new build for the releases after it: download it into the main checkout's `build\ffmpeg-<8 digits>\`.
 
@@ -103,7 +103,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    cargo build --release --locked     # in app\
    ```
 
-   The build stops unless that `ffmpeg.exe` is the one `app/ffmpeg/ffmpeg.exe.sha256` pins. The App is `app\target\release\live6ix-open.exe`, the only program the release ships. Without the variable nothing is embedded, and step 4 refuses that App.
+   The build stops unless that `ffmpeg.exe` is the one `app/ffmpeg/ffmpeg.exe.sha256` pins and its `LICENSE.txt` is `app/ffmpeg/LICENSE.txt`. The App is `app\target\release\live6ix-open.exe`, the only program the release ships. Without the variable nothing is embedded, and step 4 refuses that App.
 
    **Or let GitHub build it**, which leaves the PC free:
 
@@ -125,7 +125,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    If it stops with "has no passphrase", give the key file one first ("Storing it", above): trying again in the window changes nothing until then.
 
    It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published) and the source release. Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
    Then check that the zip's App runs by itself, with no FFmpeg around. `inventory` opens no window and no port, so an agent can do this:
 
@@ -137,10 +137,11 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    & "$t\app\live6ix-open.exe" inventory | Out-String     # lists the PC's encoders
    $LASTEXITCODE                                          # 0
    (Get-FileHash "$t\local\bin\ffmpeg.exe").Hash          # app/ffmpeg/ffmpeg.exe.sha256
+   (Get-ChildItem "$t\local\notices").Name                # the licenses, the notices and FFMPEG-SOURCE.txt: 5 files
    Remove-Item -Recurse $t
    ```
 
-   Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only program in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+   Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only file in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
 
    Last, check that the App already out there updates itself to this one (issue #92). An agent can run it: it opens no window, raises no UAC or Firewall prompt and writes only to a temporary folder. From the repo's root:
 
@@ -194,7 +195,7 @@ Do this before the first real release, and again whenever this procedure changes
    node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$t\ci\ffmpeg-exe" --ffmpeg-source "$t\ci\ffmpeg-source" --key "$t\test-key.pem" --work "$t\work" --no-upload
    ```
 
-   Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`, and that the zip holds `live6ix-open.exe` as its only program. Then check that it refuses: edit one byte of `$t\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again. It must stop with "ffmpeg.exe is … says …" and sign nothing. Put the byte back.
+   Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`, and that the zip holds `live6ix-open.exe` alone. Then check that it refuses: edit one byte of `$t\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again. It must stop with "ffmpeg.exe is … says …" and sign nothing. Put the byte back.
 4. **A draft release**: run step 3's command again without `--no-upload`. Check the draft `v0.0.1` on GitHub, with the zip alone. The key isn't `UPDATE_KEY`'s own, so the script treats the run as a dry run: it uses the local tar only and never creates or changes the FFmpeg source release, it refuses `--publish`, and it uploads only as a `0.0.x`, a tag no real release has. Delete the draft when you're done. Never run `announce` for a dry run. It would refuse anyway, because the manifest isn't signed with `UPDATE_KEY`'s key.
 5. **The update, locally** (optional): build an older App with `version = "0.0.0"`, the same `LIVE6IX_UPDATE_KEY` and the same `LIVE6IX_EMBED_FFMPEG`, and put its `live6ix-open.exe` alone in a new folder. Serve `$t\work` on `http://127.0.0.1:8000` with the paths the App asks for:
 

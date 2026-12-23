@@ -19,8 +19,8 @@
 //     difference stops here. So does an --app exe that doesn't carry that ffmpeg.exe inside itself
 //     (app/build.rs writes the pin it embedded next to it): the zip holds no other (ADR 0007).
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
-//  5. Reads the zip back and refuses to sign unless every file in it has the hash it was checked
-//     with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
+//  5. Reads the zip back and refuses to sign unless it holds the App alone, with the hash it was
+//     checked with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
 //     --key, a local PEM file (encrypted: its passphrase is asked on the terminal; UPDATE_KEY's own is
 //     refused without one, a dry run's test key isn't). The key's public
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
@@ -53,7 +53,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
-import { ZIP_FILES, appVersion, assemble, ffmpegVersion, isVersion, sourcePointer, sourceTag, zipName } from './release-zip.mjs';
+import { appVersion, assemble, ffmpegVersion, isVersion, sourceTag, zipName } from './release-zip.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const REPO = 'RafaelHGOliveira/live6ix-open';
@@ -200,7 +200,7 @@ function ghQuery(args, input) {
 export function sourceRelease(tag, tarPath, hash, { exec, query, log }) {
   const found = query(['release', 'view', tag, '-R', REPO, '--json', 'assets,isDraft,isPrerelease']);
   if (found === null) {
-    const notes = `The Corresponding Source of FFmpeg ${ffmpegVersion()} (ffmpeg-source.tar, SHA-256 ${hash}), the ffmpeg.exe of the Live6ix release zips whose FFMPEG-SOURCE.txt names this release. Its README.md says how to rebuild ffmpeg.exe from it. Not a Live6ix release: download Live6ix from the Latest release.\n`;
+    const notes = `The Corresponding Source of FFmpeg ${ffmpegVersion()} (ffmpeg-source.tar, SHA-256 ${hash}), the ffmpeg.exe of the Live6ix releases whose notes, and FFMPEG-SOURCE.txt, name this release. Its README.md says how to rebuild ffmpeg.exe from it. Not a Live6ix release: download Live6ix from the Latest release.\n`;
     exec(['release', 'create', tag, '-R', REPO, '--title', `FFmpeg ${ffmpegVersion()} source (${hash.slice(0, 12)})`, '--notes', notes, '--prerelease', '--latest=false', tarPath]);
     log(`Created the source release ${tag}`);
     return;
@@ -315,18 +315,11 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 4. Assemble.
   const sourceRef = { tag: sourceTag(sha256(source)), sha256: sha256(source) };
-  const { path: zipPath } = build({ app: opts.app, ffmpegLicense: join(ffmpegExe, 'LICENSE.txt'), source: sourceRef, version, out: work });
+  const { path: zipPath } = build({ app: opts.app, version, out: work });
 
   // 5. Check what the zip carries, then sign.
   const zip = readFileSync(zipPath);
-  const expected = {
-    'live6ix-open.exe': sha256(app),
-    'FFMPEG-LICENSE.txt': sha256(read(join(ffmpegExe, 'LICENSE.txt'), 'LICENSE.txt')),
-    'FFMPEG-SOURCE.txt': sha256(Buffer.from(sourcePointer(sourceRef))),
-  };
-  for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md']) expected[name] = sha256(readFileSync(join(ROOT, name)));
-  if (Object.keys(expected).sort().join() !== [...ZIP_FILES].sort().join()) throw new Error('release.mjs and release-zip.mjs disagree on the zip\'s files');
-  checkZip(zip, expected);
+  checkZip(zip, { 'live6ix-open.exe': sha256(app) });
   const manifest = signManifest(key, { version, file: zipName(version), hash: sha256(zip), size: zip.length });
   if (!manifestVerifies(manifest, wanted)) throw new Error('the manifest just signed does not verify');
   const manifestPath = join(work, MANIFEST);
@@ -334,9 +327,12 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   for (const [name, hash] of [[zipName(version), sha256(zip)], ['ffmpeg-source.tar', sourceRef.sha256]]) log(`${hash}  ${name}`);
   log(`Signed ${manifestPath}`);
 
-  // 6. Upload: the source first (the zip points at it), then the zip. The manifest waits for announce.
+  // 6. Upload: the source first (the notes point at it), then the zip. The manifest waits for announce.
+  // The zip holds the App alone, so these notes are where its licenses and FFmpeg's source are named beside
+  // the download (docs/release.md); the App unpacks its own copies.
   const notes = join(work, 'notes.md');
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  const doc = (name, text) => `[${text}](https://github.com/${REPO}/blob/${tag}/${name})`;
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
   const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
   if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {

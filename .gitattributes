@@ -4,6 +4,8 @@ app-core/tests/fixtures/manifest-signed.key -text
 # made by scripts/release-zip.mjs's zip() (unzip.rs's test says how)
 app-core/tests/fixtures/release.zip -text
 app/ffmpeg/** text eol=lf
+# Byte for byte as the FFmpeg build makes it: app/build.rs compares the artifact's with it.
+app/ffmpeg/LICENSE.txt -text -whitespace
 # A patch's empty context line is one space: not a whitespace error.
 *.patch -whitespace
 # Upstream license files byte for byte as fetched (sources.txt pins their hashes), and go version -m's

@@ -34,18 +34,20 @@ const WAITS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(300), Durati
 const STALE: Duration = Duration::from_secs(600);
 
 /// The FFmpeg the App runs: `wanted` (SCREEN_SHARE_FFMPEG), which must exist; else `bundle`'s,
-/// unpacked into `local`'s `bin` (and its notices into `local`'s `notices`), whatever sits beside
-/// the App; else, in a build with no `bundle`, the sibling `ffmpeg.exe` in `exe_dir`. The error is
-/// what the Card says.
+/// unpacked into `local`'s `bin`, whatever sits beside the App; else, in a build with no `bundle`,
+/// the sibling `ffmpeg.exe` in `exe_dir`. The error is what the Card says. `bundle`'s notices go into
+/// `local`'s `notices` first, whichever FFmpeg runs and even when none can: the Release zip has no other
+/// copy of them (ADR 0007).
 pub fn ffmpeg(exe_dir: &Path, wanted: Option<PathBuf>, local: &Path, bundle: Option<&Bundle>) -> Result<PathBuf, String> {
+    if let Some(bundle) = bundle {
+        // The release's notes link their texts too; one that can't be written stops nothing.
+        let _ = notices(&local.join("notices"), bundle.notices);
+    }
     let Some(bundle) = bundle.filter(|_| wanted.is_none()) else {
         return screen_share_core::siblings::find(exe_dir, wanted).map_err(|missing| missing.to_string());
     };
     let bin = local.join("bin");
-    let ffmpeg = unpack(&bin, FFMPEG, bundle.ffmpeg, bundle.sha256).map_err(|why| screen_share_core::siblings::unpack_failed(&bin.display().to_string(), &why))?;
-    // The notices are also on every GitHub release; one that can't be written stops nothing.
-    let _ = notices(&local.join("notices"), bundle.notices);
-    Ok(ffmpeg)
+    unpack(&bin, FFMPEG, bundle.ffmpeg, bundle.sha256).map_err(|why| screen_share_core::siblings::unpack_failed(&bin.display().to_string(), &why))
 }
 
 /// `dir`'s `name`, the file whose deflated bytes are `deflated` and whose SHA-256 is `sha256`: left
@@ -400,7 +402,9 @@ mod tests {
         assert_eq!(ffmpeg(&exe_dir, Some(elsewhere.join("my ffmpeg.exe")), &local, Some(&bundle)), Ok(elsewhere.join("my ffmpeg.exe")));
         // A wrong one is an error, never the embedded one or the sibling in its place.
         assert_eq!(ffmpeg(&exe_dir, Some(elsewhere.join("none.exe")), &local, Some(&bundle)).unwrap_err(), screen_share_core::siblings::find(&exe_dir, Some(elsewhere.join("none.exe"))).unwrap_err().to_string());
-        assert!(!local.join("bin").exists(), "nothing unpacked while an override is there");
+        assert!(!local.join("bin").exists(), "no FFmpeg unpacked while an override is there");
+        assert_eq!(std::fs::read(local.join("notices").join("FFMPEG-LICENSE.txt")).unwrap(), b"LGPL", "but the notices are");
+        std::fs::remove_dir_all(local.join("notices")).unwrap();
         // Then the embedded one, with its notices: an ffmpeg.exe beside the App is not run.
         assert_eq!(ffmpeg(&exe_dir, None, &local, Some(&bundle)), Ok(local.join("bin").join("ffmpeg.exe")));
         assert_eq!(std::fs::read(local.join("bin").join("ffmpeg.exe")).unwrap(), bytes);
@@ -423,6 +427,7 @@ mod tests {
         let (bundle, _) = bundle();
         let error = ffmpeg(&exe_dir, None, &local, Some(&bundle)).unwrap_err();
         assert!(error.starts_with(&format!("Live6ix couldn't unpack FFmpeg into {}: ", local.join("bin").display())), "{error}");
+        assert_eq!(std::fs::read(local.join("notices").join("FFMPEG-LICENSE.txt")).unwrap(), b"LGPL", "the notices are there all the same");
         for dir in [exe_dir, local] {
             std::fs::remove_dir_all(dir).unwrap();
         }
