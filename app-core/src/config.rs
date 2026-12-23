@@ -3,6 +3,7 @@
 use crate::bitrate::{self, MAX_KBPS, MIN_KBPS};
 use crate::protocol::{Codec, CodecChoice, Inventory, Source, StreamConfig};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -14,6 +15,10 @@ pub struct AppConfig {
     /// bitrate no longer fits.
     #[serde(default)]
     pub last_codec: Option<Codec>,
+    /// The screen `last`'s monitor Source is (`Monitor::device`): its index numbers the monitors that
+    /// were on in that run. None for another Source and in an older file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor: Option<String>,
     /// Windows, up to the first-run flow of issue #38: the first windowed run offered a desktop
     /// shortcut. Nothing asks any more; kept so the field of an older config.json round-trips.
     #[serde(default)]
@@ -82,8 +87,27 @@ pub fn save(path: &Path, config: &AppConfig) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(config)?)?;
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(&serde_json::to_vec_pretty(config)?)?;
+    // On disk before the rename: a power cut in between left the new name on an empty file, and every
+    // choice was gone.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(temporary, path)
+}
+
+/// `config.json.bad`, beside it: a file that doesn't parse (half written, edited by hand, a newer
+/// App's) before the default takes its place, since the choices can be read off it. The first one
+/// stays: a later one is what grew from the default.
+fn keep_aside(path: &Path, bytes: &[u8]) {
+    let bad = path.with_extension("json.bad");
+    if bytes.is_empty() || bad.exists() {
+        return;
+    }
+    match std::fs::write(&bad, bytes) {
+        Ok(()) => eprintln!("config: the file didn't parse; kept beside it as .bad and started over"),
+        Err(e) => eprintln!("config: the file didn't parse and couldn't be kept aside ({e})"),
+    }
 }
 
 /// One writer at a time in this process: the session and the window both change this file.
@@ -92,11 +116,15 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// Loads, changes and saves the file under one lock, so one writer never undoes another's change.
 /// A file that exists but can't be read (a scanner holding it) is left alone and the error returned:
 /// saving the default over it would wipe the Broadcaster's choices. One that reads but doesn't parse
-/// starts from the default, or a corrupt config could never be repaired.
+/// starts from the default, or a corrupt config could never be repaired; its bytes are kept
+/// (`keep_aside`).
 pub fn update(path: &Path, change: impl FnOnce(&mut AppConfig)) -> std::io::Result<()> {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            keep_aside(path, &bytes);
+            AppConfig::default()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
         Err(e) => return Err(e),
     };
@@ -107,10 +135,38 @@ pub fn update(path: &Path, change: impl FnOnce(&mut AppConfig)) -> std::io::Resu
 /// Remembers the last config without touching the rest. Failure to save is not worth stopping for.
 pub fn save_last(path: &Path, last: &StreamConfig, inventory: &Inventory) {
     let codec = bitrate::effective(last.codec, &approved(inventory));
+    let monitor = match &last.source {
+        Source::Monitor { index } => inventory.monitors.iter().find(|m| m.index == *index).map(|m| m.device.clone()).filter(|d| !d.is_empty()),
+        _ => None,
+    };
     let _ = update(path, |c| {
         c.last = Some(last.clone());
         c.last_codec = Some(codec);
+        c.last_monitor = monitor;
     });
+}
+
+/// A monitor Source no screen has: the Host page asks for another and Start refuses it. The last index
+/// there is (LIMITS.md), which a sixteenth monitor in one run would take.
+const NO_MONITOR: Source = Source::Monitor { index: 15 };
+
+/// The connector in a Windows device path (`\\?\DISPLAY#<model>#<connector>#…`): what stays when a
+/// KVM or a wake changes the model it reads.
+pub fn connector(device: &str) -> Option<&str> {
+    device.split('#').nth(2)
+}
+
+/// The monitor saved as `device`: the same screen under today's number, the only one on its connector
+/// (a KVM), or the only one there is (another port, a new GPU, Remote Desktop). Otherwise none: never
+/// the one that has its old number.
+fn saved_monitor(device: &str, inventory: &Inventory) -> Source {
+    let only = |is: &dyn Fn(&str) -> bool| {
+        let mut found = inventory.monitors.iter().filter(|m| is(&m.device));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let same_connector = |d: &str| connector(d).is_some() && connector(d) == connector(device);
+    let monitor = only(&|d| d == device).or_else(|| only(&same_connector)).or_else(|| only(&|_| true));
+    monitor.map_or(NO_MONITOR, |m| Source::Monitor { index: m.index })
 }
 
 /// The config a new session starts from: the saved one made valid for this machine (microphone out), or the default.
@@ -118,7 +174,11 @@ pub fn save_last(path: &Path, last: &StreamConfig, inventory: &Inventory) {
 pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) -> StreamConfig {
     let approved = approved(inventory);
     let Some(last) = saved.last.clone() else { return default_config(&approved, exclusions) };
+    let monitor = saved.last_monitor.as_ref().filter(|_| matches!(last.source, Source::Monitor { .. }));
     let mut c = reconcile(last, inventory);
+    if let Some(device) = monitor {
+        c.source = saved_monitor(device, inventory);
+    }
     // Every session starts with the microphone out of the stream; the chosen device stays
     // (spec 2026-10-13-microphone-choice 2).
     c.microphone = false;
@@ -294,6 +354,37 @@ mod tests {
         assert!(!c.microphone, "the last live had it in");
         assert_eq!(c.microphone_device.as_deref(), Some("{0.0.1.00000000}.{gone}"), "absent from the inventory, still remembered");
         assert!(!restore(&AppConfig::default(), &inventory(), TestPlatform::DEFAULT_EXCLUSIONS).microphone);
+    }
+
+    #[test]
+    fn a_saved_monitor_is_the_same_screen_in_the_next_run_or_none() {
+        let on = |devices: &[(u32, &str)]| {
+            let monitors = devices.iter().map(|&(index, device)| crate::protocol::Monitor { index, name: "Screen".into(), width: 2560, height: 1440, device: device.into() }).collect();
+            Inventory { monitors, ..inventory() }
+        };
+        let dir = std::env::temp_dir().join(format!("ss-config-monitor-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let restored = |inventory: &Inventory| restore(&load(&path), inventory, &[]).source;
+        // A went off during the run and B, still 1, was picked; the next run starts without A.
+        let picked = StreamConfig { source: Source::Monitor { index: 1 }, ..sample() };
+        save_last(&path, &picked, &on(&[(1, "B"), (2, "C")]));
+        assert_eq!(restored(&on(&[(0, "B"), (1, "C")])), Source::Monitor { index: 0 }, "B, not the one numbered 1 now");
+        let without = on(&[(0, "A"), (1, "C")]);
+        let none = restored(&without);
+        assert!(!source_exists(&none, &without), "B is off: nothing chosen, {none:?}");
+        assert_eq!(restored(&on(&[(0, "C")])), Source::Monitor { index: 0 }, "the only one there is: another port, Remote Desktop");
+        let (screen, by_kvm) = (r"\\?\DISPLAY#AAA0001#1&2b3c&0&UID101#{e6f0}", r"\\?\DISPLAY#Default_Monitor#1&2b3c&0&UID101#{e6f0}");
+        save_last(&path, &picked, &on(&[(1, screen)]));
+        assert_eq!(restored(&on(&[(0, "A"), (1, "C"), (2, by_kvm)])), Source::Monitor { index: 2 }, "the same connector, read by a KVM");
+        assert_eq!(restored(&on(&[(0, by_kvm), (1, "C"), (2, screen)])), Source::Monitor { index: 2 }, "the same screen before its connector");
+        let twice = on(&[(0, by_kvm), (1, by_kvm)]);
+        assert!(!source_exists(&restored(&twice), &twice), "two on that connector: neither");
+        save_last(&path, &picked, &on(&[(1, "")]));
+        assert_eq!(restored(&on(&[(0, "A"), (1, "C")])), Source::Monitor { index: 1 }, "no device known (an older file): the index");
+        save_last(&path, &StreamConfig { source: Source::Window { id: "0x000A12F4".into() }, ..sample() }, &on(&[(0, "A")]));
+        assert_eq!(load(&path).last_monitor, None);
+        assert!(!serde_json::to_string(&without).unwrap().contains("device"), "never on the wire");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -520,6 +611,15 @@ mod tests {
         std::fs::write(&corrupt, b"{ not json").unwrap();
         update(&corrupt, |c| c.chime.on = false).unwrap();
         assert!(!load(&corrupt).chime.on, "a file that reads but doesn't parse starts from the default");
+        let bad = dir.join("corrupt.json.bad");
+        assert_eq!(std::fs::read(&bad).unwrap(), b"{ not json", "and is kept aside");
+        std::fs::write(&corrupt, b"later").unwrap();
+        update(&corrupt, |c| c.chime.on = false).unwrap();
+        assert_eq!(std::fs::read(&bad).unwrap(), b"{ not json", "the first one stays: it had the choices");
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, b"").unwrap();
+        update(&empty, |_| {}).unwrap();
+        assert!(!dir.join("empty.json.bad").exists(), "nothing to keep");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

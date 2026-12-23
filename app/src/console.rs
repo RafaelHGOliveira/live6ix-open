@@ -1,7 +1,7 @@
 //! Console: Ctrl handler (spec 3.1) and opening the browser.
 use std::sync::{Mutex, OnceLock, mpsc as std_mpsc};
 use std::time::Duration;
-use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{BOOL, HSTRING, w};
@@ -27,17 +27,21 @@ pub fn install() -> (tokio::sync::mpsc::UnboundedReceiver<()>, std_mpsc::Sender<
     (requests, done)
 }
 
-unsafe extern "system" fn handler(_kind: u32) -> BOOL {
-    end_and_wait();
+unsafe extern "system" fn handler(kind: u32) -> BOOL {
+    end_and_wait(Duration::from_secs(4));
+    // Only a closing console has a deadline: the others wait for a Clip still being saved.
+    if kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT {
+        crate::replay::wait_for_saves();
+    }
     std::process::exit(0);
 }
 
-/// Asks main to send `end` and waits up to 4 s for it to confirm (the Ctrl handler, and the
+/// Asks main to send `end` and waits up to `limit` for it to confirm (the Ctrl handler, and the
 /// window's End stream).
-pub fn end_and_wait() {
+pub fn end_and_wait(limit: Duration) {
     if let Some(s) = SHUTDOWN.get() {
         let _ = s.request.send(());
-        let _ = s.done.lock().unwrap().recv_timeout(Duration::from_secs(4));
+        let _ = s.done.lock().unwrap().recv_timeout(limit);
     }
 }
 

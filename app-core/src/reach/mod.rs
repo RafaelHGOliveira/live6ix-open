@@ -21,6 +21,7 @@
 //! after it, until `stop` or the module is dropped. The
 //! LAN link is always among the links. **[NAT assumption]**
 use crate::control::Event;
+use crate::interfaces::Interfaces;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
@@ -141,6 +142,13 @@ impl Settings {
     pub fn punched_only(self) -> Settings {
         let silent = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
         Settings { ssdp: silent, gateway: Some(silent), pcp6: SocketAddr::from((Ipv6Addr::LOCALHOST, 9)), ipv6: || None, ..self }
+    }
+
+    /// The App's on loopback alone (`Interfaces::Loopback`): `punched_only`, and of the STUN servers
+    /// only the ones there. With none the Reach is the LAN's, and nothing outside this PC is asked.
+    pub fn loopback_only(self) -> Settings {
+        let stun = self.stun.iter().filter(|s| s.parse::<SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback())).cloned().collect();
+        Settings { stun, ..self.punched_only() }
     }
 }
 
@@ -331,7 +339,7 @@ pub fn routed_ipv6() -> Option<Ipv6Addr> {
 
 /// The address the OS would send to `route` from, when it is a global one.
 fn global_ipv6(route: SocketAddr) -> Option<Ipv6Addr> {
-    let udp = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    let udp = std::net::UdpSocket::bind((Interfaces::here().v6(), 0)).ok()?;
     udp.connect(route).ok()?;
     match udp.local_addr().ok()? {
         SocketAddr::V6(local) if global(*local.ip()) => Some(*local.ip()),
@@ -1297,6 +1305,16 @@ mod tests {
         assert_eq!(Settings::new(None, None, None).stun, ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]);
         assert_eq!(Settings::new(Some(&[]), None, None).stun, STUN_SERVERS, "an empty list is no override");
         assert_eq!(Settings::new(Some(&["stun.example.net:3478".to_string()]), None, None).stun, ["stun.example.net:3478"]);
+    }
+
+    #[test]
+    fn on_loopback_alone_no_router_and_no_stun_server_outside_this_pc_is_asked() {
+        let given = ["stun.example.net:3478", "203.0.113.7:3478", "127.0.0.1:3478"].map(String::from);
+        let s = Settings::new(Some(&given), None, None).loopback_only();
+        assert_eq!(s.stun, ["127.0.0.1:3478"], "the rendezvous e2e's own");
+        assert!(s.ssdp.ip().is_loopback() && gateway(&s, lan()).ip().is_loopback() && s.pcp6.ip().is_loopback());
+        assert_eq!(((s.lan)(), (s.ipv6)()), (Ipv4Addr::LOCALHOST, None), "the LAN link is on the one address the listener has");
+        assert!(Settings::new(None, None, None).loopback_only().stun.is_empty(), "none of the built-in ones");
     }
 
     #[test]

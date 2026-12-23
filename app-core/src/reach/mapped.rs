@@ -13,6 +13,7 @@
 //! address: no NAT stands in front of an IPv6 one. **[NAT assumption]**
 use super::Ports;
 use super::router::{self, FIREWALL_SERVICES, Igd, WAN_SERVICES};
+use crate::interfaces::Interfaces;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -239,7 +240,7 @@ fn nonce() -> [u8; 12] {
 
 /// The address this PC sends to `gateway` from: PCP's client address over IPv4.
 fn source(gateway: SocketAddr) -> Option<Ipv4Addr> {
-    let udp = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let udp = std::net::UdpSocket::bind((Interfaces::here().v4(), 0)).ok()?;
     udp.connect(gateway).ok()?;
     match udp.local_addr().ok()?.ip() {
         std::net::IpAddr::V4(ip) => Some(ip),

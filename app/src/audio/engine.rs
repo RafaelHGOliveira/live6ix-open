@@ -86,6 +86,8 @@ fn listed_or_last(listed: Result<Vec<u32>, AnyError>, last: &mut Vec<u32>) -> Ve
 /// The probes' thread: a panic there is caught (the check answers false), so the window's panic
 /// hook must not take it for a crash.
 pub const PROBE_THREAD: &str = "audio-probe";
+/// The captures' threads: `keep_capturing` catches a panic there and reopens.
+pub const CAPTURE_THREAD: &str = "audio-capture";
 
 fn probe(check: impl FnOnce() -> bool + Send + 'static) -> bool {
     std::thread::Builder::new().name(PROBE_THREAD.into()).spawn(check).is_ok_and(|h| h.join().unwrap_or(false))
@@ -319,33 +321,42 @@ fn spawn_capture(target: Target, inputs: &Sender<SharedQueue>, stop: &Arc<Atomic
     let mic = mic.clone();
     let own = Arc::new(AtomicBool::new(false));
     let flag = own.clone();
-    std::thread::spawn(move || {
-        let mut last_error = String::new();
-        loop {
-            match capture(target, &queue, &stop, &own, t0, &mic) {
-                Ok(()) => break,
-                // Unplugged headset, new default device, the chosen microphone back: reopen what is wanted now.
-                Err(e) if endpoint(target).is_some() && !stop.load(Ordering::Relaxed) && !own.load(Ordering::Relaxed) => {
-                    let text = e.to_string();
-                    let switch = text == SWITCH;
-                    if text != last_error {
-                        eprintln!("audio: {text}; reopening");
-                        last_error = text;
-                    }
-                    // The pause is for failures: a planned switch takes effect within the check's ~1 s.
-                    if !switch {
-                        std::thread::sleep(Duration::from_secs(1));
-                    }
-                }
-                Err(e) => {
-                    eprintln!("audio: a capture stopped ({e})");
-                    break;
-                }
-            }
-        }
+    let spawned = std::thread::Builder::new().name(CAPTURE_THREAD.into()).spawn(move || {
+        let stopped = || stop.load(Ordering::Relaxed) || own.load(Ordering::Relaxed);
+        keep_capturing(stopped, Duration::from_secs(1), || capture(target, &queue, &stop, &own, t0, &mic));
         queue.lock().unwrap().closed = true;
     });
+    spawned.expect("audio capture thread");
     flag
+}
+
+/// Reopens `capture` until it is stopped: an unplugged headset, a new default device, the chosen
+/// microphone back, a process loopback the audio service dropped. A panic counts as a failure too
+/// (`wasapi` unwraps `ReleaseBuffer`, which fails when the device goes in the middle of a read). One
+/// line per different error, and `pause` after each: an app that is gone fails until the next plan
+/// drops it.
+fn keep_capturing(stopped: impl Fn() -> bool, pause: Duration, mut capture: impl FnMut() -> Result<(), AnyError>) {
+    let mut last_error = String::new();
+    loop {
+        let text = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut capture)) {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "the capture panicked".into(),
+        };
+        if stopped() {
+            eprintln!("audio: a capture stopped ({text})");
+            return;
+        }
+        // The pause is for failures: a planned switch takes effect within the check's ~1 s.
+        let switch = text == SWITCH;
+        if text != last_error {
+            eprintln!("audio: {text}; reopening");
+            last_error = text;
+        }
+        if !switch {
+            std::thread::sleep(pause);
+        }
+    }
 }
 
 fn targets(mode: &Mode) -> Vec<Target> {
@@ -511,6 +522,28 @@ mod tests {
         assert!(device.load(Ordering::Relaxed), "device loopback stops");
         assert_eq!(started, vec![Target::Device, Target::Process { pid: 40, include_tree: false }]);
         assert_eq!(running.len(), 1);
+    }
+
+    #[test]
+    fn a_capture_that_fails_or_panics_is_opened_again_until_it_is_stopped() {
+        let mut opened = 0;
+        keep_capturing(|| false, Duration::ZERO, || {
+            opened += 1;
+            match opened {
+                1 | 2 => Err("AUDCLNT_E_SERVICE_NOT_RUNNING".into()), // a process loopback's, as a device's
+                3 => panic!("ReleaseBuffer"),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(opened, 4, "until one ran to its stop");
+
+        let started = Instant::now();
+        let mut opened = 0;
+        keep_capturing(|| started.elapsed() >= Duration::from_millis(200), Duration::from_millis(50), || {
+            opened += 1;
+            Err("the app is gone".into())
+        });
+        assert!((2..=5).contains(&opened), "a pause between tries, none after the stop: {opened}");
     }
 
     #[test]
