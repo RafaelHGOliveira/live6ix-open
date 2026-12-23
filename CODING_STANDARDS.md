@@ -13,3 +13,11 @@ says how to work; this file says what the code must look like.
   picks.
 - Wiring that only a run of the App can check is named in the PR's body as unchecked, with the steps to
   check it by hand.
+
+## Docs and the PR's body
+
+- Each "must" the diff adds to an ADR, a runbook or another doc has the line that meets it, in the same
+  diff or already in the repo, or the PR's body names it as pending. ADR 0008 said the release's notes
+  must tell people to reopen the App, and #100 merged with nothing writing it.
+- The PR's body describes the head under review, each fix pass included: a claim a later commit made false
+  ("the Rust changes are comments only") is a finding.
