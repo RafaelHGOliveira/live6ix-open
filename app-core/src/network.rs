@@ -294,12 +294,12 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         joined = room.join(out_tx.clone(), ip, browser);
     }
     drop(out_tx);
-    let id = match joined {
-        Ok(id) => id,
+    let seat = match joined {
+        Ok(seat) => seat,
         Err(Refused::Banned) => return remove(&mut ws, true).await,
         Err(Refused::Full) => return close(&mut ws, FULL).await,
     };
-    room.alive(id);
+    seat.alive();
     let (mut sink, mut stream) = ws.split();
     // Apart, so a peer that takes nothing in (its network gone, or not reading) still runs out of time.
     let writes = async {
@@ -340,9 +340,9 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
     let reads = async {
         // Anything counts as life, the browser's own answer to a ping first of all.
         while let Ok(Some(Ok(message))) = tokio::time::timeout(shared.limits.silent, stream.next()).await {
-            room.alive(id);
+            seat.alive();
             match message {
-                Message::Text(text) if !room.take(id, &text) => return true,
+                Message::Text(text) if !seat.take(&text) => return true,
                 Message::Close(_) => break,
                 _ => {}
             }
@@ -362,7 +362,7 @@ async fn run_viewer(mut ws: WebSocket, shared: Arc<Shared>, ip: IpAddr) {
         // ping), closing first would reset the connection and lose the `ended` or `removed` just sent.
         let _ = tokio::time::timeout(LAST_WORD_WAIT, async { while let Some(Ok(_)) = stream.next().await {} }).await;
     }
-    room.leave(id);
+    drop(seat); // out of the room before the connection closes
 }
 
 #[cfg(test)]

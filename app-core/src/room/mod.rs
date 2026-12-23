@@ -91,6 +91,13 @@ impl Default for Limits {
 #[derive(Clone)]
 pub struct Room(Arc<Shared>);
 
+/// A Viewer's place in the room, held by its transport for as long as the Viewer is there. Dropped, the
+/// Viewer is out, whatever ended the transport.
+pub(crate) struct Seat {
+    room: Room,
+    id: u64,
+}
+
 /// A Host page's place in the room, and what it asks of it. Dropped, the page is out.
 pub(crate) struct HostSeat {
     room: Room,
@@ -144,6 +151,7 @@ struct Ban {
     browser: Option<String>,
 }
 
+/// A Viewer's socket, or its data channel.
 struct Socket {
     id: u64,
     /// What waits to be sent to it, `QUEUE` at most; none once it fell behind, and its socket closes.
@@ -351,7 +359,7 @@ impl Room {
     /// A Viewer past its `hello` joins from `ip`: `hello_ok` with its WHEP token, the `state`, the chat so
     /// far and the `count` come on `out`, then what the room sends it. Refused when a ban matches its IP or
     /// Browser mark, or when the Live is full.
-    pub(crate) fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<u64, Refused> {
+    pub(crate) fn join(&self, out: mpsc::Sender<Out>, ip: IpAddr, browser: Option<String>) -> Result<Seat, Refused> {
         let mut hub = self.hub();
         if hub.bans.iter().any(|b| b.ip == ip || (browser.is_some() && b.browser == browser)) {
             return Err(Refused::Banned);
@@ -369,7 +377,7 @@ impl Room {
         hub.next += 1;
         let id = hub.next;
         hub.sockets.push(Socket { id, out: Some(out), rate: RateLimit::default(), declared: None, ip, browser, token, removed: false, heard: None });
-        Ok(id)
+        Ok(Seat { room: self.clone(), id })
     }
 
     /// A Host page joins: `bans` and `chat_history` (even when empty), then `chat`, `bans` and `kicked` as
@@ -383,19 +391,6 @@ impl Room {
         let id = hub.next;
         hub.pages.push(Page { id, tell: Box::new(tell), chat: RateLimit::default() });
         HostSeat { room: self.clone(), id }
-    }
-
-    /// Something came from the Viewer socket `id`.
-    pub(crate) fn alive(&self, id: u64) {
-        if let Some(socket) = self.hub().sockets.iter_mut().find(|socket| socket.id == id) {
-            socket.heard = Some(Instant::now());
-        }
-    }
-
-    /// Whether the Viewer is in the room past the Name gate and not removed: what lets the media
-    /// reach its peer (the Punched path's, whose one connection has no WHEP token to prove it).
-    pub(crate) fn admitted(&self, id: u64) -> bool {
-        self.hub().sockets.iter().any(|socket| socket.id == id && !socket.removed && socket.declared.is_some())
     }
 
     /// In a full Live, the place of a dead socket of this very browser: a page that changed network
@@ -425,8 +420,10 @@ impl Room {
         true
     }
 
-    pub(crate) fn leave(&self, id: u64) {
-        let mut hub = self.hub();
+    /// `Seat`'s drop.
+    fn leave(&self, id: u64) {
+        // A lock poisoned by a panic: this may be that panic unwinding, and a second one would abort.
+        let Ok(mut hub) = self.0.hub.lock() else { return };
         let Some(at) = hub.sockets.iter().position(|socket| socket.id == id) else { return };
         let gone = hub.sockets.remove(at);
         self.changed(&mut hub);
@@ -452,21 +449,6 @@ impl Room {
             let cut = take_sessions(&mut hub.sessions, tab);
             cut_sessions(hub.media.as_ref(), cut);
         }
-    }
-
-    /// A Viewer's message: its `capabilities` (the Name gate passed), its `playback` report while it
-    /// declares `watching` (issue #29), or its chat; anything else is ignored, and everything from a
-    /// socket being removed. False when it sent too many or fell behind: it is to close with `BUSY`.
-    #[must_use]
-    pub(crate) fn take(&self, id: u64, text: &str) -> bool {
-        let mut hub = self.hub();
-        let Some(index) = hub.sockets.iter().position(|socket| socket.id == id && !socket.removed) else { return true };
-        let socket = &mut hub.sockets[index];
-        if socket.out.is_none() || !socket.rate.allow(MESSAGES, MESSAGES_WINDOW, Instant::now()) {
-            return false;
-        }
-        self.heard(&mut hub, index, text);
-        true
     }
 
     fn heard(&self, hub: &mut Hub, index: usize, text: &str) {
@@ -640,6 +622,42 @@ impl Room {
     }
 }
 
+impl Seat {
+    /// A Viewer's message: its `capabilities` (the Name gate passed), its `playback` report while it
+    /// declares `watching` (issue #29), or its chat; anything else is ignored, and everything from a
+    /// socket being removed. False when it sent too many or fell behind: it is to close with `BUSY`.
+    #[must_use]
+    pub(crate) fn take(&self, text: &str) -> bool {
+        let mut hub = self.room.hub();
+        let Some(index) = hub.sockets.iter().position(|socket| socket.id == self.id && !socket.removed) else { return true };
+        let socket = &mut hub.sockets[index];
+        if socket.out.is_none() || !socket.rate.allow(MESSAGES, MESSAGES_WINDOW, Instant::now()) {
+            return false;
+        }
+        self.room.heard(&mut hub, index, text);
+        true
+    }
+
+    /// Something came from the Viewer.
+    pub(crate) fn alive(&self) {
+        if let Some(socket) = self.room.hub().sockets.iter_mut().find(|socket| socket.id == self.id) {
+            socket.heard = Some(Instant::now());
+        }
+    }
+
+    /// Whether the Viewer is past the Name gate and not removed: what lets the media reach its peer
+    /// (the Punched path's, whose one connection has no WHEP token to prove it).
+    pub(crate) fn admitted(&self) -> bool {
+        self.room.hub().sockets.iter().any(|socket| socket.id == self.id && !socket.removed && socket.declared.is_some())
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.room.leave(self.id);
+    }
+}
+
 impl HostSeat {
     /// The page's chat message (chat_send.json), cleaned. An invalid or blank one, or one past the page's
     /// rate, is dropped without a word.
@@ -675,7 +693,7 @@ impl HostSeat {
 
 impl Drop for HostSeat {
     fn drop(&mut self) {
-        // A lock poisoned by a panic: this may be that panic unwinding, and a second one would abort.
+        // As in `Room::leave`.
         if let Ok(mut hub) = self.room.0.hub.lock() {
             hub.pages.retain(|page| page.id != self.id);
         }

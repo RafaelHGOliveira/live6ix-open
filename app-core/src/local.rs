@@ -700,12 +700,12 @@ mod tests {
         // The Viewer the fixtures name.
         let (out, mut heard) = mpsc::channel(crate::room::QUEUE);
         let Ok(viewer) = local.shared.room.join(out, std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), None) else { panic!("an empty room") };
-        assert!(local.shared.room.take(viewer, &fixture("capabilities")));
+        assert!(viewer.take(&fixture("capabilities")));
         assert!(matches!(commands.recv().await, Some(Command::Room(room)) if room.len() == 1));
         let mut ws = hello(&local).await;
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "bans", "bans": [] }));
         assert_eq!(next(&mut ws).await, serde_json::json!({ "type": "chat_history", "messages": [] }));
-        assert!(local.shared.room.take(viewer, r#"{"type":"chat_send","text":"oi"}"#));
+        assert!(viewer.take(r#"{"type":"chat_send","text":"oi"}"#));
         let chat = next(&mut ws).await;
         assert_eq!((&chat["type"], &chat["text"], &chat["tab"]), (&"chat".into(), &"oi".into(), &"1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".into()), "the Host page sees whose message it is");
         send(&mut ws, r#"{"type":"kick","id":"1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"}"#).await;

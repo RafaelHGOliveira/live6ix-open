@@ -51,8 +51,8 @@ impl Live {
     /// A Viewer past its `hello`, what it got for joining read.
     fn viewer(&self, ip: IpAddr, mark: Option<&str>) -> Result<Viewer, Refused> {
         let (out_tx, out) = mpsc::channel(QUEUE);
-        let id = self.room.join(out_tx, ip, mark.map(String::from))?;
-        let mut viewer = Viewer { room: self.room.clone(), id, out, joined: Vec::new() };
+        let seat = self.room.join(out_tx, ip, mark.map(String::from))?;
+        let mut viewer = Viewer { seat, out, joined: Vec::new() };
         viewer.joined = viewer.heard();
         Ok(viewer)
     }
@@ -89,9 +89,9 @@ impl Live {
     }
 }
 
+/// Dropped, it leaves.
 struct Viewer {
-    room: Room,
-    id: u64,
+    seat: Seat,
     out: mpsc::Receiver<Out>,
     /// `hello_ok`, the `state`, the `chat_history` and the `count`.
     joined: Vec<Value>,
@@ -100,7 +100,7 @@ struct Viewer {
 impl Viewer {
     #[must_use]
     fn says(&self, text: &str) -> bool {
-        self.room.take(self.id, text)
+        self.seat.take(text)
     }
 
     /// What the room sent it since the last time; what isn't a message by its name.
@@ -129,11 +129,7 @@ impl Viewer {
 
     /// Its WHEP offer, which the hub answers with a session of this name.
     async fn watches(&self, session: &str) -> Result<String, u16> {
-        self.room.whep(self.token(), session.into()).await.map(|s| s.id)
-    }
-
-    fn leaves(self) {
-        self.room.leave(self.id);
+        self.seat.room.whep(self.token(), session.into()).await.map(|s| s.id)
     }
 }
 
@@ -160,9 +156,9 @@ async fn a_viewer_joins_to_what_it_missed_and_everyone_hears_who_is_in() {
     let mut ana = live.viewer(HERE, None).unwrap();
     assert!(ana.token().len() == 43 && ana.token().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{}", ana.token());
     assert_eq!(ana.joined[1..], [json!({ "type": "state", "state": "waiting" }), json!({ "type": "chat_history", "messages": [] }), json!({ "type": "count", "watching": 0, "viewers": [] })]);
-    assert!(live.told().is_empty() && !live.room.admitted(ana.id), "nobody before the Name gate");
+    assert!(live.told().is_empty() && !ana.seat.admitted(), "nobody before the Name gate");
     assert!(ana.says(&gate(" Ana\u{0007} ", "ana")));
-    assert!(live.room.admitted(ana.id));
+    assert!(ana.seat.admitted());
     assert_eq!(live.told().iter().map(names).collect::<Vec<_>>(), [["Ana"]], "the name as typed, cleaned");
     assert_eq!(ana.heard(), [json!({ "type": "count", "watching": 1, "viewers": [{ "name": "Ana", "you": true }] })]);
     assert!(ana.says(&gate("Ana", "ana")));
@@ -176,7 +172,7 @@ async fn a_viewer_joins_to_what_it_missed_and_everyone_hears_who_is_in() {
     assert!(bia.says(&gate("Bia", "bia")));
     assert_eq!(ana.heard()[0]["viewers"], json!([{ "name": "Ana", "you": true }, { "name": "Bia" }]));
     assert_eq!(bia.heard()[0]["viewers"], json!([{ "name": "Ana" }, { "name": "Bia", "you": true }]));
-    ana.leaves();
+    drop(ana);
     assert_eq!(live.told().iter().map(names).collect::<Vec<_>>(), [vec!["Ana", "Bia"], vec!["Bia"]]);
     assert_eq!(bia.heard()[0]["watching"], 1);
 }
@@ -196,10 +192,10 @@ async fn a_watching_viewer_s_reports_reach_the_session_under_its_first_tab() {
     let told = live.told();
     let Command::Room(room) = &told[0] else { panic!("{told:?}") };
     assert_eq!((room[0].tab.as_str(), room[0].watching), (tab, true), "a later tab doesn't move the first");
-    assert_eq!(told[1], Command::Report { socket: ana.id, tab: tab.into(), report });
+    assert_eq!(told[1], Command::Report { socket: ana.seat.id, tab: tab.into(), report });
     let other = live.gated("other");
     assert!(other.says(&fixture("playback")));
-    assert!(matches!(live.told()[..], [Command::Room(_), Command::Report { socket, .. }] if socket != ana.id), "each socket counts apart");
+    assert!(matches!(live.told()[..], [Command::Room(_), Command::Report { socket, .. }] if socket != ana.seat.id), "each socket counts apart");
 }
 
 #[tokio::test(start_paused = true)]
@@ -323,7 +319,7 @@ async fn a_kick_takes_the_tab_out_at_once_and_a_reload_brings_it_back() {
     host.seat.kick("ana", false);
     for socket in [&mut ana, &mut again] {
         assert_eq!(socket.heard(), [json!({ "removed": false })], "every socket of the tab, and nothing after it");
-        assert!(!live.room.admitted(socket.id));
+        assert!(!socket.seat.admitted());
     }
     assert_eq!(host.heard(), [json!({ "type": "kicked", "ids": ["ana"], "name": "ana's", "ban": false })]);
     assert_eq!(live.told().iter().map(names).collect::<Vec<_>>(), [["bia's"]], "out of the room now, while its sockets close");
@@ -377,7 +373,7 @@ async fn the_oldest_ban_goes_when_there_are_too_many() {
         let viewer = live.viewer(ip(n), None).unwrap();
         assert!(viewer.says(&gate(&n.to_string(), "t")));
         host.seat.kick("t", true);
-        viewer.leaves();
+        drop(viewer);
     }
     assert_eq!(host.heard().iter().rev().find(|m| m["type"] == "bans").unwrap()["bans"].as_array().unwrap().len(), MAX_BANS);
     assert!(live.viewer(ip(0), None).is_ok() && live.viewer(ip(1), None).is_err());
@@ -395,7 +391,7 @@ async fn the_live_takes_fifteen_viewers_and_a_place_freed_is_taken() {
     let live = Live::new();
     let mut all: Vec<Viewer> = (0..MAX_VIEWERS).map(|_| live.viewer(HERE, None).unwrap()).collect();
     assert!(matches!(live.viewer(ELSEWHERE, None), Err(Refused::Full)));
-    all.pop().unwrap().leaves();
+    all.pop();
     all.push(live.viewer(ELSEWHERE, None).unwrap());
     assert!(all[0].says(&gate("A", "a")));
     live.host().seat.kick("a", false);
@@ -440,8 +436,7 @@ async fn media_with_no_viewer_socket_ends_after_the_grace_and_a_reconnection_wit
     let mut live = Live::new();
     let (left, back) = (live.gated("left"), live.gated("back"));
     assert!(left.watches("left").await.is_ok() && back.watches("back").await.is_ok());
-    left.leaves();
-    back.leaves();
+    drop((left, back));
     tokio::time::sleep(ALONE - Duration::from_secs(1)).await;
     let _again = live.gated("back");
     assert!(live.cut().await.is_empty(), "the video goes on through a reconnection");
@@ -458,8 +453,7 @@ async fn a_kick_and_a_ban_find_the_media_whose_socket_is_gone() {
     let (hidden, seen) = (live.viewer(HERE, Some("mark")).unwrap(), live.viewer(HERE, Some("mark")).unwrap());
     assert!(hidden.says(&gate("Bia", "hidden")) && seen.says(&gate("Bia", "seen")));
     assert!(kicked.watches("k").await.is_ok() && hidden.watches("h").await.is_ok());
-    kicked.leaves();
-    hidden.leaves();
+    drop((kicked, hidden));
     assert!(live.cut().await.is_empty(), "both still watch");
     let mut host = live.host();
     host.seat.kick("kicked", false);
@@ -476,7 +470,7 @@ async fn a_tab_too_many_takes_the_oldest_one_s_media_with_it() {
         assert!(live.cut().await.is_empty(), "{n}");
         let viewer = live.gated(&format!("t{n}"));
         assert!(viewer.watches(&format!("s{n}")).await.is_ok());
-        viewer.leaves();
+        drop(viewer);
     }
     assert_eq!(live.cut().await, ["s0"], "forgotten, so cut: no Kick would find it");
 }
@@ -489,8 +483,8 @@ async fn the_end_reaches_everyone_and_waits_a_second_for_them_to_go() {
     let goes = async {
         settled().await;
         assert_eq!((ana.heard().pop(), bia.heard().pop()), (Some(json!("end")), Some(json!("end"))));
-        ana.leaves();
-        bia.leaves();
+        drop(ana);
+        drop(bia);
     };
     tokio::join!(live.room.end(), goes);
     assert!(start.elapsed() < END_WAIT / 2, "{:?}", start.elapsed());

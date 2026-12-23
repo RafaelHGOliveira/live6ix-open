@@ -135,12 +135,8 @@ impl Peer {
 
     /// Whether media flows to it: the connection is up and, on the Punched path, its Viewer is in
     /// the room past the Name gate (what the WHEP token proved on the socket).
-    fn ready(&self, room: Option<&Room>) -> bool {
-        self.connected
-            && match &self.link {
-                None => true,
-                Some(link) => link.joined().is_some_and(|id| room.is_some_and(|room| room.admitted(id))),
-            }
+    fn ready(&self) -> bool {
+        self.connected && self.link.as_ref().is_none_or(Link::admitted)
     }
 
     /// Declares the send stream of a newly negotiated m-line: its SSRC, the payload type of each codec.
@@ -215,7 +211,7 @@ impl Peer {
         if self.open {
             return;
         }
-        if self.ready(ctx.room) {
+        if self.ready() {
             self.open = true;
             self.gated = true;
             *ctx.keyframe = true;
@@ -270,13 +266,6 @@ impl Peer {
             Some(link) => link.deadline(),
             None if !self.connected => Some(self.born + CONNECT_WAIT),
             None => None,
-        }
-    }
-
-    /// Leaves the room, if it was in it.
-    pub fn leave(&mut self, room: Option<&Room>) {
-        if let (Some(link), Some(room)) = (&mut self.link, room) {
-            link.leave(room);
         }
     }
 }

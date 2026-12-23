@@ -17,13 +17,12 @@
 //! closes the peer, media and all.
 use crate::media::{CONNECT_WAIT, Handle};
 use crate::reach::{Answer, Asked};
-use crate::room::{self, Out, Refused, Room};
+use crate::room::{self, Out, Refused, Room, Seat};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use str0m::channel::ChannelId;
 use str0m::{Event, IceConnectionState, Rtc};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 /// How long the final messages have to leave before the peer goes.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -35,24 +34,24 @@ pub struct Link {
     born: Instant,
     channel: Option<ChannelId>,
     opened: Option<Instant>,
-    /// Its id in the room, once its `hello` let it in.
-    joined: Option<u64>,
+    /// Its place in the room, once its `hello` let it in; it goes with the peer.
+    seat: Option<Seat>,
     /// After its final message: when it goes.
     closing: Option<Instant>,
-    forward: Option<JoinHandle<()>>,
 }
 
 impl Link {
     pub fn new(key: u64) -> Link {
-        Link { key, born: Instant::now(), channel: None, opened: None, joined: None, closing: None, forward: None }
+        Link { key, born: Instant::now(), channel: None, opened: None, seat: None, closing: None }
     }
 
     pub fn key(&self) -> u64 {
         self.key
     }
 
-    pub fn joined(&self) -> Option<u64> {
-        self.joined
+    /// Whether its Viewer is in the room past the Name gate (`Seat::admitted`): the media may flow.
+    pub fn admitted(&self) -> bool {
+        self.seat.as_ref().is_some_and(Seat::admitted)
     }
 
     fn send(&mut self, rtc: &mut Rtc, text: &str) {
@@ -73,8 +72,8 @@ impl Link {
         if self.closing.is_some() {
             return;
         }
-        if let Some(id) = self.joined {
-            if !room.take(id, text) {
+        if let Some(seat) = &self.seat {
+            if !seat.take(text) {
                 self.close(rtc, room::BUSY);
             }
             return;
@@ -83,17 +82,18 @@ impl Link {
         let (tx, mut rx) = mpsc::channel(room::QUEUE);
         let ip = remote.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |r| r.ip());
         match room.join(tx, ip, browser) {
-            Ok(id) => {
-                self.joined = Some(id);
+            Ok(seat) => {
+                self.seat = Some(seat);
                 let (key, outs) = (self.key, outs.clone());
-                self.forward = Some(tokio::spawn(async move {
+                // It ends with the seat, whose queue closes; `Behind` then finds no peer.
+                tokio::spawn(async move {
                     while let Some(out) = rx.recv().await {
                         if outs.send((key, out)).is_err() {
                             return;
                         }
                     }
                     let _ = outs.send((key, Out::Behind));
-                }));
+                });
             }
             Err(Refused::Banned) => self.out(rtc, Out::Removed(true)),
             Err(Refused::Full) => self.close(rtc, room::FULL),
@@ -147,7 +147,7 @@ impl Link {
         if self.opened.is_none() && now.duration_since(self.born) > CONNECT_WAIT {
             rtc.disconnect();
         }
-        if self.joined.is_none() && self.opened.is_some_and(|at| now.duration_since(at) > room::HELLO_WAIT) {
+        if self.seat.is_none() && self.opened.is_some_and(|at| now.duration_since(at) > room::HELLO_WAIT) {
             self.close(rtc, room::NO_HELLO);
         }
         !rtc.is_alive()
@@ -158,21 +158,11 @@ impl Link {
     /// None once it joined: only str0m's own timers wake it then. A deadline `over` already acted
     /// on is never given again, so the loop doesn't spin on one in the past.
     pub fn deadline(&self) -> Option<Instant> {
-        match (self.closing, self.opened, self.joined) {
+        match (self.closing, self.opened, &self.seat) {
             (Some(at), _, _) => Some(at),
             (None, _, Some(_)) => None,
             (None, Some(opened), None) => Some(opened + room::HELLO_WAIT),
             (None, None, None) => Some(self.born + CONNECT_WAIT),
-        }
-    }
-
-    /// The peer is gone: it leaves the room.
-    pub fn leave(&mut self, room: &Room) {
-        if let Some(id) = self.joined.take() {
-            room.leave(id);
-        }
-        if let Some(forward) = self.forward.take() {
-            forward.abort();
         }
     }
 }
@@ -493,6 +483,18 @@ mod tests {
             viewer.send(&fixture("capabilities").replace("Dalua", &format!("n{n}")));
         }
         assert_eq!(viewer.until(|m| m["type"] == "close").await["code"], room::BUSY);
+        live.command(|c| matches!(c, Command::Room(room) if room.is_empty())).await;
+    }
+
+    /// A panic in the hub's loop takes its peers with it (`media::supervise`), and their Viewers out of the
+    /// room: they would count, and hold back Auto's Audience, for the rest of the Live.
+    #[tokio::test]
+    async fn a_hub_that_starts_over_leaves_no_viewer_behind_in_the_room() {
+        let mut live = live().await;
+        let (viewer, _) = live.viewer("8f14e45f-5555-467f-a8f8-1ad2ab1d2e4c").await;
+        viewer.send(&fixture("capabilities"));
+        live.command(|c| matches!(c, Command::Room(room) if room.len() == 1)).await;
+        live.media.handle().boom();
         live.command(|c| matches!(c, Command::Room(room) if room.is_empty())).await;
     }
 

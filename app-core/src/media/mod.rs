@@ -701,14 +701,9 @@ async fn run(mut engine: Engine, inbox: Arc<tokio::sync::Mutex<mpsc::UnboundedRe
                 wake = wake.min(peer.drive(&mut ctx, sockets).await);
                 peer.look(&mut ctx);
             }
-            let (room_ref, now) = (room.as_ref(), Instant::now());
-            peers.retain_mut(|peer| {
-                if !peer.over(now) {
-                    return true;
-                }
-                peer.leave(room_ref);
-                false
-            });
+            // A Punched peer's Viewer leaves the room with it.
+            let now = Instant::now();
+            peers.retain_mut(|peer| !peer.over(now));
             for at in peers.iter().filter_map(Peer::deadline) {
                 wake = wake.min(at);
             }
