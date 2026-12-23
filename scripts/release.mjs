@@ -6,7 +6,8 @@
 //
 //   node scripts/release.mjs (--app <live6ix-open.exe> | --app-run <app-windows run id>) --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
-//                            [--version <x.y.z>] [--work <dir>] [--no-upload] [--publish] [--attach-manifest]
+//                            [--version <x.y.z>] [--work <dir>] [--no-upload] [--attach-manifest]
+//   node scripts/release.mjs publish --version <x.y.z> [--commit <sha>] [--not-included <sha>] [--manifest <version-windows.json>]
 //   node scripts/release.mjs announce --version <x.y.z> [--manifest <version-windows.json>]
 //   node scripts/release.mjs public-key --key <update key .pem>
 //
@@ -29,16 +30,29 @@
 //  6. Uploads (issue #64): ffmpeg-source.tar to FFmpeg's own source release,
 //     ffmpeg-<app/ffmpeg/release.txt>-<the tar's SHA-256, 12 digits>, a pre-release that is never Latest, created when missing and
 //     otherwise checked to carry the same tar (it refuses when it doesn't); then the zip alone to
-//     the GitHub release v<version>, a draft unless --publish (`gh release create`).
+//     a draft of the GitHub release v<version> (`gh release create`). With --app-run the draft targets the
+//     commit GitHub attested; with --app nothing proves a commit, so none is recorded. `gh` would make a
+//     second draft of the same tag, so before anything else it refuses when v<version> has one, or is published.
 //     --attach-manifest also attaches the manifest to that release, for the Apps of 0.6.0, which read
 //     it from the Latest release (and can take no zip after 0.6.0's: ADR 0007). --no-upload stops
 //     before both, printing what it would do. The manifest stays in the work folder: nothing here
 //     touches the `updates` branch.
 //
-// A dry run is a run whose key isn't UPDATE_KEY's own (LIVE6IX_UPDATE_KEY's test key): it refuses
-// --publish and never touches the source release, so only its draft goes up, and only as a 0.0.x.
+// A dry run is a run whose key isn't UPDATE_KEY's own (LIVE6IX_UPDATE_KEY's test key): it never
+// touches the source release, so only its draft goes up, and only as a 0.0.x.
 //
-// `announce` (step 7), once Rafael has published the draft: refuses unless the manifest verifies
+// `publish` (the runbook's step 6) makes the draft public as Latest, with its tag at the commit the App was
+// built from: the draft's target, which GitHub must attest again for the App in the zip, or else --commit, whose
+// giver answers for it. It refuses, publishing nothing, unless:
+//   - v<version> is one release, a draft with the very zip the work folder's manifest names, signed with UPDATE_KEY's own key;
+//   - that commit is known, on main, at this version, and v<version> isn't a tag of another commit;
+//   - it is newer than the Latest release;
+//   - --not-included names main's tip, when main has commits after that one: they are listed, and stay out;
+//   - every github.com link of the notes opens, the ones at v<version> being looked up with git at that commit.
+// Then it waits for the tag's rendezvous-pages run and for the page to serve that commit's punched::VERSION, and
+// says when to announce. It doesn't announce. If something fails once the release is public, it says what is left.
+//
+// `announce` (step 7), once the draft is published: refuses unless the manifest verifies
 // with UPDATE_KEY's own key, the release v<version> is published, its zip asset is the one the
 // manifest names (GitHub's own SHA-256 and the size), a manifest it carries is this one, and the
 // `updates` branch announces nothing newer; then commits the manifest as the only file of that
@@ -48,8 +62,9 @@
 // Nothing in CI reads this script or the key (server/test/release.test.js checks the workflows).
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
@@ -195,6 +210,14 @@ function ghQuery(args, input) {
   }
 }
 
+// Every release of `tag`, drafts included: { draft, html_url }. GitHub lets several drafts have one tag, and
+// `gh release view` then gives any of them.
+function releasesOf(tag, query) {
+  const out = query(['api', '--paginate', `repos/${REPO}/releases?per_page=100`, '--jq', '.[] | {tag_name, draft, html_url}']);
+  if (out === null) throw new Error(`GitHub found no releases of ${REPO}: is gh logged in to an account that can see it?`);
+  return out.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((r) => r.tag_name === tag);
+}
+
 // FFmpeg's source release `tag`: created with the tar when missing, else checked to carry the same
 // tar (GitHub's own SHA-256 of the asset). Refuses a release with another tar, or none.
 export function sourceRelease(tag, tarPath, hash, { exec, query, log }) {
@@ -244,14 +267,17 @@ export function appOfRun(run, dir, head, exec) {
   rmSync(dir, { recursive: true, force: true });
   exec(['run', 'download', String(run), '-R', REPO, '-n', 'live6ix-open-exe', '-D', dir]);
   const exe = join(dir, 'live6ix-open.exe');
-  exec(['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', head, '--deny-self-hosted-runners']);
+  attested(exe, head, exec);
   return exe;
 }
+
+// Fails unless GitHub attests that app-windows.yml built `exe`, on main, from `commit`.
+const attested = (exe, commit, exec) => exec(['attestation', 'verify', exe, '-R', REPO, '--signer-workflow', `${REPO}/.github/workflows/app-windows.yml`, '--source-ref', 'refs/heads/main', '--source-digest', commit, '--deny-self-hosted-runners']);
 
 const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-${version}`));
 
 // Steps 2 to 6. `opts`: app (path) or appRun, key (path), run or ffmpegExe + ffmpegSource (dirs),
-// version, work, upload (default true), publish, attachManifest. `pins`, `appPublicKey` (the key
+// version, work, upload (default true), attachManifest. `pins`, `appPublicKey` (the key
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
 // runs gh, `query` runs it for its output (null: not found); `build` assembles the zip; `head` is the
 // commit checked out here.
@@ -265,6 +291,13 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const pin = (name) => pinned(readFileSync(join(ROOT, 'app', 'ffmpeg', name), 'utf8'));
   pins = pins ?? { ffmpeg: pin('ffmpeg.exe.sha256'), source: pin('ffmpeg-source.tar.sha256') };
   if (!/^[0-9a-f]{64}$/.test(pins.source)) throw new Error(`app/ffmpeg/ffmpeg-source.tar.sha256 is the ${pins.source === SOURCE_PIN_PLACEHOLDER ? 'placeholder' : `"${pins.source}", not a SHA-256`}: pin the tar of the FFmpeg run first (docs/release.md, step 2)`);
+
+  if (opts.upload !== false) {
+    const there = releasesOf(tag, query);
+    const urls = there.map((r) => r.html_url).join(', ');
+    if (there.some((r) => !r.draft)) throw new Error(`${tag} is already published (${urls}), and its zip never changes: a new build takes a new version (docs/release.md, step 1): not signing`);
+    if (there.length) throw new Error(`${tag} already has ${there.length === 1 ? 'a draft' : `${there.length} drafts`} (${urls}), and uploading would add another: not signing. To replace ${there.length === 1 ? 'it' : 'them'}, copy the notes if you edited them, then${there.length === 1 ? '' : ', once for each'}: gh release delete ${tag} -R ${REPO} --yes`);
+  }
 
   // The key first: no download is worth making with a key the App would refuse.
   const key = await loadKey(opts.key, ask);
@@ -281,7 +314,6 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   }
   const app = read(opts.app, '--app');
   if (!app.toString('latin1').toLowerCase().includes(wanted)) throw new Error(`${opts.app} doesn't hold the key ${wanted}: it was built with another UPDATE_KEY (a dry run's test key?). Rebuild it: not signing`);
-  if (dryRun && opts.publish) throw new Error('a dry run (a test key, not UPDATE_KEY\'s) never publishes: drop --publish');
   // Its draft takes a tag no real release ever has, so it can't be published by mistake as one.
   if (dryRun && opts.upload !== false && !version.startsWith('0.0.')) throw new Error(`a dry run (a test key) uploads only as 0.0.x, never as ${version}: build the App as 0.0.1 (docs/release.md, the dry run), or add --no-upload`);
 
@@ -334,7 +366,10 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   const notes = join(work, 'notes.md');
   const doc = (name, text) => `[${text}](https://github.com/${REPO}/blob/${tag}/${name})`;
   writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\n**Updating from 0.8.3 or older with the App's Update button:** once the new version opens, close Live6ix and open it again. Until then it still runs as administrator, which it no longer needs.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
-  const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...(opts.publish ? [] : ['--draft']), zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
+  // The commit goes on the release only when GitHub attested it: `publish` takes it from there. An --app exe
+  // could come from any checkout, whatever HEAD is now.
+  const target = opts.appRun ? ['--target', head] : [];
+  const args = ['release', 'create', tag, '-R', REPO, '--title', `Live6ix ${version}`, '--notes-file', notes, ...target, '--draft', zipPath, ...(opts.attachManifest ? [manifestPath] : [])];
   const command = `gh ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
   if (opts.upload === false && dryRun && !version.startsWith('0.0.')) {
     log(`Not uploaded (--no-upload). A dry run uploads only as 0.0.x, never as ${version}: no upload command to give`);
@@ -344,7 +379,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
     if (dryRun) log(`A dry run (a test key): the source release ${sourceRef.tag} stays as it is`);
     else sourceRelease(sourceRef.tag, sourcePath, sourceRef.sha256, { exec, query, log });
     exec(args);
-    log(`Uploaded to the ${opts.publish ? 'published' : 'draft'} release ${tag}. Once it is published: node scripts/release.mjs announce --version ${version}`);
+    log(`Uploaded to the draft release ${tag}.${dryRun ? '' : ` Once it is checked: node scripts/release.mjs publish --version ${version}${opts.appRun ? '' : ' --commit <the commit the App was built from>'}`}`);
   }
   return { zip: zipPath, manifest: manifestPath, args, dryRun };
 }
@@ -352,15 +387,14 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 const semver = (v) => v.split('.').map(Number);
 export const newer = (a, b) => { const [x, y] = [semver(a), semver(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 
-// Step 7: the manifest of v<version> (the work folder's, or `manifestPath`) on the `updates` branch,
-// once its release is published with the very zip it names. `shippedKey` replaces UPDATE_KEY's for
-// tests; `query` runs gh for its output.
-export function announce({ version, manifestPath, work }, { shippedKey, query = ghQuery, log = console.log } = {}) {
+// The manifest of v<version> (the work folder's, or `manifestPath`), signed with UPDATE_KEY's own key. `not`
+// ends a refusal: what the caller isn't doing.
+function signedManifest({ version, manifestPath, work }, shippedKey, not) {
   if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
   const path = manifestPath ?? join(workDir(version, work), MANIFEST);
   const text = read(path, 'the manifest').toString();
   const m = JSON.parse(text);
-  if (m.version !== version || m.file !== zipName(version)) throw new Error(`${path} is for ${m.version} (${m.file}), not ${version}: not announcing`);
+  if (m.version !== version || m.file !== zipName(version)) throw new Error(`${path} is for ${m.version} (${m.file}), not ${version}: ${not}`);
   const key = shippedKey ?? appKey({});
   let verifies = false;
   try {
@@ -368,17 +402,217 @@ export function announce({ version, manifestPath, work }, { shippedKey, query = 
   } catch {
     // A signature that isn't hex, or no key: it doesn't verify.
   }
-  if (!verifies) throw new Error(`${path} isn't signed with UPDATE_KEY's key ${key} (a dry run's?): not announcing`);
-  const found = query(['release', 'view', `v${version}`, '-R', REPO, '--json', 'isDraft,assets']);
-  if (found === null) throw new Error(`there is no release v${version}: not announcing`);
-  const release = JSON.parse(found);
-  if (release.isDraft) throw new Error(`v${version} is still a draft: publish it, then announce`);
+  if (!verifies) throw new Error(`${path} isn't signed with UPDATE_KEY's key ${key} (a dry run's?): ${not}`);
+  return { path, text, m };
+}
+
+// Refuses (throws) unless the release's zip is the one the manifest names.
+function carriesTheZip(release, { path, text, m }, not) {
+  const tag = `v${m.version}`;
   const asset = release.assets.find((a) => a.name === m.file);
-  if (!asset) throw new Error(`v${version} carries no ${m.file}: not announcing`);
-  if (asset.digest !== `sha256:${m.sha256}` || asset.size !== m.size) throw new Error(`v${version}'s ${m.file} is ${asset.digest} (${asset.size} bytes), but the manifest names sha256:${m.sha256} (${m.size} bytes): not announcing`);
+  if (!asset) throw new Error(`${tag} carries no ${m.file}: ${not}`);
+  if (asset.digest !== `sha256:${m.sha256}` || asset.size !== m.size) throw new Error(`${tag}'s ${m.file} is ${asset.digest} (${asset.size} bytes), but the manifest names sha256:${m.sha256} (${m.size} bytes): ${not}`);
   // A release with --attach-manifest (0.6.1, for the Apps of 0.6.0): the manifest it carries is this one.
   const attached = release.assets.find((a) => a.name === MANIFEST);
-  if (attached && attached.digest !== `sha256:${sha256(text)}`) throw new Error(`v${version}'s ${MANIFEST} is ${attached.digest}, not ${path} (sha256:${sha256(text)}): not announcing`);
+  if (attached && attached.digest !== `sha256:${sha256(text)}`) throw new Error(`${tag}'s ${MANIFEST} is ${attached.digest}, not ${path} (sha256:${sha256(text)}): ${not}`);
+}
+
+const gitOut = (args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).trim();
+
+// The status of a GET, as a reader without an account gets it, and the text.
+async function httpGet(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  return { status: res.status, text: await res.text() };
+}
+
+// The github.com links of `body` that won't open once `tag` is at `commit` (`dead`), and those GitHub gave no
+// answer about (`unknown`), each with why. The tag doesn't exist yet: a file at it is looked up with git at the
+// commit, and any other page of it is asked for at the commit.
+async function checkLinks(body, { tag, commit, assets, git, get }) {
+  const [dead, unknown] = [[], []];
+  const links = new Set([...body.matchAll(/https?:\/\/(?:www\.)?github\.com\/[^\s<>()[\]"'`]+/gi)].map(([url]) => url.replace(/[.,;:!?*]+$/, '')));
+  for (const url of links) {
+    const { pathname } = new URL(url);
+    const own = pathname.toLowerCase().startsWith(`/${REPO}/`.toLowerCase()) ? pathname.slice(REPO.length + 2).replace(/\/$/, '') : '';
+    const [, kind, ref, rest] = own.match(/^(blob|tree|raw|blame|releases\/tag|releases\/download)\/([^/]+)(?:\/(.+))?$/) ?? [];
+    if (ref === tag) {
+      if (kind === 'releases/tag' || (kind === 'tree' && !rest)) continue;
+      if (kind === 'releases/download') {
+        if (!assets.some((a) => a.name === decodeURIComponent(rest ?? ''))) dead.push(`${url}: the release has no such file`);
+        continue;
+      }
+      try {
+        git(['cat-file', '-e', `${commit}:${decodeURIComponent(rest ?? '')}`]);
+      } catch {
+        dead.push(`${url}: no such file at ${commit}`);
+      }
+      continue;
+    }
+    const now = own ? url.replace(new RegExp(`(?:refs/tags/)?${tag.replaceAll('.', '\\.')}(?![\\d])`, 'g'), commit) : url;
+    try {
+      const { status } = await get(now);
+      if (status === 404 || status === 410) dead.push(`${url}: HTTP ${status}`);
+      else if (status !== 200) unknown.push(`${url}: HTTP ${status}`);
+    } catch (e) {
+      unknown.push(`${url}: ${e.message}`);
+    }
+  }
+  return { dead, unknown };
+}
+
+// punched::VERSION in the text of app-core/src/reach/punched.rs, and the page's in rendezvous.js.
+const PUNCHED = 'app-core/src/reach/punched.rs';
+const payloadVersion = (text) => text?.match(/\bconst VERSION(?:: \w+)? = (\d+);/)?.[1] ?? null;
+const PAGE = 'https://rafaelhgoliveira.github.io/live6ix-open/static/rendezvous.js';
+
+const POLL_MS = 15_000;
+// What `look` finds, asked again every POLL_MS up to `ms`; an error of one try (the network) is no answer yet.
+async function until(ms, what, look, sleep) {
+  let last;
+  for (let waited = 0; ; waited += POLL_MS) {
+    try {
+      const found = await look();
+      if (found) return found;
+    } catch (e) {
+      last = e;
+    }
+    if (waited >= ms) throw new Error(`${what} in ${ms / 60_000} min${last ? ` (${last.message})` : ''}`);
+    await sleep(POLL_MS);
+  }
+}
+
+// The runbook's step 6: the draft v<version> made public, its tag at the commit the App was built from, then the
+// Rendezvous page waited for. `commit` stands for the draft's target when nothing proved one (--app);
+// `notIncluded` is main's tip, whose commits after the built one stay out. For tests: `shippedKey`, `query` and
+// `exec` (gh), `git`, `get` (HTTP), `sleep` and `now`.
+export async function publish({ version, manifestPath, work, commit: given, notIncluded }, { shippedKey, query = ghQuery, exec = gh, git = gitOut, get = httpGet, sleep = (ms) => new Promise((done) => setTimeout(done, ms)), now = Date.now, log = console.log } = {}) {
+  const not = 'not publishing';
+  const manifest = signedManifest({ version, manifestPath, work }, shippedKey, not);
+  const tag = `v${version}`;
+  const entries = releasesOf(tag, query);
+  if (entries.length > 1) throw new Error(`${tag} has ${entries.length} releases, and which one is right can't be told from here:\n${entries.map((r) => `${r.html_url}${r.draft ? ' (a draft)' : ''}`).join('\n')}\nOpen each, and delete the drafts whose zip isn't sha256:${manifest.m.sha256}, or all but one that has it: ${not}`);
+  const found = query(['release', 'view', tag, '-R', REPO, '--json', 'isDraft,assets,targetCommitish,body,databaseId']);
+  if (found === null) throw new Error(`there is no release ${tag} (gh release list -R ${REPO} shows a draft whose tag was reset to untagged-… by its title: give it its tag back): ${not}`);
+  const release = JSON.parse(found);
+  if (!release.isDraft) throw new Error(`${tag} is already published: publish takes a draft only. What is left is docs/release.md, step 6 (the Rendezvous page) and step 7 (announce)`);
+  carriesTheZip(release, manifest, not);
+
+  // The commit. A draft made from --app-run targets the one GitHub attested; any other target is a branch.
+  if (given !== undefined && !/^[0-9a-f]{7,40}$/i.test(given)) throw new Error(`--commit ${given} is not a commit's SHA: ${not}`);
+  const target = /^[0-9a-f]{40}$/.test(release.targetCommitish) ? release.targetCommitish : null;
+  if (!given && !target) throw new Error(`nothing says which commit the App was built from: the draft's target is ${release.targetCommitish}, and an exe given with --app proves none. If you know it, give --commit <sha>: ${not}`);
+  git(['fetch', '-q', 'origin', 'main']);
+  let commit;
+  try {
+    commit = git(['rev-parse', '--verify', '-q', `${given ?? target}^{commit}`]);
+    git(['merge-base', '--is-ancestor', commit, 'origin/main']);
+  } catch {
+    throw new Error(`${given ?? target} is no commit of origin/main: ${not}`);
+  }
+  if (target && commit !== target) throw new Error(`--commit is ${commit}, but the draft targets ${target}: ${not}`);
+  if (given) {
+    log(`The App was built from ${commit} on your word (--commit): nothing here checks it`);
+  } else {
+    // The target can be edited on GitHub: the App in the zip is what must come from it.
+    const zip = read(join(dirname(manifest.path), manifest.m.file), 'the Release zip');
+    same(manifest.m.file, sha256(zip), manifest.m.sha256, 'the manifest');
+    const dir = mkdtempSync(join(tmpdir(), 'live6ix-publish-'));
+    try {
+      const exe = join(dir, 'live6ix-open.exe');
+      writeFileSync(exe, readZip(zip).get('live6ix-open.exe'));
+      attested(exe, commit, exec);
+    } catch (e) {
+      throw new Error(`GitHub doesn't attest that the App of ${manifest.m.file} was built from ${commit}, the draft's target (${e.message}). If you built it from there yourself, give --commit ${commit}: ${not}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const at = git(['show', `${commit}:app/Cargo.toml`]).match(/^version = "(.+)"/m)?.[1];
+  if (at !== version) throw new Error(`${commit} is version ${at}, not ${version}: the App wasn't built from it: ${not}`);
+  const payload = payloadVersion(git(['show', `${commit}:${PUNCHED}`]));
+  if (!payload) throw new Error(`can't find punched::VERSION in ${PUNCHED} at ${commit}: ${not}`);
+
+  const tagPath = `repos/${REPO}/git/ref/tags/${tag}`;
+  const tagNow = () => { const ref = query(['api', tagPath]); return ref && JSON.parse(ref).object.sha; };
+  const taken = tagNow();
+  if (taken && taken !== commit) throw new Error(`the tag ${tag} already exists, at ${taken}, not at ${commit}, and GitHub would keep it there: ${not}`);
+
+  const latest = query(['api', `repos/${REPO}/releases/latest`]);
+  const before = latest && JSON.parse(latest).tag_name;
+  if (before && newer(before.slice(1), version)) throw new Error(`${before} is the Latest release, newer than ${tag}: ${not}`);
+  const payloadBefore = before && payloadVersion(query(['api', `repos/${REPO}/contents/${PUNCHED}?ref=${before}`, '-H', 'Accept: application/vnd.github.raw']));
+
+  const tip = git(['rev-parse', 'origin/main']);
+  const after = git(['log', '--format=%h %s', `${commit}..${tip}`]);
+  if (after) {
+    log(`On main but not in ${tag}, which was built from ${commit}:\n${after}`);
+    if (!(notIncluded?.length >= 7 && tip.startsWith(notIncluded.toLowerCase()))) throw new Error(`main has the commits above, and ${tag} doesn't. If they can wait, and the notes promise none of them, add --not-included ${tip.slice(0, 12)}. If not, delete this draft, then build and sign again (docs/release.md, step 3): ${not}`);
+  }
+
+  const { dead, unknown } = await checkLinks(release.body, { tag, commit, assets: release.assets, git, get });
+  const wrong = [
+    dead.length && `links of the notes that won't open (edit the draft's notes on GitHub):\n${dead.join('\n')}`,
+    // At times GitHub answers 429 to /commits/ pages asked for without an account, while /compare/ and /commit/ open.
+    unknown.length && `couldn't check these links of the notes:\n${unknown.join('\n')}\nWait some minutes and run publish again. If a /commits/ page keeps getting 429, which GitHub gives to whoever has no account, link the comparison (/compare/<from>...<to>) or the one commit (/commit/<sha>) in its place`,
+  ].filter(Boolean);
+  if (wrong.length) throw new Error(`${wrong.join('\n')}: ${not}`);
+
+  // Runs of an earlier life of this tag aren't the one that publishing starts.
+  const runs = () => JSON.parse(query(['run', 'list', '-R', REPO, '-w', 'rendezvous-pages.yml', '-e', 'release', '-b', tag, '--json', 'databaseId,status,conclusion,url']) ?? '[]');
+  const old = new Set(runs().map((r) => r.databaseId));
+
+  const announceIt = `node scripts/release.mjs announce --version ${version}${manifestPath ? ` --manifest "${manifestPath}"` : work ? ` --work "${work}"` : ''}`;
+  const changed = payloadBefore !== payload;
+  const was = `${payloadBefore ?? 'unknown'} in ${before ?? 'the last release'}`;
+  const wait = changed ? `, 10 minutes after the page has it (browsers may keep the old one until then: that version is ${was}) and not much later` : '';
+  const left = `No App hears of it before the announcement, so don't announce until all of this holds:
+- the tag is at ${commit}: gh api ${tagPath} --jq .object.sha   (if it isn't, stop: the links and the source of ${tag} are another commit's)
+- its Rendezvous page run succeeded: gh run list -R ${REPO} -w rendezvous-pages -b ${tag}   (if it failed: gh run rerun <run id> --failed)
+- ${PAGE} says const VERSION = ${payload};
+Then${wait}: ${announceIt}`;
+
+  // tag_name and target_commitish always go together: a PATCH without the first once reset the tag to untagged-….
+  let updated;
+  try {
+    updated = query(['api', '-X', 'PATCH', `repos/${REPO}/releases/${release.databaseId}`, '--input', '-'], JSON.stringify({ tag_name: tag, target_commitish: commit, draft: false, prerelease: false, make_latest: 'true' }));
+  } catch (e) {
+    throw new Error(`${e.message}\nGitHub may have published ${tag} all the same. Look: gh release view ${tag} -R ${REPO} --json isDraft\nStill a draft: nothing is public, run publish again. Published: it is public, and publish can't run again. ${left}`);
+  }
+  if (updated === null) throw new Error(`GitHub found no draft to publish, or this gh login lacks the workflow scope, which it asks for when main's workflows differ from ${commit}'s (gh auth refresh -s workflow). Nothing is public: ${not}`);
+  try {
+    const is = JSON.parse(updated);
+    if (is.draft || is.tag_name !== tag) throw new Error(`GitHub answered with ${is.draft ? 'a draft' : 'a release'} of the tag ${is.tag_name}`);
+    log(`Published ${tag} as Latest: https://github.com/${REPO}/releases/tag/${tag}`);
+    const sha = await until(60_000, `no tag ${tag}`, tagNow, sleep);
+    if (sha !== commit) throw new Error(`the tag ${tag} is at ${sha}, not ${commit}`);
+    log(`The tag ${tag} is at ${commit}. Waiting for the Rendezvous page's run`);
+    // Its two jobs stop by themselves after 10 minutes each.
+    const run = await until(25 * 60_000, `the rendezvous-pages run of ${tag} didn't end`, () => runs().find((r) => !old.has(r.databaseId) && r.status === 'completed'), sleep);
+    if (run.conclusion !== 'success') throw new Error(`the rendezvous-pages run of ${tag} ended in ${run.conclusion}: ${run.url}`);
+    let served = null;
+    // Pages caches for 10 minutes.
+    await until(11 * 60_000, `the Rendezvous page didn't get to VERSION ${payload}`, async () => { served = payloadVersion((await get(PAGE)).text); return served === payload; }, sleep).catch((e) => { throw new Error(`${e.message}: it says ${served}`); });
+  } catch (e) {
+    throw new Error(`${e.message}\n${tag} is public already, and publish can't run again on it. ${left}`);
+  }
+  log(`The Rendezvous page is up, with VERSION ${payload}${changed ? ` (${was})` : `, as in ${before}`}`);
+  log(changed
+    ? `Announce at ${new Date(now() + 10 * 60_000).toLocaleTimeString()}, 10 minutes from now (browsers may keep the old page until then), and not much later: the new page takes no Viewer to a Punched link of the Apps out there\n  ${announceIt}`
+    : `Announce now:\n  ${announceIt}`);
+  return { commit, changed };
+}
+
+// Step 7: the manifest of v<version> on the `updates` branch, once its release is published with the very zip it
+// names. `shippedKey` replaces UPDATE_KEY's for tests; `query` runs gh for its output.
+export function announce({ version, manifestPath, work }, { shippedKey, query = ghQuery, log = console.log } = {}) {
+  const not = 'not announcing';
+  const manifest = signedManifest({ version, manifestPath, work }, shippedKey, not);
+  const { text } = manifest;
+  const found = query(['release', 'view', `v${version}`, '-R', REPO, '--json', 'isDraft,assets']);
+  if (found === null) throw new Error(`there is no release v${version}: ${not}`);
+  const release = JSON.parse(found);
+  if (release.isDraft) throw new Error(`v${version} is still a draft: publish it, then announce`);
+  carriesTheZip(release, manifest, not);
   // The head first, then the manifest at that very commit, which the new commit goes on top of.
   const head = query(['api', `repos/${REPO}/git/ref/heads/${UPDATES_BRANCH}`]);
   const parent = head === null ? null : JSON.parse(head).object.sha;
@@ -399,14 +633,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(publicHex(await loadKey(arg('--key'))));
       process.exit(0);
     }
+    if (args[0] === 'publish') {
+      await publish({ version: arg('--version'), manifestPath: arg('--manifest'), work: arg('--work'), commit: arg('--commit'), notIncluded: arg('--not-included') });
+      process.exit(0);
+    }
     if (args[0] === 'announce') {
       announce({ version: arg('--version'), manifestPath: arg('--manifest'), work: arg('--work') });
       process.exit(0);
     }
+    if (args.includes('--publish')) throw new Error('--publish is gone: it published with no check. Upload the draft without it, check it, then: node scripts/release.mjs publish --version <x.y.z> (docs/release.md, step 6)');
     await release({
       app: arg('--app'), appRun: arg('--app-run'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
       version: arg('--version'), work: arg('--work'),
-      upload: !args.includes('--no-upload'), publish: args.includes('--publish'), attachManifest: args.includes('--attach-manifest'),
+      upload: !args.includes('--no-upload'), attachManifest: args.includes('--attach-manifest'),
     });
   } catch (e) {
     console.error(`release: ${e.message}`);
