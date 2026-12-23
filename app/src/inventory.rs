@@ -2,7 +2,7 @@
 //! encoders tested on the real path. Stays in memory; never logged.
 use crate::audio::engine;
 use crate::config::connector;
-use crate::encoders::{CANDIDATES, Candidate, probe_args, should_probe};
+use crate::encoders::{CANDIDATES, Candidate, Chain, probe_args, should_probe};
 use crate::job::Job;
 use crate::protocol::{App, Codec, Encoder, Inventory, Microphone, Monitor, Source, Window};
 use crate::transmitter::process::CREATE_NO_WINDOW;
@@ -376,9 +376,9 @@ pub enum Probe {
 }
 
 /// In the Job too: a probe outliving a killed app would keep capturing monitor 0.
-async fn probe(ffmpeg: &Path, candidate: &Candidate, latency: bool, job: &Job) -> Probe {
+async fn probe(ffmpeg: &Path, candidate: &Candidate, chain: Chain, job: &Job) -> Probe {
     let child = tokio::process::Command::new(ffmpeg)
-        .args(probe_args(candidate.encoder, candidate.codec, latency))
+        .args(probe_args(candidate.encoder, candidate.codec, chain))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -431,20 +431,35 @@ pub fn absent_vendors(ids: &[u32]) -> HashSet<&'static str> {
 /// theirs: `absent_vendors`). AMF and QSV are tried again without their latency flags, and one
 /// that passes only that way is kept and listed; a vendor whose H.264 fails both ways is skipped
 /// (spec 2026-10-07 4.2). NVENC has no retry: R10 proves its flags. Only an exit is retried: a
-/// probe that hung already cost 10 s and says nothing about the flags.
-pub async fn probe_all(absent: HashSet<&'static str>, mut probe: impl AsyncFnMut(&Candidate, bool) -> Probe) -> (Vec<Encoder>, Vec<String>) {
+/// probe that hung already cost 10 s and says nothing about the flags. AMF is tried first with the
+/// frames straight from the GPU (issue #123, `encoders::device`); the first one that doesn't pass, a hang
+/// too, leaves the rest of the vendor to the readback, tried as if nothing had been before it.
+/// The encoders approved, those without their latency flags, and those straight from the GPU.
+pub async fn probe_all(absent: HashSet<&'static str>, mut probe: impl AsyncFnMut(&Candidate, Chain) -> Probe) -> (Vec<Encoder>, Vec<String>, Vec<String>) {
     let mut failed: HashSet<&str> = absent;
     let mut approved = Vec::new();
     let mut without_flags = Vec::new();
+    let mut direct = Vec::new();
+    let mut try_direct = true;
     for candidate in CANDIDATES.iter() {
         if !should_probe(candidate, &failed) {
             continue;
         }
         let retry = matches!(crate::encoders::vendor(candidate.encoder), "amf" | "qsv");
-        let first = probe(candidate, true).await;
+        let mut first = Probe::Failed;
+        if try_direct && crate::encoders::vendor(candidate.encoder) == "amf" {
+            first = probe(candidate, Chain::DIRECT).await;
+            try_direct = first == Probe::Passed;
+            if try_direct {
+                direct.push(candidate.encoder.to_string());
+            }
+        }
+        if first != Probe::Passed {
+            first = probe(candidate, Chain::READBACK).await;
+        }
         let ok = if first == Probe::Passed {
             true
-        } else if retry && first == Probe::Failed && probe(candidate, false).await == Probe::Passed {
+        } else if retry && first == Probe::Failed && probe(candidate, Chain::WITHOUT_LATENCY).await == Probe::Passed {
             without_flags.push(candidate.encoder.to_string());
             true
         } else {
@@ -456,14 +471,18 @@ pub async fn probe_all(absent: HashSet<&'static str>, mut probe: impl AsyncFnMut
             failed.insert(crate::encoders::vendor(candidate.encoder));
         }
     }
-    (approved, without_flags)
+    (approved, without_flags, direct)
 }
 
 pub async fn collect(ffmpeg: &Path, job: &Job) -> Inventory {
     let (l, adapters) = tokio::task::spawn_blocking(|| (lists(), adapter_vendor_ids())).await.expect("inventory thread");
     let absent = absent_vendors(&adapters);
-    let (encoders, without_flags) = probe_all(absent, async |c: &Candidate, latency: bool| probe(ffmpeg, c, latency, job).await).await;
+    let (encoders, without_flags, direct) = probe_all(absent, async |c: &Candidate, chain: Chain| probe(ffmpeg, c, chain, job).await).await;
     crate::encoders::set_without_latency_flags(without_flags);
+    if encoders.iter().any(|e| crate::encoders::vendor(&e.encoder) == "amf") {
+        eprintln!("encoders: AMF straight from the GPU: {}", if direct.is_empty() { "none".into() } else { direct.join(", ") });
+    }
+    crate::encoders::set_direct(direct);
     Inventory { monitors: l.monitors, windows: l.windows, apps: l.apps, encoders, microphone: l.microphone, process_loopback: l.process_loopback, microphones: l.microphones, quit: None, replay: None }
 }
 
@@ -626,12 +645,51 @@ mod tests {
 
     async fn probes_absent(absent: HashSet<&'static str>, outcome: impl Fn(&str, bool) -> Probe) -> (Vec<String>, Vec<String>, Vec<(String, bool)>) {
         let mut calls = Vec::new();
-        let (approved, quiet) = probe_all(absent, async |c: &Candidate, latency: bool| {
-            calls.push((c.encoder.to_string(), latency));
-            outcome(c.encoder, latency)
+        // AMF straight from the GPU never passes here: `direct_probes` has that part.
+        let (approved, quiet, _) = probe_all(absent, async |c: &Candidate, chain: Chain| {
+            if chain.direct {
+                return Probe::Failed;
+            }
+            calls.push((c.encoder.to_string(), chain.latency));
+            outcome(c.encoder, chain.latency)
         })
         .await;
         (approved.into_iter().map(|e| e.encoder).collect(), quiet, calls)
+    }
+
+    /// An AMD PC where `outcome` answers for the frames straight from the GPU and the readback always
+    /// passes: the AMF encoders approved, those straight from the GPU, and every probe made.
+    async fn direct_probes(outcome: impl Fn(&str) -> Probe) -> (Vec<String>, Vec<String>, Vec<(String, Chain)>) {
+        let mut calls = Vec::new();
+        let (approved, quiet, direct) = probe_all(absent_vendors(&[0x1002]), async |c: &Candidate, chain: Chain| {
+            calls.push((c.encoder.to_string(), chain));
+            if chain.direct { outcome(c.encoder) } else { Probe::Passed }
+        })
+        .await;
+        assert!(quiet.is_empty());
+        (approved.into_iter().map(|e| e.encoder).filter(|e| e.ends_with("_amf")).collect(), direct, calls)
+    }
+
+    #[tokio::test]
+    async fn amf_that_takes_the_gpu_s_frames_is_probed_once_for_each_codec() {
+        let amf = ["h264_amf", "hevc_amf", "av1_amf"];
+        let (approved, direct, calls) = direct_probes(|_| Probe::Passed).await;
+        assert_eq!((approved, direct), (amf.map(String::from).to_vec(), amf.map(String::from).to_vec()));
+        assert_eq!(calls.len(), 4, "three AMF and libx264: {calls:?}");
+        assert_eq!(calls[3], ("libx264".into(), Chain::READBACK), "only AMF is tried that way");
+    }
+
+    #[tokio::test]
+    async fn amf_that_refuses_or_hangs_on_the_gpu_s_frames_keeps_the_readback() {
+        for answer in [Probe::Failed, Probe::TimedOut] {
+            let (approved, direct, calls) = direct_probes(|_| answer).await;
+            assert_eq!(approved, ["h264_amf", "hevc_amf", "av1_amf"], "{answer:?}");
+            assert!(direct.is_empty());
+            assert_eq!(calls.iter().filter(|(_, c)| c.direct).count(), 1, "one refusal speaks for the vendor: {calls:?}");
+        }
+        let (approved, direct, _) = direct_probes(|e| if e == "av1_amf" { Probe::Failed } else { Probe::Passed }).await;
+        assert_eq!(approved, ["h264_amf", "hevc_amf", "av1_amf"]);
+        assert_eq!(direct, ["h264_amf", "hevc_amf"]);
     }
 
     #[tokio::test]

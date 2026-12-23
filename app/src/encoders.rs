@@ -41,6 +41,44 @@ pub fn latency_flags(encoder: &str) -> bool {
     !WITHOUT_LATENCY_FLAGS.lock().unwrap().iter().any(|e| e == encoder)
 }
 
+/// AMF encoders whose probe passed with gfxcapture's frames handed over on the GPU (issue #123). Written
+/// by the inventory; a run that fails takes its encoder out until the App closes.
+static DIRECT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_direct(list: Vec<String>) {
+    *DIRECT.lock().unwrap() = list;
+}
+
+pub fn drop_direct(encoder: &str) {
+    DIRECT.lock().unwrap().retain(|e| e != encoder);
+}
+
+/// How a chain treats an encoder that wouldn't take the plain one: `latency`, its latency flags
+/// (`video_flags`); `direct`, the frame straight from the GPU instead of through memory (AMF only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chain {
+    pub latency: bool,
+    pub direct: bool,
+}
+
+impl Chain {
+    pub const DIRECT: Chain = Chain { latency: true, direct: true };
+    pub const READBACK: Chain = Chain { latency: true, direct: false };
+    pub const WITHOUT_LATENCY: Chain = Chain { latency: false, direct: false };
+}
+
+/// The chain the inventory approved for `encoder`.
+pub fn chain(encoder: &str) -> Chain {
+    Chain { latency: latency_flags(encoder), direct: DIRECT.lock().unwrap().iter().any(|e| e == encoder) }
+}
+
+/// `-init_hw_device`'s value. AMF gets textures it can also bind as shader resources: gfxcapture's own
+/// are render targets only, the likely reason AMF refused them (E1), and FFmpeg adds the device's bind
+/// flags to every texture it makes. Not run on an AMD GPU yet: the probe decides on each PC.
+pub fn device(chain: Chain) -> &'static str {
+    if chain.direct { "d3d11va=d3d:,SHADER=1" } else { "d3d11va" }
+}
+
 /// The "reconfigures" set (live-bitrate spec 5.1): encoders whose bitrate changes inside the running
 /// FFmpeg, per vendor. NVENC after proof B1; AMF and QSV by Rafael's ruling of 2026-11-20
 /// (issue #65), without the friends' runs of `docs/proofs/b1-friends.md`. A vendor leaves again when
@@ -63,8 +101,9 @@ pub fn reconfigures(encoder: &str) -> bool {
 /// and gfxcapture's own (QPC) spacing follows (spec 2026-10-07 5.1, R8). The probe has none.
 /// libopenh264 needs the frame in system memory as yuv420p, and AMF and QSV need it in memory too (E1):
 /// AMF fails on gfxcapture's own textures but takes BGRA from memory and converts it itself; QSV's
-/// H.264 and AV1 encoders take no BGRA, so QSV gets NV12.
-pub fn video_filter(selector: &str, width: u32, height: u32, fps: u32, encoder: &str, latch_us: Option<i64>) -> String {
+/// H.264 and AV1 encoders take no BGRA, so QSV gets NV12. `direct`: AMF takes the texture itself, with
+/// `device`'s flags (issue #123).
+pub fn video_filter(selector: &str, width: u32, height: u32, fps: u32, encoder: &str, direct: bool, latch_us: Option<i64>) -> String {
     let latch = latch_us
         .map(|t0| format!(",setpts='PTS+if(eq(N,0),st(0,RTCTIME-{t0}),ld(0))/(TB*1000000)'"))
         .unwrap_or_default();
@@ -74,7 +113,7 @@ pub fn video_filter(selector: &str, width: u32, height: u32, fps: u32, encoder: 
     );
     f.push_str(match vendor(encoder) {
         "cpu" => ",hwdownload,format=bgra,format=yuv420p",
-        "amf" => ",hwdownload,format=bgra",
+        "amf" if !direct => ",hwdownload,format=bgra",
         "qsv" => ",hwdownload,format=bgra,format=nv12",
         _ => "",
     });
@@ -131,13 +170,13 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
 
 /// Same chain as the stream (spec 3.1): 5 frames of the main monitor, 720p60, to nowhere. A failing
 /// chain fails at its first frame (E1); 15 frames at 30 fps waited 0.4 s more per probe (#82).
-pub fn probe_args(encoder: &str, codec: Codec, latency: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-init_hw_device", "d3d11va", "-filter_complex"]
+pub fn probe_args(encoder: &str, codec: Codec, chain: Chain) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-init_hw_device", device(chain), "-filter_complex"]
         .map(String::from)
         .to_vec();
-    a.push(video_filter("monitor_idx=0", 1280, 720, 60, encoder, None));
+    a.push(video_filter("monitor_idx=0", 1280, 720, 60, encoder, chain.direct, None));
     a.extend(["-map", "[v]", "-frames:v", "5"].map(String::from));
-    a.extend(video_flags(encoder, codec, 60, 2500, latency, &Advanced::default()));
+    a.extend(video_flags(encoder, codec, 60, 2500, chain.latency, &Advanced::default()));
     a.extend(["-f", "null", "-"].map(String::from));
     a
 }
@@ -176,11 +215,11 @@ mod tests {
 
     #[test]
     fn filter_is_gfxcapture_box_then_the_latch_then_fps() {
-        let f = video_filter("monitor_idx=1", 1920, 1080, 60, "h264_nvenc", None);
+        let f = video_filter("monitor_idx=1", 1920, 1080, 60, "h264_nvenc", false, None);
         assert_eq!(f, "gfxcapture=monitor_idx=1:max_framerate=120:resize_mode=scale_aspect:width=1920:height=1080:capture_cursor=1:dup_frames=1,fps=60[v]");
-        let cpu = video_filter("hwnd=42", 1280, 720, 30, "libopenh264", None);
+        let cpu = video_filter("hwnd=42", 1280, 720, 30, "libopenh264", false, None);
         assert!(cpu.ends_with(",fps=30,hwdownload,format=bgra,format=yuv420p[v]"), "{cpu}");
-        let latched = video_filter("monitor_idx=0", 1920, 1080, 60, "h264_nvenc", Some(1_759_960_000_123_456));
+        let latched = video_filter("monitor_idx=0", 1920, 1080, 60, "h264_nvenc", false, Some(1_759_960_000_123_456));
         assert!(
             latched.contains("capture_cursor=1:dup_frames=1,setpts='PTS+if(eq(N,0),st(0,RTCTIME-1759960000123456),ld(0))/(TB*1000000)',fps=60[v]"),
             "{latched}"
@@ -190,18 +229,18 @@ mod tests {
     #[test]
     fn the_chains_repeat_frames_on_a_still_source() {
         for e in ["h264_nvenc", "av1_amf", "hevc_qsv", "libopenh264"] {
-            let f = video_filter("hwnd=42", 1280, 720, 30, e, Some(1));
+            let f = video_filter("hwnd=42", 1280, 720, 30, e, false, Some(1));
             assert!(
                 f.starts_with("gfxcapture=hwnd=42:max_framerate=60:resize_mode=scale_aspect:width=1280:height=720:capture_cursor=1:dup_frames=1,"),
                 "{e}: {f}"
             );
         }
-        assert!(probe_args("h264_nvenc", Codec::H264, true).iter().any(|a| a.contains(":capture_cursor=1:dup_frames=1,")));
+        assert!(probe_args("h264_nvenc", Codec::H264, Chain::READBACK).iter().any(|a| a.contains(":capture_cursor=1:dup_frames=1,")));
     }
 
     #[test]
     fn amf_and_qsv_get_the_frame_in_system_memory_after_the_latch() {
-        let tail = |e: &str| video_filter("monitor_idx=0", 1280, 720, 30, e, None);
+        let tail = |e: &str| video_filter("monitor_idx=0", 1280, 720, 30, e, false, None);
         for e in ["h264_amf", "hevc_amf", "av1_amf"] {
             assert!(tail(e).ends_with(",fps=30,hwdownload,format=bgra[v]"), "{e}: {}", tail(e));
         }
@@ -211,7 +250,7 @@ mod tests {
         for e in ["h264_nvenc", "hevc_nvenc", "av1_nvenc"] {
             assert!(tail(e).ends_with(",fps=30[v]") && !tail(e).contains("hwdownload"), "{e}: {}", tail(e));
         }
-        let latched = video_filter("monitor_idx=0", 1920, 1080, 60, "h264_amf", Some(1_759_960_000_123_456));
+        let latched = video_filter("monitor_idx=0", 1920, 1080, 60, "h264_amf", false, Some(1_759_960_000_123_456));
         assert!(latched.ends_with("/(TB*1000000)',fps=60,hwdownload,format=bgra[v]"), "{latched}");
     }
 
@@ -222,8 +261,10 @@ mod tests {
     #[ignore]
     fn every_probe_chain_builds() {
         let ffmpeg = std::env::var("SCREEN_SHARE_FFMPEG").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "\\..\\tools\\ffmpeg-app\\ffmpeg.exe").into());
-        for c in CANDIDATES.iter() {
-            let out = std::process::Command::new(&ffmpeg).args(probe_args(c.encoder, c.codec, true)).output().expect("ffmpeg from tools");
+        // AMF's direct chain too; NVENC on the same textures shows here that FFmpeg takes the device's flag.
+        let direct = CANDIDATES.iter().filter(|c| matches!(vendor(c.encoder), "amf" | "nvenc")).map(|c| (c, Chain::DIRECT));
+        for (c, chain) in CANDIDATES.iter().map(|c| (c, Chain::READBACK)).chain(direct) {
+            let out = std::process::Command::new(&ffmpeg).args(probe_args(c.encoder, c.codec, chain)).output().expect("ffmpeg from tools");
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(!err.contains("Impossible to convert between the formats") && !err.contains("Error configuring filter graph"), "{}: {err}", c.encoder);
             if c.encoder == "libopenh264" {
@@ -276,12 +317,12 @@ mod tests {
 
     #[test]
     fn probe_uses_the_real_path_to_null() {
-        let a = probe_args("av1_nvenc", Codec::Av1, true).join(" ");
+        let a = probe_args("av1_nvenc", Codec::Av1, Chain::READBACK).join(" ");
         assert!(a.contains("-init_hw_device d3d11va -filter_complex gfxcapture=monitor_idx=0:"), "{a}");
         assert!(a.contains("-frames:v 5 "), "{a}");
         assert!(a.ends_with("-f null -"), "{a}");
         assert!(a.contains(":max_framerate=120:") && a.contains(",fps=60[v]") && a.contains(" -g 120"), "{a}");
-        assert!(!probe_args("h264_qsv", Codec::H264, false).contains(&"-async_depth".to_string()));
+        assert!(!probe_args("h264_qsv", Codec::H264, Chain::WITHOUT_LATENCY).contains(&"-async_depth".to_string()));
     }
 
     #[test]
@@ -292,6 +333,16 @@ mod tests {
         assert!(latency_flags("h264_nvenc"));
         set_without_latency_flags(Vec::new());
         assert!(latency_flags("h264_qsv"));
+    }
+
+    #[test]
+    fn an_encoder_that_fails_straight_from_the_gpu_goes_back_to_the_readback() {
+        set_direct(vec!["hevc_amf".into(), "av1_amf".into()]);
+        assert_eq!(chain("av1_amf"), Chain::DIRECT);
+        assert_eq!(chain("h264_amf"), Chain::READBACK, "never approved that way");
+        drop_direct("av1_amf");
+        assert_eq!((chain("av1_amf"), chain("hevc_amf")), (Chain::READBACK, Chain::DIRECT));
+        set_direct(Vec::new());
     }
 
     #[test]

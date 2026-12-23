@@ -184,9 +184,9 @@ async fn once(
     let target = args::Target { stream, control: control.local_addr()?.port(), replay: replay_port };
     // The stream's zero (spec 5.1): one per FFmpeg run, before the spawn.
     let t0 = crate::audio::timeline::T0::now();
-    let latency = crate::encoders::latency_flags(&encoder.encoder);
+    let chain = crate::encoders::chain(&encoder.encoder);
     let process::Running { mut child, mut stdin, mut progress, tail } =
-        process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, latency, source_size), job, &encoder.encoder)?;
+        process::spawn(&s.ffmpeg, &args::args(config, encoder, &target, t0.wall_us, chain, source_size), job, &encoder.encoder)?;
     // Only the keyframes asked for from here on: those of an earlier run are no news to this one.
     let mut asked = keyframes.clone();
     asked.mark_unchanged();
@@ -291,7 +291,13 @@ async fn once(
     drop(audio);
     writer.abort();
     let tail = tail.lock().unwrap().text();
-    Ok(classify(exit.and_then(|e| e.code()), requested, &tail))
+    let ended = classify(exit.and_then(|e| e.code()), requested, &tail);
+    // The probe is 5 frames at 720p: a live that fails straight from the GPU goes on through memory (issue #123).
+    if chain.direct && matches!(ended, Ended::Failed(_)) {
+        eprintln!("encoders: {} failed straight from the GPU; through memory from here on", encoder.encoder);
+        crate::encoders::drop_direct(&encoder.encoder);
+    }
+    Ok(ended)
 }
 
 #[cfg(test)]
