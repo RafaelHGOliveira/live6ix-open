@@ -1,4 +1,4 @@
-# scripts/release.mjs in a window of its own, for an agent with no terminal: Rafael types the update key's passphrase
+# scripts/release.mjs in a window of its own, for an agent with no terminal when no stored passphrase opens the key: Rafael types the update key's passphrase
 # there, and it goes nowhere else (docs/release.md, step 4). Waits, and exits with release.mjs's code.
 #   pwsh -NoProfile -File scripts\release-window.ps1 <release.mjs's arguments>
 # After a failure (a mistyped passphrase) the window offers another try. Closing it gives up.
