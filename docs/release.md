@@ -54,7 +54,7 @@ It reads the branch's head, checks the manifest at that commit, and moves the br
 ## What you need
 
 - Windows with the App's Rust toolchain (`cargo build` in `app/`), Node 22 or later, and [GitHub CLI](https://cli.github.com) logged in to an account that can create releases on `RafaelHGOliveira/live6ix-open` (`gh auth login`).
-- PowerShell 7 (`pwsh`), for `scripts/release-window.ps1`.
+- PowerShell 7 (`pwsh`), for the stored passphrase and `scripts/release-window.ps1`.
 - `openssl`, which comes with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`), to make the key.
 - The update key (below), and its passphrase.
 

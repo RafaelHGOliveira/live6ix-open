@@ -210,6 +210,7 @@ function openStored(pem, stored) {
   for (const encoding of stored ? ['utf8', 'utf16le'] : []) {
     try { return createPrivateKey({ key: pem, format: 'pem', passphrase: stored.toString(encoding) }); } catch { /* not in this encoding */ }
   }
+  if (stored) console.error(`the passphrase stored as ${CREDENTIAL} doesn't open this key`);
   return null;
 }
 
