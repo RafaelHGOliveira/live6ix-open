@@ -24,6 +24,7 @@ The script refuses to sign when:
 - any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`);
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
+- the `--app` exe doesn't ask Windows for administrator rights, as a release build does (`app/build.rs`, ADR 0009);
 - with `--app-run`, GitHub doesn't attest that `app-windows.yml` built that exe on `main` from the commit checked out here;
 - the zip holds any file but the App, or an App that differs from the one checked;
 - the key's public half isn't the one the App verifies with, or the `--app` exe doesn't hold it (an App built with a dry run's test key);
@@ -138,14 +139,14 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
 
    It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.3 or older to close the App and open it again (ADR 0008). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
-   Then check that the zip's App runs by itself, with no FFmpeg around. `inventory` opens no window and no port, so an agent can do this:
+   Then check that the zip's App runs by itself, with no FFmpeg around. A release build asks for administrator rights; `RunAsInvoker` runs it without them, and `inventory` opens no window and no port, so an agent can do this:
 
    ```powershell
    $t = New-Item -ItemType Directory "$env:TEMP\live6ix ção $(New-Guid)"
    Expand-Archive build\release-<version>\Live6ix-<version>.zip "$t\app"
-   $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
+   $env:__COMPAT_LAYER = 'RunAsInvoker'; $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
    & "$t\app\live6ix-open.exe" inventory | Out-String     # lists the PC's encoders
    $LASTEXITCODE                                          # 0
@@ -172,7 +173,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node app/tests/update-e2e.mjs build\release-<version>     # ends with "ok"
    ```
 
-   It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. To update from an older release, add its version (0.8.0 at the oldest). If it fails, don't publish: every installed App would be stranded on its version.
+   It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. To update from an older release, add its version (0.8.0 at the oldest). It runs both without administrator rights (`RunAsInvoker`), so it doesn't show that 0.8.4 can't restart into a version that asks for them (ADR 0009). If it fails, don't publish: every installed App would be stranded on its version.
 6. **Publish** the draft, as Latest, from the repo's root. An agent does it only when Rafael says so:
 
    ```powershell

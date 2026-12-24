@@ -43,8 +43,8 @@ function setup({ encrypted = true } = {}) {
   writeFileSync(join(dir, 'ffmpeg-exe', 'LICENSE.txt'), 'GNU GENERAL PUBLIC LICENSE\n');
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar'), source);
   writeFileSync(join(dir, 'ffmpeg-source', 'ffmpeg-source.tar.sha256'), `${sha256(source)}  ffmpeg-source.tar\n`);
-  // The App as a release build leaves it: the update key and the hash of the ffmpeg.exe it carries, as text, and its version.
-  const app = (version) => Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${sha256(ffmpeg)} and the rest`), versionInfo(version)]);
+  // The App as a release build leaves it: the update key and the hash of the ffmpeg.exe it carries, as text, its manifest and its version.
+  const app = (version, level = '<requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>') => Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${sha256(ffmpeg)} and the rest ${level}`), versionInfo(version)]);
   writeFileSync(join(dir, 'live6ix-open.exe'), app('1.2.3'));
   const opts = {
     app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
@@ -122,6 +122,21 @@ test('an exe of another version, or of none, is never signed', async () => {
   }
 });
 
+test('an exe that doesn\'t ask for administrator rights is never signed (ADR 0009)', async () => {
+  const { opts, env, calls, app, done } = setup();
+  try {
+    for (const [level, says] of [['', /no execution level, not requireAdministrator.*not signing/], ["<requestedExecutionLevel level='asInvoker'/>", /asks Windows for asInvoker/]]) {
+      writeFileSync(opts.app, app('1.2.3', level));
+      await assert.rejects(release({ ...opts, upload: true }, env), says);
+    }
+    assert.deepEqual(calls, []);
+    // The level the check wants is the one a release build embeds.
+    assert.match(readFileSync(join(ROOT, 'app', 'build.rs'), 'utf8'), /CARGO_CFG_DEBUG_ASSERTIONS"\)\.is_none\(\) \{\s+res\.set_manifest\(ELEVATED\)[^]*<requestedExecutionLevel level="requireAdministrator"/);
+  } finally {
+    done();
+  }
+});
+
 test('the upload is always a draft: --publish is refused, naming the publish command', async () => {
   const { opts, env, calls, done } = setup();
   try {
@@ -177,8 +192,8 @@ test('the upload creates the source release first, then the zip\'s release with 
     for (const name of ['LICENSE.md', 'ADDITIONAL-PERMISSION.md', 'THIRD-PARTY-NOTICES.md', 'app/ffmpeg/LICENSE.txt']) {
       assert.ok(notes.includes(`(https://github.com/${REPO}/blob/v1.2.3/${name})`) && existsSync(join(ROOT, name)), notes);
     }
-    // ADR 0008: the first run after an elevated App's update is still elevated.
-    assert.match(notes, /Updating from 0\.8\.3 or older.*close Live6ix and open it again/);
+    // ADR 0009: the one unelevated App can't restart into this one.
+    assert.match(notes, /Updating from 0\.8\.4 .*close Live6ix and open it again/);
   } finally {
     done();
   }
@@ -618,7 +633,7 @@ test('an App that does not carry the pinned ffmpeg.exe is refused: the zip holds
   try {
     // A release build made without LIVE6IX_EMBED_FFMPEG, or with the FFmpeg of another pin.
     for (const carried of ['', '1'.repeat(64)]) {
-      writeFileSync(opts.app, Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${carried}`), versionInfo('1.2.3')]));
+      writeFileSync(opts.app, Buffer.concat([Buffer.from(`MZ the App ${publicHex(privateKey)} more of it ${carried} <requestedExecutionLevel level="requireAdministrator"/>`), versionInfo('1.2.3')]));
       await assert.rejects(release({ ...opts, upload: true }, env), /doesn't carry the ffmpeg\.exe .*LIVE6IX_EMBED_FFMPEG.*not signing/, carried);
       assert.equal(existsSync(join(opts.work, MANIFEST)), false);
       assert.deepEqual(calls, []);

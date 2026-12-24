@@ -133,7 +133,7 @@ async function saveAndQuit(exe, goal) {
   const fresh = mkdtempSync(join(tmpdir(), 'live6ix-clip-close-'));
   const clips = join(fresh, 'clips');
   const app = spawn(exe, [], {
-    // The releases up to 0.8.3 ask for administrator rights (ADR 0008): run without them, Windows asks nothing.
+    // A release asks for administrator rights (ADR 0009): run without them, Windows asks nothing.
     env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker', SCREEN_SHARE_HEADLESS: '1', SCREEN_SHARE_NO_BROWSER: '1', SCREEN_SHARE_DIRECT_LOOPBACK: '1', SCREEN_SHARE_CONFIG: join(fresh, 'config.json'), SCREEN_SHARE_CLIPS: clips, SCREEN_SHARE_LOCAL: join(fresh, 'local') },
     stdio: ['pipe', 'pipe', 'inherit'],
   });

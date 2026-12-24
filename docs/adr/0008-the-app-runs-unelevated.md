@@ -1,5 +1,7 @@
 # The App runs unelevated
 
+*Replaced on 2026-12-24 by ADR 0009: only 0.8.4 ran unelevated.*
+
 Up to 0.8.3 a release build asked for administrator rights at every launch, as live6ix's does (its ADR 0009), for one thing: the REALTIME GPU scheduling class for FFmpeg. This App isn't live6ix's: the same process answers HTTP, WebSocket, SDP, STUN, DTLS and SCTP from anyone who finds its ports, and runs an `ffmpeg.exe` from a folder any program of the user can write to. A bug in any of those parsers would have handed over the PC, not the user's account.
 
 From the version after 0.8.3 the App asks for nothing and FFmpeg gets the HIGH class, which Windows grants unelevated. The first run right after an elevated App updated itself is still elevated, by its parent: closing the App and opening it again ends that, and the release notes must say so.

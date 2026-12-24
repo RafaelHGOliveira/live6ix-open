@@ -159,6 +159,8 @@ export function exeVersions(bytes) {
   }
   return [...found];
 }
+// The execution levels an exe's manifest asks Windows for (app/build.rs's ELEVATED in a release build).
+const exeLevels = (bytes) => [...new Set([...bytes.toString('latin1').matchAll(/<requestedExecutionLevel\s+level=["'](\w+)["']/g)].map((m) => m[1]))];
 // The hash a `sha256sum` line (or a bare hash) gives.
 const pinned = (text) => text.trim().split(/\s+/)[0].toLowerCase();
 
@@ -348,6 +350,8 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   // take the same update again at every launch.
   const built = exeVersions(app);
   if (built.length !== 1 || built[0] !== version) throw new Error(`${opts.app} says it is version ${built.join(' and ') || '(none)'}, not ${version}: build it again after the version bump (docs/release.md, step 3): not signing`);
+  const levels = exeLevels(app);
+  if (levels.length !== 1 || levels[0] !== 'requireAdministrator') throw new Error(`${opts.app} asks Windows for ${levels.join(' and ') || 'no execution level'}, not requireAdministrator (ADR 0009): build it in release (docs/release.md, step 3): not signing`);
 
   // 2. Fetch.
   let { ffmpegExe, ffmpegSource } = opts;
@@ -388,11 +392,11 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 6. Upload: the source first (the notes point at it), then the zip. The manifest waits for announce.
   // The zip holds the App alone, so these notes are where its licenses and FFmpeg's source are named beside
-  // the download (docs/release.md); the App unpacks its own copies. The line about 0.8.3 is ADR 0008's, and
-  // stays in every release: an App that old can update straight to any of them.
+  // the download (docs/release.md); the App unpacks its own copies. The line about 0.8.4 is ADR 0009's, and
+  // stays in every release: that App can update straight to any of them.
   const notes = join(work, 'notes.md');
   const doc = (name, text) => `[${text}](https://github.com/${REPO}/blob/${tag}/${name})`;
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\n**Updating from 0.8.3 or older with the App's Update button:** once the new version opens, close Live6ix and open it again. Until then it still runs as administrator, which it no longer needs.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway), then asks whether to let it make changes to your device (Yes): Live6ix runs as administrator, for priority on the GPU while a game uses it.\n\n**Updating from 0.8.4 with the App's Update button:** it ends in "couldn't restart", because 0.8.4 ran without administrator rights. The new version is already in place: close Live6ix and open it again.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   // The commit goes on the release only when GitHub attested it: `publish` takes it from there. An --app exe
   // could come from any checkout, whatever HEAD is now.
   const target = opts.appRun ? ['--target', head] : [];
