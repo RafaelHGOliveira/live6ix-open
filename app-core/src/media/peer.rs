@@ -58,14 +58,11 @@ struct Track {
     pts: Vec<(Format, Pt)>,
     seq: u64,
     rebase: Rebase,
-    /// The timestamp of the keyframe that last came through: its later packets that also start one
-    /// (an IDR after its SPS) are the same keyframe.
-    key_ts: Option<u32>,
 }
 
 impl Track {
     fn new(ssrc: Ssrc, pts: Vec<(Format, Pt)>, hz: u32) -> Track {
-        Track { ssrc, pts, seq: 1000, rebase: Rebase::new(hz), key_ts: None }
+        Track { ssrc, pts, seq: 1000, rebase: Rebase::new(hz) }
     }
 
     fn pt(&self, codec: Format) -> Option<Pt> {
@@ -246,11 +243,7 @@ impl Peer {
         let Some(track) = (if p.video { self.video.as_mut() } else { self.audio.as_mut() }) else { return };
         let Some(pt) = track.pt(if p.video { sdp::format(codec) } else { Format::Opus }) else { return };
         let ts = track.rebase.map(p.ts, p.at);
-        let first_of_keyframe = p.video && p.key && track.key_ts != Some(ts);
-        if p.video && p.key {
-            track.key_ts = Some(ts);
-        }
-        if first_of_keyframe && !sets.is_empty() && !carries_parameter_sets(codec, &p.payload) {
+        if p.key && !sets.is_empty() && !carries_parameter_sets(codec, &p.payload) {
             for set in sets {
                 write(&mut self.rtc, track, pt, ts, p.at, false, set.as_slice().into());
             }

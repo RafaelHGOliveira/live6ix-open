@@ -55,7 +55,7 @@ const codecOf = (e) => (e.startsWith('h264') || e === 'libopenh264' ? 'h264' : e
 function chain(encoder, dir) {
   const [w, h] = cpu(encoder) ? [640, 360] : [1280, 720];
   const filter = `gfxcapture=monitor_idx=0:max_framerate=${2 * FPS}:resize_mode=scale_aspect:width=${w}:height=${h}:capture_cursor=1:dup_frames=1,fps=${FPS}${cpu(encoder) ? ',hwdownload,format=bgra,format=yuv420p' : ''}[v]`;
-  const tuning = cpu(encoder) ? ['-rc_mode', 'bitrate'] : ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr', '-delay', '0', '-zerolatency', '1'];
+  const tuning = cpu(encoder) ? ['-rc_mode', 'bitrate', '-slices', '4'] : ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr', '-delay', '0', '-zerolatency', '1'];
   const profile = { h264: [['-profile:v', cpu(encoder) ? 'constrained_baseline' : 'baseline']], h265: [['-profile:v', 'main']], av1: [] }[codecOf(encoder)];
   const rate = '4000k';
   return [

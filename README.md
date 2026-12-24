@@ -61,7 +61,8 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.
 - "The video server stopped (…): restarting the stream": the part of the App that sends the video to your friends hit an error and started again; friends reconnect by themselves. If it keeps happening, the stream ends with "The video server keeps stopping". "The video server stopped (…) and started again": the same while nothing was going out to friends (stopped, paused or with Replay only). There is nothing to do, and a Replay goes on.
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU."
-- "Encoding on the CPU (libopenh264): expect high CPU use.": no GPU encoder passed the App's check.
+- "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the CPU.": the same while the CPU encodes.
+- "Encoding on the CPU (libopenh264): expect high CPU use.": no GPU encoder passed the App's check. You can still pick any resolution and FPS; if frames drop, lower them. With this encoder the App can't lower the bitrate by itself, and changing it on air reconnects your friends.
 - "This Windows does not allow separating sound by app: the entire PC sound will go out." and "Couldn't isolate …'s sound; the whole PC's sound goes on air": your friends hear everything your PC plays.
 - "The chosen microphone isn't connected: nothing from it goes on air.": plug it back in, or pick another on the Host page.
 - Saving a Clip: "Nothing new to save" (nothing new since the last Clip), "Failed: disk full", or "Failed: …" with the reason; nothing is lost from the Replay, so you can save again. Choosing the Clips folder: "Failed: that folder's path is too long" or "Failed: couldn't keep that folder".
