@@ -160,13 +160,16 @@ async fn ingest(socket: Arc<UdpSocket>, video: bool, tx: mpsc::Sender<Packet>, a
     // Where the stream comes from (FFmpeg's socket and SSRC), taken from the first packet of each run:
     // nothing else on this PC can put media in the Viewers' stream through the loopback port.
     let mut source: Option<(SocketAddr, u32)> = None;
+    // The timestamp of the last keyframe: what starts one again at it (an IDR after its SPS, each slice
+    // after the first) is the middle of that keyframe, where a Viewer would join on half a picture.
+    let mut key_ts: Option<u32> = None;
     let mut buf = vec![0u8; DATAGRAM];
     loop {
         // Windows reports an ICMP unreachable as an error on the next receive: read on.
         let Ok((n, from)) = socket.recv_from(&mut buf).await else { continue };
         let now = air.epoch.load(Ordering::Relaxed);
         if now != epoch {
-            (clock, epoch, source) = (Clock::new(hz), now, None);
+            (clock, epoch, source, key_ts) = (Clock::new(hz), now, None, None);
         }
         let Some(codec) = decode(air.codec.load(Ordering::Relaxed)) else { continue };
         // RTCP is no media (`parse` refuses it too; FFmpeg is told to send none, but the port
@@ -177,7 +180,7 @@ async fn ingest(socket: Arc<UdpSocket>, video: bool, tx: mpsc::Sender<Packet>, a
             continue;
         }
         let at = clock.at(ts, Instant::now());
-        let key = video && rtp::key_start(codec, payload);
+        let key = video && rtp::key_start(codec, payload) && key_ts.replace(ts) != Some(ts);
         if tx.try_send(Packet { video, ts, marker, payload: payload.into(), key, at }).is_err() {
             air.lagged.store(true, Ordering::Relaxed);
         }

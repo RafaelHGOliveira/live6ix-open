@@ -145,8 +145,9 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
         "amf" => &["-usage", "lowlatency", "-rc", "cbr"],
         "qsv" => &["-preset", "veryfast"],
         // libopenh264 has no lookahead (no `-delay`, no preset): its default rate control is `quality`,
-        // which ignores the bitrate, so ask for `bitrate`.
-        _ => &["-rc_mode", "bitrate"],
+        // which ignores the bitrate, so ask for `bitrate`. It encodes each slice on a thread of its own, and
+        // one slice is FFmpeg's default: four gave 3 times the frame rate at 1080p60, eight no more (issue #86).
+        _ => &["-rc_mode", "bitrate", "-slices", "4"],
     };
     let held: &[&str] = match (vendor(encoder), latency) {
         // `-latency` is a boolean on h264/hevc_amf and an enum on av1_amf (1 there is power_saving_real_time).
@@ -365,7 +366,7 @@ mod tests {
     #[test]
     fn libopenh264_asks_for_the_bitrate_in_constrained_baseline_without_x264_flags() {
         let f = video_flags("libopenh264", Codec::H264, 60, 8000, true, &Advanced::default()).join(" ");
-        assert_eq!(f, "-c:v libopenh264 -rc_mode bitrate -b:v 8000k -maxrate 8000k -bufsize 8000k -bf 0 -g 120 -profile:v constrained_baseline");
+        assert_eq!(f, "-c:v libopenh264 -rc_mode bitrate -slices 4 -b:v 8000k -maxrate 8000k -bufsize 8000k -bf 0 -g 120 -profile:v constrained_baseline");
         assert!(!f.contains("-preset") && !f.contains("-tune"), "{f}");
     }
 

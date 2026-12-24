@@ -11,7 +11,8 @@ pub struct Packet {
     pub ts: u32,
     pub marker: bool,
     pub payload: std::sync::Arc<[u8]>,
-    /// First packet of a keyframe (parameter sets or IRAP start, or an AV1 new coded video sequence).
+    /// First packet of a keyframe (parameter sets or IRAP start, or an AV1 new coded video sequence),
+    /// never a later one of the same keyframe.
     pub key: bool,
     /// The wall clock this timestamp stands for (`Clock`), not the packet's arrival.
     pub at: Instant,

@@ -684,6 +684,26 @@ async fn with_its_ipv6_port_taken_the_hub_offers_no_ipv6_address_and_the_reach_i
 }
 
 #[tokio::test]
+async fn a_viewer_that_joins_in_the_middle_of_a_sliced_keyframe_waits_for_the_next_one() {
+    let hub = hub();
+    hub.media.handle().on_air(Some(Codec::H264));
+    let mut video = Ffmpeg::video(hub.ports, 5);
+    // libopenh264's `-slices 4`: each slice of the keyframe is an IDR unit. Two go out before anyone is there.
+    let slices = [vec![0x67, 1, 2, 3], vec![0x68, 4, 5], vec![0x65, 1], vec![0x65, 2], vec![0x65, 3], vec![0x65, 4]];
+    slices[..4].iter().for_each(|s| video.send(0, false, s));
+    let (mut client, session) = hub.viewer(Wants::media()).await;
+    let h264 = pts(&session.sdp, "H264/90000");
+    video.send(0, false, &slices[4]);
+    video.send(0, true, &slices[5]);
+    tokio::time::sleep(Duration::from_millis(33)).await;
+    for (i, s) in slices.iter().enumerate() {
+        video.send(33, i == slices.len() - 1, s);
+    }
+    let got: Vec<Vec<u8>> = client.packets_for(Duration::from_millis(500)).await.into_iter().filter(|p| h264.contains(&p.pt)).map(|p| p.payload).collect();
+    assert_eq!(got, slices, "the next keyframe, whole, and nothing of the one it came in on");
+}
+
+#[tokio::test]
 async fn a_keyframe_with_no_parameter_sets_gets_them_from_the_hub_and_one_with_them_gets_none() {
     // NVENC with the global header: the IDR comes alone and SPS and PPS stay in the Replay's header.
     let sets = vec![vec![0x67, 1, 2, 3], vec![0x68, 4, 5]];

@@ -133,6 +133,7 @@ pub fn documented() -> Vec<String> {
             crate::transmitter::CAPTURE_GONE,
             crate::transmitter::UPLOAD_WARNING,
             crate::transmitter::ENCODER_WARNING,
+            crate::transmitter::CPU_ENCODER_WARNING,
             crate::transmitter::CPU_WARNING,
             NO_EXCLUSION,
             crate::view::CLOSE_REPLAY,

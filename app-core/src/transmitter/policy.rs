@@ -1,5 +1,5 @@
 //! What the transmitter decides from FFmpeg's output and exit (spec 5).
-use super::{CPU_WARNING, ENCODER_WARNING, UPLOAD_WARNING};
+use super::{CPU_ENCODER_WARNING, CPU_WARNING, ENCODER_WARNING, UPLOAD_WARNING};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -247,7 +247,7 @@ pub fn warnings(audio: &[String], cpu: bool, struggling: Option<Bottleneck>) -> 
     }
     match struggling {
         Some(Bottleneck::Upload) => list.push(UPLOAD_WARNING.into()),
-        Some(Bottleneck::Encoder) => list.push(ENCODER_WARNING.into()),
+        Some(Bottleneck::Encoder) => list.push(if cpu { CPU_ENCODER_WARNING } else { ENCODER_WARNING }.into()),
         None => {}
     }
     list
@@ -620,6 +620,7 @@ mod tests {
         assert_eq!(warnings(&audio, false, None), audio);
         assert_eq!(warnings(&[], true, Some(Bottleneck::Upload)), vec![CPU_WARNING.to_string(), UPLOAD_WARNING.to_string()]);
         assert_eq!(warnings(&[], false, Some(Bottleneck::Encoder)), vec![ENCODER_WARNING.to_string()]);
+        assert_eq!(warnings(&[], true, Some(Bottleneck::Encoder)), vec![CPU_WARNING.to_string(), CPU_ENCODER_WARNING.to_string()], "no GPU to free");
     }
 
     /// `AutoLower` fed one step every 2 s from `t0`: what each step put on air.

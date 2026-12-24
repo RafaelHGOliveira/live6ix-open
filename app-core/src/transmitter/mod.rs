@@ -13,6 +13,8 @@ pub const UPLOAD_WARNING: &str = "Upload can't keep up: frames are being dropped
 pub const CPU_WARNING: &str = "Encoding on the CPU (libopenh264): expect high CPU use.";
 /// A struggling stream while the upload is not waiting (live-diagnostics spec 3.3).
 pub const ENCODER_WARNING: &str = "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU.";
+/// `ENCODER_WARNING` while libopenh264 encodes: the GPU has no part in it.
+pub const CPU_ENCODER_WARNING: &str = "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the CPU.";
 
 pub struct Settings {
     pub ffmpeg: PathBuf,
