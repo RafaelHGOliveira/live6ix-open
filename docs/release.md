@@ -54,7 +54,7 @@ It reads the branch's head, checks the manifest at that commit, and moves the br
 ## What you need
 
 - Windows with the App's Rust toolchain (`cargo build` in `app/`), Node 22 or later, and [GitHub CLI](https://cli.github.com) logged in to an account that can create releases on `RafaelHGOliveira/live6ix-open` (`gh auth login`).
-- PowerShell 7 (`pwsh`), for `scripts/release-window.ps1`.
+- PowerShell 7 (`pwsh`), for the stored passphrase and `scripts/release-window.ps1`.
 - `openssl`, which comes with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`), to make the key.
 - The update key (below), and its passphrase.
 
@@ -78,6 +78,7 @@ node <repo>\scripts\release.mjs public-key --key live6ix-update-key.pem
 - Keep `live6ix-update-key.pem` outside the repo. `.gitignore` drops `*.pem` anyway, but don't rely on that.
 - Never put it, or its passphrase, in a GitHub secret, a CI job, a cloud drive that syncs in the clear, a chat or an email. Nothing in CI reads it, and nothing should.
 - Make two offline backups of the encrypted `.pem`, for example two USB drives kept in different places, and keep the passphrase in your password manager. The file is useless without the passphrase, and the passphrase is useless without the file.
+- To sign without typing it, the passphrase can also be in Windows Credential Manager on the PC that signs, as it is on Rafael's since 2026-12-24: a generic credential named `live6ix-open/update-key`, with the passphrase as its password (Control Panel → Credential Manager → Windows Credentials → **Add a generic credential**; any user name). The cost: every program that runs in that Windows account can read it, and then needs only the `.pem` to sign an update. So a signature still waits for Rafael's word for that release, and nothing but `scripts/release.mjs` reads the credential. Never run `scripts/stored-passphrase.ps1` by hand: it writes the passphrase out. To go back to typing it: `cmdkey /delete:live6ix-open/update-key`. `release.mjs public-key` always asks.
 - The script refuses to sign with a `.pem` that has no passphrase, an empty one, or a second key in it (the dry run's test key aside). To give it one, in the key's folder (after "Making it" too: `genpkey` makes a passphrase much faster to guess, with 2048 iterations instead of 600000):
 
   ```powershell
@@ -130,13 +131,13 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --key <path>\live6ix-update-key.pem
    ```
 
-   The passphrase is asked on a terminal, which an agent doesn't have. An agent runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it, in the background: that opens a window where Rafael types the passphrase, and exits with the script's code once it is done. The passphrase goes nowhere else. The window closes on success; the zip's SHA-256 is in `build\release-<version>\version-windows.json`.
+   An agent runs it only when Rafael says so for that release. The passphrase comes from Windows Credential Manager when it is there and opens the key ("Storing it", above), and nothing is asked. Otherwise it is asked on a terminal, which an agent doesn't have: the script stops with "there is no terminal to ask its passphrase". The agent then runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it, in the background: that opens a window where Rafael types the passphrase, and exits with the script's code once it is done. The passphrase goes nowhere else. The window closes on success; the zip's SHA-256 is in `build\release-<version>\version-windows.json`.
 
    If it stops with "has no passphrase", give the key file one first ("Storing it", above): trying again in the window changes nothing until then.
 
    It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
 
-   It asks for the key's passphrase, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
+   It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.3 or older to close the App and open it again (ADR 0008). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
    Then check that the zip's App runs by itself, with no FFmpeg around. `inventory` opens no window and no port, so an agent can do this:

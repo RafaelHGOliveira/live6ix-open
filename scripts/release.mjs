@@ -22,7 +22,8 @@
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless it holds the App alone, with the hash it was
 //     checked with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
-//     --key, a local PEM file (encrypted: its passphrase is asked on the terminal; UPDATE_KEY's own is
+//     --key, a local PEM file (encrypted: its passphrase comes from Windows Credential Manager,
+//     scripts/stored-passphrase.ps1, or else is asked on the terminal; UPDATE_KEY's own is
 //     refused without one, a dry run's test key isn't). The key's public
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
 //     for the build of a dry run), and the --app exe must hold it, as the hex string update.rs
@@ -188,11 +189,37 @@ const inTheClear = (pem) => (`${pem}`.match(/-----BEGIN [A-Z ]*PRIVATE KEY-----/
   try { return !!createPrivateKey({ key: pem, format: 'pem', passphrase }); } catch { return false; }
 });
 
-// The private key of the local PEM file `path`.
-export async function loadKey(path, ask = askPassphrase) {
+// The passphrase kept in Windows Credential Manager, as bytes, or null (docs/release.md, "Storing it").
+const CREDENTIAL = 'live6ix-open/update-key';
+function storedPassphrase() {
+  if (process.platform !== 'win32') return null;
+  try {
+    const script = join(ROOT, 'scripts', 'stored-passphrase.ps1');
+    const bytes = Buffer.from(execFileSync('pwsh', ['-NoProfile', '-File', script, CREDENTIAL], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }), 'base64');
+    return bytes.length ? bytes : null;
+  } catch {
+    // Nothing of the error goes out: it holds what the script had written.
+    console.error(`couldn't read ${CREDENTIAL} from Windows Credential Manager`);
+    return null;
+  }
+}
+
+// The key `pem` holds, opened with the stored passphrase, or null when that doesn't open it. Windows's own
+// dialog stores text as UTF-16, other programs as UTF-8.
+function openStored(pem, stored) {
+  for (const encoding of stored ? ['utf8', 'utf16le'] : []) {
+    try { return createPrivateKey({ key: pem, format: 'pem', passphrase: stored.toString(encoding) }); } catch { /* not in this encoding */ }
+  }
+  if (stored) console.error(`the passphrase stored as ${CREDENTIAL} doesn't open this key`);
+  return null;
+}
+
+// The private key of the local PEM file `path`. An encrypted one opens with what `stored` gives, or else asks.
+export async function loadKey(path, ask = askPassphrase, stored = () => null) {
   const pem = read(path, '--key');
   const encrypted = pem.includes('ENCRYPTED');
-  const key = createPrivateKey(encrypted ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
+  const key = !encrypted ? createPrivateKey(pem)
+    : openStored(pem, stored()) ?? createPrivateKey({ key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') });
   if (key.asymmetricKeyType !== 'ed25519') throw new Error(`--key is a ${key.asymmetricKeyType} key, not Ed25519`);
   return key;
 }
@@ -281,7 +308,7 @@ const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
 // runs gh, `query` runs it for its output (null: not found); `build` assembles the zip; `head` is the
 // commit checked out here.
-export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, log = console.log, build = assemble, head } = {}) {
+export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, stored = storedPassphrase, log = console.log, build = assemble, head } = {}) {
   if (opts.app && opts.appRun) throw new Error('give --app or --app-run, not both');
   const version = opts.version ?? appVersion();
   if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
@@ -300,7 +327,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   }
 
   // The key first: no download is worth making with a key the App would refuse.
-  const key = await loadKey(opts.key, ask);
+  const key = await loadKey(opts.key, ask, stored);
   const wanted = appPublicKey ?? appKey();
   const have = publicHex(key);
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
