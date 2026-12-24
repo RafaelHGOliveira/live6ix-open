@@ -32,3 +32,28 @@ test('chosenSound: the slider at zero is a mute that keeps the volume, and leavi
   assert.deepEqual(down, s(true, 0.4));
   assert.deepEqual(chosenSound(down, s(false, 0), s(false, 0.2)), s(false, 0.2));
 });
+
+// One `volumechange` per step, as the controls do it; the choice at the end.
+function walk(volumes, kept = s(false, volumes[0])) {
+  let set = s(false, volumes[0]);
+  for (const v of volumes.slice(1)) {
+    const now = s(false, v);
+    kept = chosenSound(kept, set, now) ?? kept;
+    set = now;
+  }
+  return kept;
+}
+
+test('chosenSound: a volume walked down to zero comes back at one that can be heard', () => {
+  const edge = Array.from({ length: 17 }, (_, i) => (16 - i) / 20); // 0.8 to 0 by 0.05
+  assert.deepEqual(walk(edge), s(true, 0.25));
+  const firefox = [1]; // videocontrols.js: volume < 0.1 ? 0 : volume - 0.1
+  while (firefox.at(-1) > 0) firefox.push(firefox.at(-1) < 0.1 ? 0 : firefox.at(-1) - 0.1);
+  assert.ok(firefox.at(-2) > 0 && firefox.at(-2) < 1e-10, 'the step that is almost zero');
+  assert.deepEqual(walk(firefox), s(true, 0.25));
+  assert.deepEqual(walk(firefox.slice(0, -1)), s(true, 0.25), 'stopped at the step that is almost zero');
+});
+
+test('rememberedSound: a stored volume nobody can hear is no choice', () => {
+  assert.deepEqual(rememberedSound('{"muted":false,"volume":1.4e-16}'), s(false, 1));
+});

@@ -337,7 +337,7 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   function putSound(muted) {
     video.muted = muted;
     video.volume = chosen.volume;
-    soundSet = soundNow(); // read back: an iPhone keeps its volume at 1
+    soundSet = soundNow();
   }
   putSound(chosen.muted);
   unmute.hidden = true;
