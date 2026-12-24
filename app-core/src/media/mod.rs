@@ -11,8 +11,9 @@
 //! RTP mode, no bandwidth estimation (ADR 0006): str0m forwards FFmpeg's payloads without
 //! repacketizing, so nothing depends on its H.265 and AV1 packetizers, and sends each packet when
 //! it is written; its pacer, in the spike (#74), held every Viewer at 7 to 8 fps on a 10 Mbps
-//! stream. A Viewer starts at the next keyframe start; its joining, a PLI and a FIR ask FFmpeg for
-//! one (`keyframe`, `Command::Keyframe`), at most one a second, and fewer for a Viewer that keeps asking.
+//! stream. A Viewer starts at the next keyframe start; its joining, a PLI, a FIR and, for a Punched one,
+//! a Restart ask FFmpeg for one (`keyframe`, `Command::Keyframe`), at most one a second, and fewer for a
+//! Viewer that keeps asking.
 //!
 //! Every peer has a host candidate on each LAN address (`Settings::local`); the Mapped or IPv6
 //! path's public address (`Settings::public`) and what STUN saw from this port come as
@@ -54,7 +55,9 @@ pub const UDP_PORT: u16 = 8189;
 pub const MAX_PEERS: usize = 60;
 /// Of those, the Punched path's at most: the 15 Viewers, each with the peer it reconnects from. Its
 /// offers have no per-address limit (`punched::OFFERS`) and one that never connects holds its peer for
-/// `CONNECT_WAIT`, so anyone with the link could otherwise leave the other Paths' Viewers none.
+/// `CONNECT_WAIT`, so anyone with the link could otherwise leave the other Paths' Viewers none. With all
+/// taken, a new offer takes the place of the oldest that hasn't connected, so it can't keep the Punched
+/// path's own Viewers out either.
 pub const MAX_PUNCHED: usize = 30;
 /// A peer that isn't connected by then goes (hole punching or the browser's checks failed).
 pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(30);
@@ -264,7 +267,7 @@ impl Handle {
     }
 
     /// A Punched Viewer's offer, with its data channel and its media: the peer's answer; none
-    /// for an offer it can't take or past `MAX_PUNCHED` or `MAX_PEERS`.
+    /// for an offer it can't take, or with `MAX_PUNCHED` peers connected or `MAX_PEERS` in all.
     pub async fn punch(&self, sdp: String) -> Option<String> {
         let (reply, answer) = oneshot::channel();
         self.cmds.send(Cmd::Punched { sdp, reply }).ok()?;
@@ -277,6 +280,8 @@ pub struct Media {
     handle: Handle,
     /// The IPv4 socket's.
     addr: SocketAddr,
+    /// Whether it has the IPv6 one too.
+    on_ipv6: bool,
     tasks: Vec<JoinHandle<()>>,
     /// Its loop's turns so far: an idle hub must leave it asleep.
     #[cfg(test)]
@@ -298,6 +303,7 @@ impl Media {
         let addr = v4.local_addr()?;
         let port = addr.port();
         let v6 = if settings.loopback { None } else { bind_v6(port, on) };
+        let on_ipv6 = v6.is_some();
         let (cmds, inbox) = mpsc::unbounded_channel();
         let (packets_tx, packets) = mpsc::channel(INGEST_QUEUE);
         let air = Arc::new(Air::default());
@@ -319,6 +325,7 @@ impl Media {
         Ok(Media {
             handle: Handle { cmds },
             addr,
+            on_ipv6,
             tasks: vec![tokio::spawn(supervise(parts))],
             #[cfg(test)]
             turns,
@@ -332,6 +339,11 @@ impl Media {
     /// The UDP port it serves from (`reach::Ports::udp`).
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    /// Whether it serves on IPv6 too: not where the PC has none, or another program has the port there.
+    pub fn on_ipv6(&self) -> bool {
+        self.on_ipv6
     }
 }
 
@@ -489,7 +501,8 @@ impl Engine {
     }
 
     /// The candidates a new peer offers: a host one on each address, the one STUN saw from this
-    /// port and the Path that holds's public address.
+    /// port and the Path that holds's public address. Without the IPv6 socket no IPv6 one, where nothing
+    /// would answer.
     fn candidates(&self) -> Vec<Candidate> {
         let mut all: Vec<Candidate> = self.locals.iter().filter_map(|ip| Candidate::host(SocketAddr::new(*ip, self.port), "udp").ok()).collect();
         if self.settings.loopback {
@@ -506,12 +519,14 @@ impl Engine {
         if let Some(base) = base {
             all.extend(public.into_iter().filter(|p| p.is_ipv4() && *p != base).filter_map(|p| Candidate::server_reflexive(p, base, "udp").ok()));
         }
+        all.retain(|c| c.addr().is_ipv4() || self.sockets.v6.is_some());
         all
     }
 
-    /// A new peer for a Viewer's offer, and its answer; none for an offer it can't take.
+    /// A new peer for a Viewer's offer, and its answer; none for an offer it can't take. Whether there is
+    /// room for it is the caller's.
     fn accept(&mut self, sdp_text: &str, link: Option<Link>) -> Option<(Peer, String)> {
-        if self.peers.len() >= MAX_PEERS || sdp_text.len() > network::MAX_SDP {
+        if sdp_text.len() > network::MAX_SDP {
             return None;
         }
         self.refresh_locals(Instant::now());
@@ -562,6 +577,11 @@ impl Engine {
                 peer.rtc.disconnect();
             }
         }
+        // The new run's first keyframe is over by the time the hub hears its codec, and a peer that stays has
+        // no joining to ask for another: without this it waits out the GOP.
+        if codec.is_some() && self.peers.iter().any(|p| p.viewer() && p.open()) {
+            self.ask_keyframe(Instant::now());
+        }
     }
 
     fn whep(&mut self, sdp_text: &str) -> Result<Session, u16> {
@@ -581,11 +601,17 @@ impl Engine {
 
     fn punch(&mut self, sdp_text: &str) -> Option<String> {
         self.room.as_ref()?;
-        if self.peers.iter().filter(|p| p.viewer()).count() >= MAX_PUNCHED {
+        let full = self.peers.iter().filter(|p| p.viewer()).count() >= MAX_PUNCHED;
+        // The peers are in the order they came: the first is the oldest.
+        let gives_way = self.peers.iter().position(|p| full && p.viewer() && !p.connected());
+        if gives_way.is_none() && (full || self.peers.len() >= MAX_PEERS) {
             return None;
         }
         self.next_key += 1;
         let (peer, answer) = self.accept(sdp_text, Some(Link::new(self.next_key)))?;
+        if let Some(oldest) = gives_way {
+            self.peers.remove(oldest);
+        }
         self.peers.push(peer);
         Some(answer)
     }
