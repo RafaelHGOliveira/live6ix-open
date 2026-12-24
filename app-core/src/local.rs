@@ -64,6 +64,7 @@ pub(crate) const FILES: &[(&str, &[u8])] = &[
     ("og.png", include_bytes!("../../server/public/og.png")),
     ("page.js", include_bytes!("../../server/public/page.js")),
     ("playback.js", include_bytes!("../../server/public/playback.js")),
+    ("player-sound.js", include_bytes!("../../server/public/player-sound.js")),
     ("presence.js", include_bytes!("../../server/public/presence.js")),
     ("rendezvous.js", include_bytes!("../../server/public/rendezvous.js")),
     ("rendezvous.json", include_bytes!("../../server/public/rendezvous.json")),

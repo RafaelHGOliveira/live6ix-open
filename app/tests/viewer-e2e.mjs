@@ -15,6 +15,8 @@
 //   latency on a LAN (no clock is shared with the capture);
 // - a Viewer that can't play sound without a gesture plays muted, and a tap on "Turn on sound"
 //   turns it on;
+// - the volume and the mute that Viewer sets are what its next visit starts with, and the page's own mute
+//   is not kept;
 // - the Host page's count says 2 watching;
 // - a Restart (720p) reconnects the player by itself;
 // - End stream shows the End screen.
@@ -170,16 +172,31 @@ try {
   await muted.goto(watched.href);
   // No trusted input at all (Playwright's fill would be one): the page never gets an activation.
   const joined = Date.now();
-  await muted.evaluate(() => {
+  const pass = () => muted.evaluate(() => {
     document.getElementById('gate-name').value = 'Bia';
     document.getElementById('gate-form').requestSubmit();
   });
+  const sound = () => muted.evaluate(() => {
+    const v = document.querySelector('#stage video');
+    return { muted: v.muted, volume: v.volume, button: !document.getElementById('unmute').hidden, kept: localStorage.getItem('viewer-sound') };
+  });
+  await pass();
   await playing(muted);
   console.log(`Viewer 2 joined mid-stream and played ${Date.now() - joined} ms later`);
-  assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), true, 'plays muted');
+  assert.deepEqual(await sound(), { muted: true, volume: 1, button: true, kept: null }, 'plays muted, which is no choice of the Viewer\'s');
   await muted.click('#unmute');
-  assert.equal(await muted.evaluate(() => document.querySelector('#stage video').muted), false, 'the tap turned the sound on');
+  assert.equal((await sound()).muted, false, 'the tap turned the sound on');
   console.log('Viewer 2: muted autoplay, tap for sound');
+
+  // The next visit starts with the volume and the mute this one leaves.
+  await muted.evaluate(() => { const v = document.querySelector('#stage video'); v.volume = 0.25; v.muted = true; });
+  const kept = JSON.stringify({ muted: true, volume: 0.25 });
+  await muted.waitForFunction((text) => localStorage.getItem('viewer-sound') === text, kept, { timeout: STEP_MS });
+  await muted.reload();
+  await pass();
+  await playing(muted);
+  assert.deepEqual(await sound(), { muted: true, volume: 0.25, button: false, kept }, 'the next visit starts with them');
+  console.log('Viewer 2: the volume and the mute are kept');
 
   await control.now('count', (m) => m.watching === 2, STEP_MS, 'count 2');
   await viewer.waitForFunction(() => document.getElementById('count').textContent === '2', null, { timeout: STEP_MS });

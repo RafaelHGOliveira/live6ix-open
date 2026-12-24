@@ -8,6 +8,7 @@ import { PLAYBACK_EVERY_MS, SLOW_WINDOW_MS, QUALITY_EVERY_MS, readStats, readQua
 import { thumbView } from './thumbnail.js';
 import { whepPath, ICE_SERVERS, keepsWhep, validId, followConnection, UNREACHABLE_TEXT } from './whep.js';
 import { NONE, pinch, pan } from './zoom.js';
+import { SOUND_KEY, rememberedSound, chosenSound } from './player-sound.js';
 import { titleWith, CHAT_TONE_GAP_MS, nameColor } from './chat.js';
 import { chatPanel } from './chat-panel.js';
 import { createHostModel, replayStatus, videoStatus, audioStatus, reachLines, roomGroups, previewAwayMs } from './host-model.js';
@@ -328,7 +329,17 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   const unmute = stage.querySelector('.unmute');
   const stream = new MediaStream();
   video.srcObject = stream; // same <video> and same stream on all reconnections
-  video.muted = false;
+  // The viewer's volume and mute stay in this browser (player-sound.js).
+  let chosen = rememberedSound(null);
+  try { chosen = rememberedSound(localStorage.getItem(SOUND_KEY)); } catch {}
+  const soundNow = () => ({ muted: video.muted, volume: video.volume });
+  let soundSet; // what the page set, or last read: a `volumechange` away from it is the viewer's
+  function putSound(muted) {
+    video.muted = muted;
+    video.volume = chosen.volume;
+    soundSet = soundNow(); // read back: an iPhone keeps its volume at 1
+  }
+  putSound(chosen.muted);
   unmute.hidden = true;
   const unzoom = zoomable(stage, video);
   video.play().catch(() => {}); // still inside the gate's click: enables sound
@@ -405,13 +416,22 @@ function liveView(stage, { name, tab, browser, decodable, chat, onCount, onEnded
   const play = () => {
     video.play().catch((e) => {
       if (e.name !== 'NotAllowedError' || video.muted) return;
-      video.muted = true;
+      putSound(true);
       unmute.hidden = false;
       video.play().catch(() => {});
     });
   };
   unmute.addEventListener('click', () => { video.muted = false; });
-  video.addEventListener('volumechange', () => { if (!video.muted) unmute.hidden = true; }); // unmuted by the native controls or the button
+  video.addEventListener('volumechange', () => {
+    const now = soundNow();
+    const next = chosenSound(chosen, soundSet, now);
+    soundSet = now;
+    if (next) {
+      chosen = next;
+      try { localStorage.setItem(SOUND_KEY, JSON.stringify(next)); } catch {}
+    }
+    if (!video.muted) unmute.hidden = true; // unmuted by the native controls or the button
+  });
   // A live has nothing to pause: the button, a click on the picture, the space bar all play again.
   // Not a stream without tracks (between WHEPs, after the end): it would end and pause again.
   // The system's pause (media keys, AirPods out of the ear on the Mac) never reaches the <video>.
