@@ -648,6 +648,40 @@ async fn a_viewer_over_ipv6_connects_to_the_same_port_and_gets_the_stream() {
     assert_eq!(got.iter().filter(|p| h264.contains(&p.pt)).count(), key_frame(Codec::H264).len() + 2, "the stream, over IPv6");
 }
 
+/// Another program has the hub's port on IPv6 only: the hub serves on IPv4 and offers no IPv6 address,
+/// this PC's or the Path's, and the IPv6 path isn't one to try.
+#[tokio::test]
+async fn with_its_ipv6_port_taken_the_hub_offers_no_ipv6_address_and_the_reach_is_told() {
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        eprintln!("skipped: no IPv6 on this PC");
+        return;
+    }
+    let settings = Settings { port: 0, loopback: false, stun: Vec::new(), local: || vec![IpAddr::V4(Ipv4Addr::LOCALHOST), "2001:db8::10".parse().unwrap()], public: || Some("2001:db8::11".parse().unwrap()) };
+    let (_events, from_session) = mpsc::unbounded_channel();
+    let room = Room::start(from_session, mpsc::unbounded_channel().0);
+    let network = crate::network::Network::start(0, room).await.unwrap();
+    assert!(network.on_ipv6());
+    let free = hub_with(settings.clone(), None);
+    assert!(crate::reach::Ports::of(&network, &free.media).ipv6, "both on IPv6");
+
+    // The port is free on IPv4, or the hub would take another.
+    let (taken, port) = loop {
+        let taken = std::net::UdpSocket::bind("[::1]:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        if std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            break (taken, port);
+        }
+    };
+    let hub = hub_with(Settings { port, ..settings }, None);
+    assert_eq!(hub.media.port(), port);
+    assert!(!crate::reach::Ports::of(&network, &hub.media).ipv6, "the listener is, the hub isn't");
+    let handle = hub.media.handle();
+    handle.on_air(Some(Codec::H264));
+    let answer = handle.offer(Offer::new(Wants::media()).await.sdp).await.expect("an answer").sdp;
+    assert!(answer.contains(&format!("127.0.0.1 {port} typ host")), "{answer}");
+    assert!(!answer.contains("2001:db8::"), "an address nothing answers on: {answer}");
+    drop(taken);
+}
 
 #[tokio::test]
 async fn a_keyframe_with_no_parameter_sets_gets_them_from_the_hub_and_one_with_them_gets_none() {

@@ -118,6 +118,15 @@ impl Peer {
         self.link.is_some()
     }
 
+    pub fn connected(&self) -> bool {
+        self.connected
+    }
+
+    /// Whether media flows to it, as of the last look.
+    pub fn open(&self) -> bool {
+        self.open
+    }
+
     /// The codec on air, or the stream itself, changed: video waits for a keyframe of the new one, which
     /// its requests ask for at once again, and the timelines go on from where they were.
     pub fn restart(&mut self) {

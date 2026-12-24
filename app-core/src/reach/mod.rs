@@ -65,13 +65,19 @@ pub const RETRY: Duration = Duration::from_secs(30);
 
 /// The App's local ports the Paths open to the internet: the network listener (TCP) and the media
 /// hub's UDP port (`media::Media::port`), which also carries the Punched path's peers. `ipv6`:
-/// whether the network listener serves on IPv6 too (`Network::on_ipv6`); without it the IPv6 path
-/// isn't tried, as its link would lead nowhere.
+/// whether both serve on IPv6 too; without the listener the IPv6 path's link would lead nowhere, and
+/// without the hub its Viewers would get the page and never the media, so it isn't tried.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ports {
     pub network: u16,
     pub udp: u16,
     pub ipv6: bool,
+}
+
+impl Ports {
+    pub fn of(network: &crate::network::Network, media: &crate::media::Media) -> Ports {
+        Ports { network: network.port(), udp: media.port(), ipv6: network.on_ipv6() && media.on_ipv6() }
+    }
 }
 
 /// Where the checks go and how long they wait. `new` is the App's; the tests point it at stand-ins.

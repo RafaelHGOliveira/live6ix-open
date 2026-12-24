@@ -43,10 +43,14 @@ pub const SIGNALING: usize = 120;
 pub const SIGNALING_WINDOW: Duration = Duration::from_secs(60);
 /// Bans kept for the Live; the oldest goes first.
 pub const MAX_BANS: usize = 100;
-/// WHEP sessions kept per tab, for a Kick to cut: a page holds one at a time, so a ninth live one
-/// isn't the page, and the oldest is cut (live6ix's removal.js). Tabs kept: the least recent goes.
-const SESSIONS_PER_TAB: usize = 8;
+/// WHEP sessions kept per tab, for a Kick to cut: a page holds one at a time, and the one it left may
+/// still be there when it connects again, so a third means the oldest is over, and it is cut. Tabs kept:
+/// the least recent goes.
+const SESSIONS_PER_TAB: usize = 2;
 const MAX_TABS: usize = 256;
+// All the Viewers of a full Live at their most still leave each other room in the media hub, beside the
+// Punched path's share.
+const _: () = assert!(MAX_VIEWERS * SESSIONS_PER_TAB <= crate::media::MAX_PEERS - crate::media::MAX_PUNCHED);
 /// `hello.browser`, the Browser mark (LIMITS.md).
 const MAX_BROWSER: usize = 64;
 /// Addresses the rate limits remember before they forget the idle ones.
@@ -599,8 +603,9 @@ impl Room {
         self.hub().of_token(token).is_some()
     }
 
-    /// A WHEP session under the tab whose socket has this token, for a Kick; a tab's ninth is cut, and
-    /// those of a tab too many. False when the token admits nobody any more.
+    /// A WHEP session under the tab whose socket has this token, for a Kick; past
+    /// `SESSIONS_PER_TAB` the tab's oldest is cut, and those of a tab too many. False when the token
+    /// admits nobody any more.
     fn record_session(&self, token: &str, session: String) -> bool {
         let mut hub = self.hub();
         let Some((socket, declared)) = hub.of_token(token) else { return false };

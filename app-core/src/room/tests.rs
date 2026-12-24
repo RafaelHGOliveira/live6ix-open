@@ -462,14 +462,16 @@ async fn whep_takes_the_token_of_a_viewer_past_the_name_gate_and_a_kick_takes_it
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_tab_s_ninth_session_cuts_its_oldest() {
+async fn a_tab_s_third_session_cuts_its_oldest_and_no_other_tab_s() {
     let mut live = Live::new();
-    let ana = live.gated("ana");
-    for n in 0..=SESSIONS_PER_TAB {
-        assert!(live.cut().await.is_empty(), "{n}");
-        assert!(ana.watches(&format!("s{n}")).await.is_ok());
+    let (ana, bia) = (live.gated("ana"), live.gated("bia"));
+    assert!(bia.watches("bia's").await.is_ok());
+    for session in ["s1", "s2"] {
+        assert!(ana.watches(session).await.is_ok());
+        assert!(live.cut().await.is_empty(), "{session}: the page's, and the one it is leaving");
     }
-    assert_eq!(live.cut().await, ["s0"]);
+    assert!(ana.watches("s3").await.is_ok());
+    assert_eq!(live.cut().await, ["s1"]);
 }
 
 #[tokio::test(start_paused = true)]

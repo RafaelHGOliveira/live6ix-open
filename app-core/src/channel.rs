@@ -467,8 +467,10 @@ mod tests {
         let last = vids.last().unwrap().ts;
         handle.on_air(None);
         tokio::time::sleep(Duration::from_millis(900)).await;
+        while live.commands.try_recv().is_ok() {}
         handle.on_air(Some(Codec::H264));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The new run's first keyframe went before the hub knew its codec: another is asked for.
+        live.command(|c| matches!(c, Command::Keyframe)).await;
         let (mut video, mut audio) = (Ffmpeg::video(live.ffmpeg, 0x7000_0000), Ffmpeg::audio(live.ffmpeg, 0x4000_0000));
         live.play(&mut video, &mut audio, 0, 2, false).await;
         live.play(&mut video, &mut audio, 66, 1, true).await;
@@ -629,17 +631,22 @@ mod tests {
     }
 
     /// Offers that never connect fill the Punched path's share of the hub's peers and no more: the
-    /// Viewers of the other Paths still get in, up to `MAX_PEERS`.
+    /// Viewers of the other Paths still get in, up to `MAX_PEERS`, and so does a Punched one, in the place
+    /// of the oldest that never connected and never in that of a Viewer who did.
     #[tokio::test]
-    async fn punched_offers_that_never_connect_leave_the_other_paths_their_peers() {
+    async fn punched_offers_that_never_connect_keep_nobody_out() {
         let live = live().await;
         let handle = live.media.handle();
         handle.on_air(Some(Codec::H264));
+        let (mut before, _) = live.viewer("8f14e45f-5555-467f-a8f8-1ad2ab1d2e4c").await;
         let punched = ViewerOffer::new(Wants::both()).await.sdp;
-        for n in 1..=MAX_PUNCHED {
-            assert!(handle.punch(punched.clone()).await.is_some(), "Punched peer {n}");
+        for n in 1..=MAX_PUNCHED * 2 {
+            assert!(handle.punch(punched.clone()).await.is_some(), "Punched offer {n}");
         }
-        assert_eq!(handle.punch(punched).await, None, "its share is taken");
+        assert_eq!(handle.punch("not an sdp".into()).await, None, "which takes no place");
+        let (_after, _) = live.viewer("8f14e45f-6666-467f-a8f8-1ad2ab1d2e4c").await;
+        before.send(&fixture("capabilities"));
+        before.until(|m| m["type"] == "count" && m["watching"] == 1).await;
         let whep = ViewerOffer::new(Wants::media()).await.sdp;
         for n in 1..=MAX_PEERS - MAX_PUNCHED {
             assert!(handle.offer(whep.clone()).await.is_ok(), "WHEP peer {n}");
