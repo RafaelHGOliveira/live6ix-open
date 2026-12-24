@@ -22,7 +22,8 @@
 //  4. Assembles the Release zip with scripts/release-zip.mjs.
 //  5. Reads the zip back and refuses to sign unless it holds the App alone, with the hash it was
 //     checked with, then signs the Update manifest, version-windows.json, with the Ed25519 private key of
-//     --key, a local PEM file (encrypted: its passphrase is asked on the terminal; UPDATE_KEY's own is
+//     --key, a local PEM file (encrypted: its passphrase comes from Windows Credential Manager,
+//     scripts/stored-passphrase.ps1, or else is asked on the terminal; UPDATE_KEY's own is
 //     refused without one, a dry run's test key isn't). The key's public
 //     half must be the App's UPDATE_KEY (app-core/src/update.rs, or LIVE6IX_UPDATE_KEY when set, as
 //     for the build of a dry run), and the --app exe must hold it, as the hex string update.rs
@@ -158,6 +159,8 @@ export function exeVersions(bytes) {
   }
   return [...found];
 }
+// The execution levels an exe's manifest asks Windows for (app/build.rs's ELEVATED in a release build).
+const exeLevels = (bytes) => [...new Set([...bytes.toString('latin1').matchAll(/<requestedExecutionLevel\s+level=["'](\w+)["']/g)].map((m) => m[1]))];
 // The hash a `sha256sum` line (or a bare hash) gives.
 const pinned = (text) => text.trim().split(/\s+/)[0].toLowerCase();
 
@@ -188,11 +191,37 @@ const inTheClear = (pem) => (`${pem}`.match(/-----BEGIN [A-Z ]*PRIVATE KEY-----/
   try { return !!createPrivateKey({ key: pem, format: 'pem', passphrase }); } catch { return false; }
 });
 
-// The private key of the local PEM file `path`.
-export async function loadKey(path, ask = askPassphrase) {
+// The passphrase kept in Windows Credential Manager, as bytes, or null (docs/release.md, "Storing it").
+const CREDENTIAL = 'live6ix-open/update-key';
+function storedPassphrase() {
+  if (process.platform !== 'win32') return null;
+  try {
+    const script = join(ROOT, 'scripts', 'stored-passphrase.ps1');
+    const bytes = Buffer.from(execFileSync('pwsh', ['-NoProfile', '-File', script, CREDENTIAL], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }), 'base64');
+    return bytes.length ? bytes : null;
+  } catch {
+    // Nothing of the error goes out: it holds what the script had written.
+    console.error(`couldn't read ${CREDENTIAL} from Windows Credential Manager`);
+    return null;
+  }
+}
+
+// The key `pem` holds, opened with the stored passphrase, or null when that doesn't open it. Windows's own
+// dialog stores text as UTF-16, other programs as UTF-8.
+function openStored(pem, stored) {
+  for (const encoding of stored ? ['utf8', 'utf16le'] : []) {
+    try { return createPrivateKey({ key: pem, format: 'pem', passphrase: stored.toString(encoding) }); } catch { /* not in this encoding */ }
+  }
+  if (stored) console.error(`the passphrase stored as ${CREDENTIAL} doesn't open this key`);
+  return null;
+}
+
+// The private key of the local PEM file `path`. An encrypted one opens with what `stored` gives, or else asks.
+export async function loadKey(path, ask = askPassphrase, stored = () => null) {
   const pem = read(path, '--key');
   const encrypted = pem.includes('ENCRYPTED');
-  const key = createPrivateKey(encrypted ? { key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') } : pem);
+  const key = !encrypted ? createPrivateKey(pem)
+    : openStored(pem, stored()) ?? createPrivateKey({ key: pem, format: 'pem', passphrase: await ask('Passphrase of the update key: ') });
   if (key.asymmetricKeyType !== 'ed25519') throw new Error(`--key is a ${key.asymmetricKeyType} key, not Ed25519`);
   return key;
 }
@@ -281,7 +310,7 @@ const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
 // runs gh, `query` runs it for its output (null: not found); `build` assembles the zip; `head` is the
 // commit checked out here.
-export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, log = console.log, build = assemble, head } = {}) {
+export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, stored = storedPassphrase, log = console.log, build = assemble, head } = {}) {
   if (opts.app && opts.appRun) throw new Error('give --app or --app-run, not both');
   const version = opts.version ?? appVersion();
   if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
@@ -300,7 +329,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   }
 
   // The key first: no download is worth making with a key the App would refuse.
-  const key = await loadKey(opts.key, ask);
+  const key = await loadKey(opts.key, ask, stored);
   const wanted = appPublicKey ?? appKey();
   const have = publicHex(key);
   if (have !== wanted) throw new Error(`the key's public half is ${have}, but the App verifies with ${wanted} (UPDATE_KEY, or LIVE6IX_UPDATE_KEY for a dry run): not signing`);
@@ -321,6 +350,8 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   // take the same update again at every launch.
   const built = exeVersions(app);
   if (built.length !== 1 || built[0] !== version) throw new Error(`${opts.app} says it is version ${built.join(' and ') || '(none)'}, not ${version}: build it again after the version bump (docs/release.md, step 3): not signing`);
+  const levels = exeLevels(app);
+  if (levels.length !== 1 || levels[0] !== 'requireAdministrator') throw new Error(`${opts.app} asks Windows for ${levels.join(' and ') || 'no execution level'}, not requireAdministrator (ADR 0009): build it in release (docs/release.md, step 3): not signing`);
 
   // 2. Fetch.
   let { ffmpegExe, ffmpegSource } = opts;
@@ -361,11 +392,11 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
 
   // 6. Upload: the source first (the notes point at it), then the zip. The manifest waits for announce.
   // The zip holds the App alone, so these notes are where its licenses and FFmpeg's source are named beside
-  // the download (docs/release.md); the App unpacks its own copies. The line about 0.8.3 is ADR 0008's, and
-  // stays in every release: an App that old can update straight to any of them.
+  // the download (docs/release.md); the App unpacks its own copies. The line about 0.8.4 is ADR 0009's, and
+  // stays in every release: that App can update straight to any of them.
   const notes = join(work, 'notes.md');
   const doc = (name, text) => `[${text}](https://github.com/${REPO}/blob/${tag}/${name})`;
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway).\n\n**Updating from 0.8.3 or older with the App's Update button:** once the new version opens, close Live6ix and open it again. Until then it still runs as administrator, which it no longer needs.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway), then asks whether to let it make changes to your device (Yes): Live6ix runs as administrator, for priority on the GPU while a game uses it.\n\n**Updating from 0.8.4 with the App's Update button:** it ends in "couldn't restart", because 0.8.4 ran without administrator rights. The new version is already in place: close Live6ix and open it again.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   // The commit goes on the release only when GitHub attested it: `publish` takes it from there. An --app exe
   // could come from any checkout, whatever HEAD is now.
   const target = opts.appRun ? ['--target', head] : [];
