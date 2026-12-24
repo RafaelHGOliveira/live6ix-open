@@ -146,7 +146,7 @@ pub fn video_flags(encoder: &str, codec: Codec, fps: u32, kbps: u32, latency: bo
         "qsv" => &["-preset", "veryfast"],
         // libopenh264 has no lookahead (no `-delay`, no preset): its default rate control is `quality`,
         // which ignores the bitrate, so ask for `bitrate`. It encodes each slice on a thread of its own, and
-        // one slice is FFmpeg's default: four gave 3 times the frame rate at 1080p60, eight no more (issue #86).
+        // one slice is FFmpeg's default: on a synthetic 1080p60 picture four gave 3 times the frame rate, eight no more (issue #86).
         _ => &["-rc_mode", "bitrate", "-slices", "4"],
     };
     let held: &[&str] = match (vendor(encoder), latency) {
