@@ -53,7 +53,7 @@ function setup({ encrypted = true } = {}) {
   const calls = [];
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
-  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, ask: async () => 'test passphrase', log: () => {} };
+  const env = { pins: { ffmpeg: sha256(ffmpeg), source: sha256(source) }, appPublicKey: publicHex(privateKey), shippedKey: publicHex(privateKey), exec: (args) => calls.push(args), query, ask: async () => 'test passphrase', stored: () => null, log: () => {} };
   return { dir, opts, env, calls, asked, source, privateKey, app, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -691,6 +691,22 @@ test('--app-run signs the exe of that run only once GitHub attests this commit o
     await assert.rejects(release({ ...opts, appRun: '42' }, env), /--app or --app-run, not both/);
     const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'app-windows.yml'), 'utf8');
     assert.ok(workflow.includes('name: live6ix-open-exe') && workflow.includes("github.ref == 'refs/heads/main'"), dir);
+  } finally {
+    done();
+  }
+});
+
+test('a stored passphrase that opens the key signs without asking; one that doesn\'t is asked for', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const asked = [];
+    const ask = async () => { asked.push(1); return 'test passphrase'; };
+    for (const [stored, times] of [['utf8', 0], ['utf16le', 0]].map(([e, n]) => [Buffer.from('test passphrase', e), n]).concat([[Buffer.from('another'), 1]])) {
+      asked.length = 0;
+      const out = await release(opts, { ...env, ask, stored: () => stored });
+      assert.equal(asked.length, times);
+      assert.ok(manifestVerifies(readFileSync(out.manifest, 'utf8'), env.appPublicKey));
+    }
   } finally {
     done();
   }
