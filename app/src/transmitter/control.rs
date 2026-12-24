@@ -29,14 +29,14 @@ enum Command {
     Keyframe,
 }
 
-/// The next answer line. With `for_bitrate`, a keyframe's answer that came after its wait is skipped:
-/// only the lines no bitrate answer can be (`ok keyframe`, and `error unknown command`, the build
-/// before the command; a bitrate's own `error out of range` and `error encoder` are the bitrate's).
-/// None: the channel closed; Err: no answer in `wait`.
-async fn answer(lines: &mut Lines<BufReader<OwnedReadHalf>>, wait: Duration, for_bitrate: bool) -> Result<Option<String>, ()> {
+/// The next answer line, past those of the `late` keyframes, whose wait ended without one: FFmpeg takes
+/// one command after the other, so a line that answers a keyframe (`ok keyframe`, `error encoder`, or
+/// `error unknown command`, the build before the command) is theirs first, and no refused bitrate to
+/// Restart for. None: the channel closed; Err: no answer in `wait`.
+async fn answer(lines: &mut Lines<BufReader<OwnedReadHalf>>, wait: Duration, late: &mut usize) -> Result<Option<String>, ()> {
     loop {
         match timeout(wait, lines.next_line()).await {
-            Ok(Ok(Some(line))) if for_bitrate && (line.starts_with("ok keyframe") || line == "error unknown command") => {}
+            Ok(Ok(Some(line))) if *late > 0 && matches!(line.as_str(), "ok keyframe" | "error encoder" | "error unknown command") => *late -= 1,
             Ok(Ok(line)) => return Ok(line),
             Ok(Err(_)) => return Ok(None),
             Err(_) => return Err(()),
@@ -79,7 +79,7 @@ pub async fn serve(listener: TcpListener, mut bitrate: watch::Receiver<u32>, mut
     drop(listener);
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    let (mut keyframe_ok, mut silent) = (true, 0usize);
+    let (mut keyframe_ok, mut silent, mut late) = (true, 0usize, 0usize);
     loop {
         let command = if std::mem::take(&mut waiting) {
             Command::Bitrate
@@ -95,7 +95,7 @@ pub async fn serve(listener: TcpListener, mut bitrate: watch::Receiver<u32>, mut
                 if write.write_all(format!("bitrate {kbps}\n").as_bytes()).await.is_err() {
                     return;
                 }
-                match answer(&mut lines, wait, true).await {
+                match answer(&mut lines, wait, &mut late).await {
                     Ok(Some(line)) if line == format!("ok bitrate {kbps}") => {
                         let _ = status.send(Status::Bitrate(kbps));
                     }
@@ -112,12 +112,14 @@ pub async fn serve(listener: TcpListener, mut bitrate: watch::Receiver<u32>, mut
                 if write.write_all(b"keyframe\n").await.is_err() {
                     return;
                 }
-                match answer(&mut lines, KEYFRAME_WAIT.min(wait), false).await {
+                // Any answer says whether FFmpeg makes keyframes, a late one's too: then this one's is late.
+                match answer(&mut lines, KEYFRAME_WAIT.min(wait), &mut 0).await {
                     Ok(Some(line)) if line.starts_with("error") => keyframe_ok = false,
                     Ok(Some(_)) => silent = 0,
                     Ok(None) => return,
                     // Its answer may still come: a bitrate's wait skips it.
                     Err(()) => {
+                        late += 1;
                         silent += 1;
                         keyframe_ok = silent < SILENT_LIMIT;
                     }
@@ -310,6 +312,26 @@ mod tests {
         assert_eq!(command(&mut ffmpeg).await, "bitrate 6000\n");
         ffmpeg.get_mut().write_all(b"ok bitrate 6000\n").await.unwrap();
         assert!(matches!(statuses.recv().await, Some(Status::Bitrate(6000))), "the late `error` was the keyframe's");
+    }
+
+    /// `error encoder` answers both commands: with a keyframe still to be answered it is the keyframe's, and
+    /// only the next one is the bitrate's.
+    #[tokio::test]
+    async fn a_late_error_encoder_is_the_keyframe_s_and_the_bitrate_s_own_still_fails() {
+        let (bitrate, keyframes, mut statuses, mut ffmpeg, _task) = channel().await;
+        ask(&keyframes);
+        assert_eq!(command(&mut ffmpeg).await, "keyframe\n");
+        tokio::time::sleep(KEYFRAME_WAIT.min(TEST_WAIT) + Duration::from_millis(100)).await;
+        bitrate.send_replace(6000);
+        assert_eq!(command(&mut ffmpeg).await, "bitrate 6000\n");
+        ffmpeg.get_mut().write_all(b"error encoder\nok bitrate 6000\n").await.unwrap();
+        let taken = statuses.recv().await;
+        assert!(matches!(taken, Some(Status::Bitrate(6000))), "no Restart: {taken:?}");
+        bitrate.send_replace(7000);
+        assert_eq!(command(&mut ffmpeg).await, "bitrate 7000\n");
+        ffmpeg.get_mut().write_all(b"error encoder\n").await.unwrap();
+        let failed = statuses.recv().await;
+        assert!(matches!(failed, Some(Status::BitrateFailed(ref e)) if e == "error encoder"), "{failed:?}");
     }
 
     /// A keyframe left without an answer must not make a bitrate's own `error` look like its answer.
