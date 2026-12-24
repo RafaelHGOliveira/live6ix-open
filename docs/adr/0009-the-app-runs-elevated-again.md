@@ -9,6 +9,6 @@ What it costs is what ADR 0008 said, and it is accepted:
 - The process that answers HTTP, WebSocket, SDP, STUN, DTLS and SCTP from anyone who finds its ports is an administrator's. A bug in one of those parsers would hand over the PC, not only the user's account.
 - `ffmpeg.exe` runs as administrator from a folder any program of the user can write to. The App checks its hash when it opens, not at each run.
 - An unsigned exe that asks for administrator rights looks worse to an antivirus.
-- **The update from 0.8.4 can't restart the App.** An unelevated App can't start an exe that requires administrator rights (error 740), so 0.8.4 swaps the exe, says "Updated to … but couldn't restart (…). Open the app again." and stays open on the old version. Opening the App again finishes the update. It happens once: every other version, before or after, is elevated already. The release's notes say so.
+- **The update from 0.8.4 can't restart the App.** An unelevated App can't start an exe that requires administrator rights (error 740), so 0.8.4 swaps the exe, says "Updated to … but couldn't restart (…). Open the app again." and stays open on the old version. Closing it and opening it again finishes the update. It happens once: every other version, before or after, is elevated already. The release's notes say so.
 
 The same heavy game measured with and without elevation would reopen this. The first alternative then is a small elevated helper that only sets the GPU class.
