@@ -127,12 +127,12 @@ mod tests {
     const RTP_TEE: &str = "[f=rtp:select=v:rtpflags=skip_rtcp]rtp://127.0.0.1:50123?pkt_size=1100&localaddr=127.0.0.1|[f=rtp:select=a:rtpflags=skip_rtcp]rtp://127.0.0.1:50127?pkt_size=1100&localaddr=127.0.0.1";
 
     fn config(source: Source, resolution: u32, fps: u32, kbps: u32) -> StreamConfig {
-        StreamConfig { source, codec: CodecChoice::Auto, resolution, fps, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
+        StreamConfig { source, codec: CodecChoice::Auto, encode_on: Default::default(), resolution, fps, bitrate_kbps: kbps, bitrate_from_table: false, lower_bitrate: true, microphone: false, microphone_device: None, exclusions: vec![], advanced: None, replay: false, replay_minutes: 5, replay_hotkey: crate::hotkey::DEFAULT.into(), transmit: true }
     }
 
     #[test]
     fn the_stream_goes_as_two_rtp_outputs_of_one_encode_and_replay_adds_rb1s_slave() {
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let mut target = Target { stream: Some(Rtp { video: 50123, audio: 50127 }), control: 50124, replay: None };
         let off = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &e, &target, 1, Chain::READBACK, None);
         assert_eq!(off[off.len() - 3..off.len() - 1], ["-f", "tee"]);
@@ -146,14 +146,14 @@ mod tests {
             &format!(r"{RTP_TEE}|[f=matroska:live=1:onfail=ignore:use_fifo=1:fifo_options=drop_pkts_on_overflow=1\\:queue_size=2048]tcp://127.0.0.1:50125"),
             "the Replay slave rides the same encode; the headers it takes out of the keyframes come from its header"
         );
-        let av1 = Encoder { codec: Codec::Av1, encoder: "av1_nvenc".into(), reconfigures: false };
+        let av1 = Encoder { codec: Codec::Av1, encoder: "av1_nvenc".into(), reconfigures: false, cpu: false };
         let on = args(&config(Source::Monitor { index: 0 }, 1080, 60, 8000), &av1, &target, 1, Chain::READBACK, None);
         assert!(on.contains(&"experimental".to_string()), "FFmpeg only packetizes AV1 with it");
     }
 
     #[test]
     fn replay_only_has_the_pipe_and_no_rtp() {
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let target = Target { stream: None, control: 50124, replay: Some(50125) };
         let only = StreamConfig { replay: true, transmit: false, ..config(Source::Monitor { index: 0 }, 1080, 60, 8000) };
         let a = args(&only, &e, &target, 1, Chain::READBACK, None);
@@ -181,7 +181,7 @@ mod tests {
             for (resolution, (w, h)) in [(1440, (2560, 1440)), (1080, (1920, 1080)), (720, (1280, 720))] {
                 for fps in [120, 60, 30] {
                     for source in &sources {
-                        let e = Encoder { codec, encoder: name.into(), reconfigures: false };
+                        let e = Encoder { codec, encoder: name.into(), reconfigures: false, cpu: false };
                         let a = args(&config(source.clone(), resolution, fps, 7500), &e, &target, 1_759_960_000_000_000, Chain::READBACK, None);
                         let filter = after(&a, "-filter_complex");
                         assert!(filter.starts_with(&format!("gfxcapture={}:", selector(source))), "{filter}");
@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_window_streams_in_its_own_shape() {
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let a = args(&config(Source::Window { id: "0x10".into() }, 1080, 60, 10000), &e, &target, 1_759_960_000_000_000, Chain::READBACK, Some((1000, 1000)));
         assert!(after(&a, "-filter_complex").contains("width=1080:height=1080"), "{a:?}");
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_audio_moves_d_earlier_after_its_input_and_the_latch_takes_this_runs_t0() {
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 10000), &e, &target, 42_000_000, Chain::READBACK, None);
         let af = a.iter().position(|x| x == "-af").unwrap();
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn the_hosts_advanced_section_reaches_the_flags() {
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
         let mut c = config(Source::Monitor { index: 0 }, 1080, 60, 10000);
         c.advanced = Some(Advanced { preset: "p6".into(), tune: "ull".into(), spatial_aq: true, multipass: "qres".into(), keyframe_sec: 4 });
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn an_encoder_without_latency_flags_streams_without_them() {
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
-        let e = Encoder { codec: Codec::H264, encoder: "h264_qsv".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_qsv".into(), reconfigures: false, cpu: false };
         let a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 10000), &e, &target, 1_759_960_000_000_000, Chain::WITHOUT_LATENCY, None);
         assert!(!a.contains(&"-async_depth".to_string()), "{a:?}");
         let with = args(&config(Source::Monitor { index: 0 }, 1080, 60, 10000), &e, &target, 1_759_960_000_000_000, Chain::READBACK, None);
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn amf_straight_from_the_gpu_has_no_readback_and_textures_it_can_bind() {
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: 1, replay: None };
-        let e = Encoder { codec: Codec::Av1, encoder: "av1_amf".into(), reconfigures: true };
+        let e = Encoder { codec: Codec::Av1, encoder: "av1_amf".into(), reconfigures: true, cpu: false };
         let with = |chain| args(&config(Source::Monitor { index: 0 }, 1080, 60, 7000), &e, &target, 1, chain, None);
         let (direct, readback) = (with(Chain::DIRECT), with(Chain::READBACK));
         assert_eq!(after(&direct, "-init_hw_device"), "d3d11va=d3d:,SHADER=1");
@@ -310,7 +310,7 @@ mod tests {
         let t0 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros() as i64;
         let control = control_listener();
         let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control: control.local_addr().unwrap().port(), replay: None };
-        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false };
+        let e = Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: false, cpu: false };
         let mut a = args(&config(Source::Window { id: window }, 1080, 60, 6000), &e, &target, t0, Chain::READBACK, None);
         let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee").unwrap();
         a.truncate(rtsp);
@@ -454,7 +454,7 @@ mod tests {
         let control = listener.local_addr().unwrap().port();
         for c in crate::encoders::CANDIDATES.iter() {
             let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control, replay: None };
-            let e = Encoder { codec: c.codec, encoder: c.encoder.into(), reconfigures: false };
+            let e = Encoder { codec: c.codec, encoder: c.encoder.into(), reconfigures: false, cpu: false };
             let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), Chain::READBACK, None);
             let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee").unwrap();
             a.truncate(rtsp);
@@ -484,7 +484,7 @@ mod tests {
                     control,
                     replay: replay.then(|| pipe.local_addr().unwrap().port()),
                 };
-                let e = Encoder { codec, encoder: encoder.into(), reconfigures: false };
+                let e = Encoder { codec, encoder: encoder.into(), reconfigures: false, cpu: false };
                 let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), Chain::READBACK, None);
                 let at = a.iter().position(|x| x == "-flags").or_else(|| a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee")).unwrap();
                 a.insert(at, "3".into());

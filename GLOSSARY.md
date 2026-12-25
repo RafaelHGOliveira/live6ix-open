@@ -48,7 +48,7 @@ The media on air between Start (or Resume) and Pause; Pause keeps the Live and i
 What the Stream carries while it runs (Effective codec, bitrate, sound) and how a change lands: on the air, as a Reconfigure, or through a Restart. The App decides it, never the page.
 
 **Restart**:
-FFmpeg stopping and starting again inside one Live (codec, resolution, fps or Source change); Viewers reconnect on their own.
+FFmpeg stopping and starting again inside one Live (codec, Encode on, resolution, fps or Source change, and a bitrate change on an encoder that can't Reconfigure, the CPU's); Viewers reconnect on their own.
 
 **Reconfigure**:
 Changing the bitrate inside the running FFmpeg with no Restart.
@@ -81,7 +81,11 @@ Ending the Live and quitting the App, so Viewers see the End screen rather than 
 
 ### Codecs
 
-**Auto**, **Effective codec**, **Approved encoder**, **Declared codecs**, **Audience**, **Codec advice**, **Bitrate from table**: as in live6ix. Auto picks AV1, then H.265, then H.264 from what the GPU passed and what every Viewer's browser declares.
+**Auto**, **Effective codec**, **Approved encoder**, **Declared codecs**, **Audience**, **Codec advice**, **Bitrate from table**: as in live6ix. Auto picks AV1, then H.265, then H.264 from what the encoders of the side in use (**Encode on**) passed and what every Viewer's browser declares. A Bitrate from table follows the Effective codec whatever the choice was.
+
+**Encode on**:
+The Broadcaster's choice of GPU (the default) or CPU for the encode; capture and scaling stay on the GPU. The side in use is the chosen one when it has an Approved encoder, else the other. On the CPU the Stream is H.264, made by OpenH264, which can't Reconfigure, so there is no Auto-lower; the codec chosen before is kept for the GPU. Changing it on air is a Restart.
+_Avoid_: hardware/software toggle, CPU mode
 
 ### Reach
 

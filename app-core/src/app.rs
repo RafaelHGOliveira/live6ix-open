@@ -170,7 +170,8 @@ impl<P: Platform> App<'_, P> {
             let _ = self.events.send(control::Event::State(state));
         }
         let on_air = self.stream.codec().filter(|_| self.reported_state() == StreamState::Streaming);
-        let mut count = room::host_count(&self.room, &crate::bitrate::inventory_codecs(&self.inventory), on_air);
+        let made = crate::bitrate::codecs_in_use(&self.inventory, self.on_air.config().encode_on);
+        let mut count = room::host_count(&self.room, &made, on_air);
         let mut viewers = room::viewers(&self.room);
         // The Freeze cause of each Viewer and the Broadcaster's side (issue #28).
         self.follow_air();
@@ -2121,6 +2122,36 @@ mod tests {
         s.inventory.windows.clear();
         s.publish();
         assert!(matches!(events.try_recv(), Ok(control::Event::Inventory(i)) if i.windows.is_empty()));
+    }
+
+    /// Encode on (issue #135), at the session: one Restart, on the CPU's encoder, and an advice that names
+    /// nobody for a codec the CPU doesn't make.
+    #[tokio::test]
+    async fn on_the_cpu_the_advice_names_nobody_as_holding_a_better_codec_back() {
+        let env = env("encode-on");
+        let (mut s, mut events) = session_with_events(&env);
+        let ana = room::Declared { tab: "a".into(), name: "Ana".into(), codecs: vec![Codec::H264], whep_failed: false, network_failure: false, path_failure: false, watching: true };
+        let mut advice = |s: &mut App<'_, TestPlatform>| {
+            s.publish();
+            let mut last = None;
+            while let Ok(event) = events.try_recv() {
+                if let control::Event::Count(count) = event {
+                    last = Some(count.advice);
+                }
+            }
+            last.expect("a new count")
+        };
+        s.command(Command::Room(vec![ana])).await;
+        s.command(Command::Start).await;
+        s.on_status(Status::Streaming(Codec::H264));
+        assert_eq!(advice(&mut s).blocked.iter().map(|b| b.codec).collect::<Vec<_>>(), [Codec::Av1, Codec::H265], "the GPU makes them");
+
+        s.command(Command::Configure(StreamConfig { encode_on: crate::protocol::EncodeOn::Cpu, ..s.on_air.config().clone() })).await;
+        assert_eq!((s.stream.state(), s.job.stops.load(Ordering::Relaxed)), (StreamState::Restarting, 1), "one Restart");
+        s.on_status(Status::Streaming(Codec::H264));
+        let on_cpu = advice(&mut s);
+        assert_eq!((on_cpu.blocked, on_cpu.best_common), (vec![], Some(Codec::H264)));
+        s.stop_stream().await;
     }
 
     #[tokio::test]

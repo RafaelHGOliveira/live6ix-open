@@ -7,8 +7,9 @@
     { "codec": "av1", "encoder": "av1_nvenc", "reconfigures": true },
     { "codec": "h265", "encoder": "hevc_nvenc", "reconfigures": true },
     { "codec": "h264", "encoder": "h264_nvenc", "reconfigures": true },
-    { "codec": "h264", "encoder": "libopenh264" }
+    { "codec": "h264", "encoder": "libopenh264", "cpu": true }
   ],
+  "encodeOn": true,
   "microphone": true,
   "microphones": [{ "id": "{0.0.1.00000000}.{b3f8fa53-0004-438e-9003-51a46e139bfc}", "name": "Headset Microphone (HyperX Cloud II)" }],
   "processLoopback": true,

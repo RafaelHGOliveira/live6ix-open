@@ -466,7 +466,8 @@ pub async fn probe_all(absent: HashSet<&'static str>, mut probe: impl AsyncFnMut
             false
         };
         if ok {
-            approved.push(Encoder { codec: candidate.codec, encoder: candidate.encoder.to_string(), reconfigures: crate::encoders::reconfigures(candidate.encoder) });
+            let cpu = crate::encoders::vendor(candidate.encoder) == "cpu";
+            approved.push(Encoder { codec: candidate.codec, encoder: candidate.encoder.to_string(), reconfigures: crate::encoders::reconfigures(candidate.encoder), cpu });
         } else if candidate.codec == Codec::H264 {
             failed.insert(crate::encoders::vendor(candidate.encoder));
         }
@@ -483,7 +484,7 @@ pub async fn collect(ffmpeg: &Path, job: &Job) -> Inventory {
         eprintln!("encoders: AMF straight from the GPU: {}", if direct.is_empty() { "none".into() } else { direct.join(", ") });
     }
     crate::encoders::set_direct(direct);
-    Inventory { monitors: l.monitors, windows: l.windows, apps: l.apps, encoders, microphone: l.microphone, process_loopback: l.process_loopback, microphones: l.microphones, quit: None, replay: None }
+    Inventory { monitors: l.monitors, windows: l.windows, apps: l.apps, encoders, microphone: l.microphone, process_loopback: l.process_loopback, microphones: l.microphones, quit: None, replay: None, encode_on: Some(true) }
 }
 
 /// "Refresh lists": monitors, windows and apps again; encoders stay (probing competes with the stream for the GPU).
@@ -499,6 +500,7 @@ pub async fn refresh(previous: &Inventory) -> Inventory {
         microphones: l.microphones.or_else(|| previous.microphones.clone()),
         quit: previous.quit,
         replay: previous.replay,
+        encode_on: previous.encode_on,
     }
 }
 
@@ -747,6 +749,14 @@ mod tests {
         let (approved, _, calls) = probes_absent(absent_vendors(&[0x10DE]), |e, _| if e == "libopenh264" || e.ends_with("_nvenc") { Probe::Passed } else { Probe::Failed }).await;
         assert_eq!(approved, vec!["h264_nvenc", "hevc_nvenc", "av1_nvenc", "libopenh264"]);
         assert!(!calls.iter().any(|(e, _)| e.ends_with("_amf") || e.ends_with("_qsv")), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn only_libopenh264_is_marked_as_the_cpu_s_and_it_doesnt_reconfigure() {
+        let (approved, _, _) = probe_all(HashSet::new(), async |_: &Candidate, _: Chain| Probe::Passed).await;
+        assert_eq!(approved.len(), CANDIDATES.len());
+        let cpu: Vec<(&str, bool)> = approved.iter().filter(|e| e.cpu).map(|e| (e.encoder.as_str(), e.reconfigures)).collect();
+        assert_eq!(cpu, [("libopenh264", false)]);
     }
 
     #[test]

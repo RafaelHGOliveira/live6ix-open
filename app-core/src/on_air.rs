@@ -7,9 +7,9 @@
 //! `UPGRADE_WAIT`. ADR 0013: a bitrate change becomes a Reconfigure inside the running FFmpeg on an
 //! encoder in the "reconfigures" set, unless that encoder failed one earlier in the session; the
 //! session loop sends it with `set_bitrate` and Restarts when the transmitter says it can't.
-//! Auto-lower's steps are Reconfigures too.
+//! Auto-lower's steps are Reconfigures too. The codec and the encoder come from the side in use
+//! (`encoders::in_use`, GLOSSARY "Encode on").
 use crate::bitrate;
-use crate::config;
 use crate::encoders;
 use crate::protocol::{Codec, CodecChoice, Encoder, Inventory, Source, StreamConfig};
 use crate::transmitter::policy::AutoLower;
@@ -144,8 +144,10 @@ impl OnAir {
         let sound_before = self.sound(inventory);
         let before = std::mem::replace(&mut self.config, config);
         // The page may not have seen the bitrate the app followed yet: a table one is the
-        // codec's on air (or the next Start's), so it doesn't count as a video change.
-        let codec = self.started.filter(|_| running).unwrap_or_else(|| self.target(inventory));
+        // codec's on air (or the next Start's), so it doesn't count as a video change. Another codec or
+        // side is a Restart: the bitrate is already that one's.
+        let same_codec = running && before.codec == self.config.codec && before.encode_on == self.config.encode_on;
+        let codec = self.started.filter(|_| same_codec).unwrap_or_else(|| self.target(inventory));
         self.follow_table(codec);
         if !running {
             return Action::Keep;
@@ -236,7 +238,7 @@ impl OnAir {
     /// up only after UPGRADE_WAIT, when `upgrade` checks again.
     pub fn audience(&mut self, codecs: Option<Vec<Codec>>, inventory: &Inventory, running: bool, now: Instant) -> Action {
         self.audience = codecs;
-        let Some(on_air) = self.auto_on_air(running) else {
+        let Some(on_air) = self.auto_on_air(inventory, running) else {
             self.upgrade_at = None;
             if !running {
                 // The next Start uses the codec this audience allows: the page sees its bitrate now.
@@ -257,7 +259,7 @@ impl OnAir {
     pub fn upgrade(&mut self, inventory: &Inventory, running: bool) -> Action {
         self.upgrade_at = None;
         let target = self.target(inventory);
-        match self.auto_on_air(running) {
+        match self.auto_on_air(inventory, running) {
             Some(on_air) if bitrate::better(target, on_air) => Action::Switch(target),
             _ => Action::Keep,
         }
@@ -269,7 +271,8 @@ impl OnAir {
         self.follow_table(codec);
         self.started = Some(codec);
         self.upgrade_at = None;
-        let encoder = encoders::pick(&inventory.encoders, codec).unwrap_or(Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false });
+        let side = encoders::in_use(&inventory.encoders, self.config.encode_on);
+        let encoder = encoders::pick(&side, codec).unwrap_or(Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false, cpu: true });
         self.encoder = Some(encoder.clone());
         self.bitrate_on_air = Some(self.config.bitrate_kbps);
         self.auto_lower = None;
@@ -286,26 +289,27 @@ impl OnAir {
         self.auto_lower = None;
     }
 
-    /// The codec a start uses: auto skips what some viewer can't decode (spec
-    /// 2026-10-08-auto-codec-by-audience 4).
+    /// The codec a start uses, among those the side in use makes: auto skips what some viewer can't
+    /// decode (spec 2026-10-08-auto-codec-by-audience 4).
     fn target(&self, inventory: &Inventory) -> Codec {
-        let approved = config::approved(inventory);
+        let made = bitrate::codecs_in_use(inventory, self.config.encode_on);
         // Replay only: nobody watches, whoever has the page open (issue #49).
         let audience = self.audience.as_deref().filter(|_| self.config.transmit);
-        bitrate::effective(self.config.codec, &bitrate::allowed(&approved, audience))
+        bitrate::effective(bitrate::counted(self.config.codec, &made), &bitrate::allowed(&made, audience))
     }
 
     /// The running codec auto may still change; `None` stopped, errored, with a codec chosen by hand
-    /// or in Replay only.
-    fn auto_on_air(&self, running: bool) -> Option<Codec> {
-        self.started.filter(|_| running && self.config.transmit && self.config.codec == CodecChoice::Auto)
+    /// that the side in use makes, or in Replay only.
+    fn auto_on_air(&self, inventory: &Inventory, running: bool) -> Option<Codec> {
+        let auto = bitrate::counted(self.config.codec, &bitrate::codecs_in_use(inventory, self.config.encode_on)) == CodecChoice::Auto;
+        self.started.filter(|_| running && self.config.transmit && auto)
     }
 
-    /// Under auto, a bitrate the page filled from the table becomes `codec`'s table value; a typed
-    /// one stays (spec 2026-10-08-auto-codec-by-audience 3). In memory only: the next state shows the
-    /// page the bitrate really used.
+    /// A bitrate the page filled from the table becomes `codec`'s table value; a typed one stays (spec
+    /// 2026-10-08-auto-codec-by-audience 3). In memory only: the next state shows the page the bitrate
+    /// really used.
     fn follow_table(&mut self, codec: Codec) {
-        if self.config.codec == CodecChoice::Auto && self.config.bitrate_from_table {
+        if self.config.bitrate_from_table {
             self.config.bitrate_kbps = bitrate::table(self.config.resolution, self.config.fps, codec).unwrap_or(self.config.bitrate_kbps);
         }
     }
@@ -314,7 +318,8 @@ impl OnAir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::Window;
+    use crate::config;
+    use crate::protocol::{EncodeOn, Window};
 
     const RUNNING: bool = true;
     const STOPPED: bool = false;
@@ -347,8 +352,88 @@ mod tests {
         assert_eq!(p.config().bitrate_kbps, 7000, "AV1 1080p60 from the table");
         assert_eq!(p.audience(h264(), &inv, STOPPED, now), Action::Keep, "stopped: only stored");
         assert_eq!(p.config().bitrate_kbps, 10000, "the page sees what Start will use");
-        assert_eq!(p.start(&inv), Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: true }, "hardware first");
+        assert_eq!(p.start(&inv), Encoder { codec: Codec::H264, encoder: "h264_nvenc".into(), reconfigures: true, cpu: false }, "the GPU's by default");
         assert_eq!(p.config().bitrate_kbps, 10000);
+    }
+
+    /// The table the Host page's model reads too (`server/test/host-model.test.js`).
+    #[test]
+    fn encode_on_follows_the_table_shared_with_the_page() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../docs/protocol/encode-on-cases.json")).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let (mut p, mut inv) = on_air();
+            inv.encoders = serde_json::from_value(case["encoders"].clone()).unwrap();
+            p.config.codec = serde_json::from_value(case["codec"].clone()).unwrap();
+            p.config.encode_on = case.get("encodeOn").map_or(EncodeOn::Gpu, |v| serde_json::from_value(v.clone()).unwrap());
+            let cannot_decode: Vec<Codec> = case.get("cannotDecode").map_or(Vec::new(), |v| serde_json::from_value(v.clone()).unwrap());
+            let audience = [Codec::Av1, Codec::H265, Codec::H264].into_iter().filter(|c| !cannot_decode.contains(c)).collect();
+            p.audience(Some(audience), &inv, STOPPED, Instant::now());
+            let encoder = p.start(&inv);
+            let aired = serde_json::json!({ "codec": encoder.codec, "encoder": encoder.encoder, "kbps": p.config().bitrate_kbps });
+            assert_eq!(aired, case["onAir"], "{name}");
+            assert_eq!(serde_json::to_value(p.config().codec).unwrap(), case["codec"], "{name}: the choice is kept");
+        }
+    }
+
+    #[test]
+    fn a_switch_of_side_on_air_is_one_restart_and_the_codec_and_its_table_bitrate_come_back() {
+        for (codec, on_gpu, kbps) in [(CodecChoice::Av1, Codec::Av1, 7000), (CodecChoice::H265, Codec::H265, 8000), (CodecChoice::Auto, Codec::Av1, 7000)] {
+            let (mut p, inv) = on_air();
+            p.configure(StreamConfig { codec, ..p.config().clone() }, &inv, STOPPED);
+            assert_eq!((p.start(&inv).codec, p.config().bitrate_kbps), (on_gpu, kbps));
+
+            let gpu = p.config().clone();
+            assert_eq!(p.configure(StreamConfig { encode_on: EncodeOn::Cpu, ..gpu }, &inv, RUNNING), Action::Restart);
+            assert_eq!(p.config().bitrate_kbps, 10000, "H.264's before the new FFmpeg starts");
+            assert_eq!((p.start(&inv).encoder.as_str(), p.config().bitrate_kbps, p.config().codec), ("libopenh264", 10000, codec));
+            let same = p.config().clone();
+            assert_eq!(p.configure(same, &inv, RUNNING), Action::Keep, "one Restart, not two");
+
+            let cpu = p.config().clone();
+            assert_eq!(p.configure(StreamConfig { encode_on: EncodeOn::Gpu, ..cpu }, &inv, RUNNING), Action::Restart);
+            assert_eq!((p.start(&inv).codec, p.config().bitrate_kbps), (on_gpu, kbps), "{codec:?} is back");
+        }
+    }
+
+    #[test]
+    fn a_typed_bitrate_stays_when_the_side_changes() {
+        let (mut p, inv) = on_air();
+        p.configure(StreamConfig { codec: CodecChoice::Av1, bitrate_kbps: 6000, bitrate_from_table: false, ..p.config().clone() }, &inv, STOPPED);
+        p.start(&inv);
+        for encode_on in [EncodeOn::Cpu, EncodeOn::Gpu] {
+            assert_eq!(p.configure(StreamConfig { encode_on, ..p.config().clone() }, &inv, RUNNING), Action::Restart);
+            p.start(&inv);
+            assert_eq!((p.config().bitrate_kbps, p.bitrate_on_air()), (6000, Some(6000)), "{encode_on:?}");
+        }
+    }
+
+    #[test]
+    fn the_audience_never_moves_the_stream_off_h264_while_the_cpu_encodes() {
+        for codec in [CodecChoice::Auto, CodecChoice::Av1] {
+            let (mut p, inv) = on_air();
+            let now = Instant::now();
+            p.configure(StreamConfig { codec, encode_on: EncodeOn::Cpu, ..p.config().clone() }, &inv, STOPPED);
+            assert_eq!(p.start(&inv).encoder, "libopenh264");
+            for audience in [None, av1_and_h264(), h264(), Some(vec![Codec::Av1]), Some(vec![])] {
+                assert_eq!(p.audience(audience.clone(), &inv, RUNNING, now), Action::Keep, "{codec:?}, {audience:?}");
+                assert_eq!(p.upgrade_at(), None);
+            }
+            p.audience(None, &inv, RUNNING, now);
+            assert_eq!(p.upgrade(&inv, RUNNING), Action::Keep);
+        }
+    }
+
+    /// OpenH264 takes no bitrate on the air: what the Host page says while the CPU is in use.
+    #[test]
+    fn on_the_cpu_a_new_bitrate_restarts_and_auto_lower_never_steps() {
+        let (mut p, inv) = on_air();
+        p.configure(StreamConfig { encode_on: EncodeOn::Cpu, ..p.config().clone() }, &inv, STOPPED);
+        p.start(&inv);
+        assert!(p.config().lower_bitrate, "the box is on");
+        assert_eq!(p.stats(Some(true), RUNNING, Instant::now()), Action::Keep, "most Viewers degrade");
+        let typed = StreamConfig { bitrate_kbps: 6000, bitrate_from_table: false, ..p.config().clone() };
+        assert_eq!(p.configure(typed, &inv, RUNNING), Action::Restart);
     }
 
     #[test]
