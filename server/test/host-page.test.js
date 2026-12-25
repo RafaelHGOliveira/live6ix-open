@@ -118,6 +118,12 @@ test('the link card says who has the link can find out the IP address, as the RE
   assert.ok(readFileSync(new URL('../../README.md', import.meta.url), 'utf8').includes(line), 'README.md doesn\'t quote it');
 });
 
+test('the Viewer gate says the host can find out the Viewer\'s IP address', () => {
+  const gate = html.slice(at('id="gate"'), at('id="viewer"'));
+  const line = gate.match(/<p id="gate-ip" class="help">(.+)<\/p>/)?.[1];
+  assert.equal(line, 'The video comes straight from the host\'s PC, so the host can find out your IP address. Other viewers can\'t.');
+});
+
 test('no Reach text, next step or connection message sends anyone to the router or UPnP', () => {
   const whep = readFileSync(new URL('../public/whep.js', import.meta.url), 'utf8');
   const reach = [fixture('reach'), fixture('reach-mapped'), fixture('reach-ipv6')].flatMap((m) => [m.text, m.step]);
