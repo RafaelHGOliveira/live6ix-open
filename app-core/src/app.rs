@@ -2023,6 +2023,7 @@ mod tests {
         assert_eq!(s.warnings, vec!["w".to_string()]);
         s.on_status(Status::Error("boom".into()));
         assert_eq!((s.stream.state(), s.stream.codec(), s.stream.message()), (StreamState::Error, None, Some("boom")));
+        assert_eq!(s.snapshot().warnings, vec!["w".to_string()], "still the failed attempt's: the page reads its side in them");
         s.on_status(Status::Streaming(Codec::H264));
         assert_eq!(s.stream.message(), None, "streaming again clears the error");
         s.on_status(Status::Stopped);
