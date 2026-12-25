@@ -160,7 +160,7 @@ export function exeVersions(bytes) {
   return [...found];
 }
 // The execution levels an exe's manifest asks Windows for (app/build.rs's ELEVATED in a release build).
-const exeLevels = (bytes) => [...new Set([...bytes.toString('latin1').matchAll(/<requestedExecutionLevel\s+level=["'](\w+)["']/g)].map((m) => m[1]))];
+export const exeLevels = (bytes) => [...new Set([...bytes.toString('latin1').matchAll(/<requestedExecutionLevel\s+level=["'](\w+)["']/g)].map((m) => m[1]))];
 // The hash a `sha256sum` line (or a bare hash) gives.
 const pinned = (text) => text.trim().split(/\s+/)[0].toLowerCase();
 

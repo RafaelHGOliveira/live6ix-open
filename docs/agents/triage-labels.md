@@ -14,7 +14,7 @@ One more label of this repo, outside the five roles (ruling: Rafael 2026-11-29, 
 
 | Label        | Meaning                                     | Who applies it                                                                                       |
 | ------------ | ------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Sandcastle` | Ticket queued for the Sandcastle agent loop | Rafael only, on an issue already `ready-for-agent`; a triage agent never applies it (`AGENTS.md`, "Sandcastle loop") |
+| `Sandcastle` | Ticket queued for the Sandcastle agent loop | Rafael only, on an issue already `ready-for-agent`; a triage agent never applies it (`docs/agents/sandcastle.md`) |
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 

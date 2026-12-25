@@ -141,39 +141,22 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
-   Then check that the zip's App runs by itself, with no FFmpeg around. A release build asks for administrator rights; `RunAsInvoker` runs it without them, and `inventory` opens no window and no port, so an agent can do this:
+   Then run the checks of the zip, from the repo's root. An agent can, with nobody playing on this PC: for about a minute of it the main monitor is recorded. No window opens, no UAC or Firewall prompt comes up, and it writes only to a temporary folder:
 
    ```powershell
-   $t = New-Item -ItemType Directory "$env:TEMP\live6ix ção $(New-Guid)"
-   Expand-Archive build\release-<version>\Live6ix-<version>.zip "$t\app"
-   $env:__COMPAT_LAYER = 'RunAsInvoker'; $env:SCREEN_SHARE_LOCAL = "$t\local"; $env:SCREEN_SHARE_CONFIG = "$t\config.json"
-   $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-   & "$t\app\live6ix-open.exe" inventory | Out-String     # lists the PC's encoders
-   $LASTEXITCODE                                          # 0
-   (Get-FileHash "$t\local\bin\ffmpeg.exe").Hash          # app/ffmpeg/ffmpeg.exe.sha256
-   (Get-ChildItem "$t\local\notices").Name                # the licenses, the notices and FFMPEG-SOURCE.txt: 5 files
-   Remove-Item -Recurse $t
+   node scripts/check-release.mjs build\release-<version>     # ends with "ok"
    ```
 
-   Run it in a terminal of its own: the variables stay set. The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), check that `live6ix-open.exe` is the only file in it, extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README.
+   If any of the four fails, don't publish. Each prints `pass` or `FAIL`:
 
-   Then check that a Clip saved as the App closes comes out whole. An agent can run it, with nobody playing on this PC: for about a minute it records the main monitor, with no window, no UAC or Firewall prompt, and nothing left behind. It needs nothing but the zip's App, extracted into an empty folder:
+   - **package**: the manifest is signed with `UPDATE_KEY`'s own key and names this zip, which holds `live6ix-open.exe` alone, of this version, asking for administrator rights;
+   - **first run**: that App runs by itself, with no FFmpeg around, from a folder whose path has a space and an accent. Its `inventory` works, and it unpacks the pinned `ffmpeg.exe` and the five notices;
+   - **update** (issue #92, `app/tests/update-e2e.mjs`): the App already out there updates itself to this one. It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. If this one fails, every installed App would be stranded on its version. To update from an older release, run that script by itself with the version after the folder (0.8.0 at the oldest);
+   - **Clip** (`app/tests/clip-close-e2e.mjs`): a Clip saved as the App closes comes out whole. It closes the App by the Host page's **End stream**, on air and with Replay alone.
 
-   ```powershell
-   Expand-Archive build\release-<version>\Live6ix-<version>.zip "$env:TEMP\live6ix-clip"
-   node app/tests/clip-close-e2e.mjs "$env:TEMP\live6ix-clip\live6ix-open.exe"     # ends with "ok"
-   Remove-Item -Recurse "$env:TEMP\live6ix-clip"
-   ```
+   All of it runs without administrator rights (`RunAsInvoker`), so it doesn't show that 0.8.4 can't restart into a version that asks for them (ADR 0009).
 
-   It closes the App by the Host page's **End stream**, on air and with Replay alone. The window's X stays a check by hand: with Replay on for half a minute, save a Clip, close the window at once, and play the Clip to its end.
-
-   Last, check that the App already out there updates itself to this one (issue #92). An agent can run it: it opens no window, raises no UAC or Firewall prompt and writes only to a temporary folder. From the repo's root:
-
-   ```powershell
-   node app/tests/update-e2e.mjs build\release-<version>     # ends with "ok"
-   ```
-
-   It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. To update from an older release, add its version (0.8.0 at the oldest). It runs both without administrator rights (`RunAsInvoker`), so it doesn't show that 0.8.4 can't restart into a version that asks for them (ADR 0009). If it fails, don't publish: every installed App would be stranded on its version.
+   The rest is Rafael's: download the zip on a clean Windows PC (or a new user account), extract it into a folder whose path has a space and an accent, and run it through the first-run steps of the README. The window's X is a check by hand too: with Replay on for half a minute, save a Clip, close the window at once, and play the Clip to its end.
 6. **Publish** the draft, as Latest, from the repo's root. An agent does it only when Rafael says so:
 
    ```powershell
