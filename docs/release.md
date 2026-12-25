@@ -150,7 +150,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    If any of the four fails, don't publish. Each prints `pass` or `FAIL`:
 
    - **package**: the manifest is signed with `UPDATE_KEY`'s own key and names this zip, which holds `live6ix-open.exe` alone, of this version, asking for administrator rights;
-   - **first run**: that App runs by itself, with no FFmpeg around, from a folder whose path has a space and an accent. Its `inventory` works, and it unpacks the pinned `ffmpeg.exe` and the five notices;
+   - **first run**: that App runs by itself, with no FFmpeg around, from a folder whose path has a space and an accent. Its `inventory` lists the PC's encoders, a GPU's among them (read the line it prints: none of this PC's should be missing), and it unpacks the pinned `ffmpeg.exe` and the five notices;
    - **update** (issue #92, `app/tests/update-e2e.mjs`): the App already out there updates itself to this one. It downloads the zip of the newest release before this one, runs that App with `SCREEN_SHARE_UPDATES` naming a local server that gives it the signed manifest and the zip of the work folder, and checks that it swapped its `live6ix-open.exe` for the zip's, restarted into it, and left nothing else behind. If this one fails, every installed App would be stranded on its version. To update from an older release, run that script by itself with the version after the folder (0.8.0 at the oldest);
    - **Clip** (`app/tests/clip-close-e2e.mjs`): a Clip saved as the App closes comes out whole. It closes the App by the Host page's **End stream**, on air and with Replay alone.
 

@@ -7,13 +7,13 @@
 // 1. package: the manifest is signed with UPDATE_KEY's own key and names the zip beside it; the zip holds
 //    live6ix-open.exe alone, of that version, which asks for administrator rights.
 // 2. first run: that exe alone in a folder whose path has a space and an accent, with no FFmpeg around, lists the PC's
-//    inventory and unpacks the pinned ffmpeg.exe and the notices.
+//    encoders, a GPU's among them, and unpacks the pinned ffmpeg.exe and the notices.
 // 3. update: app/tests/update-e2e.mjs. 4. Clip: app/tests/clip-close-e2e.mjs, on the zip's exe.
 //
 // Every check runs even after one fails; 2 and 4 can't without a zip that opens. The last line is "ok" only when all
 // passed. The parts that need no App are tested in server/test/check-release.test.js.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,10 +45,19 @@ export function packaged(work, publicKey) {
   return { faults, app };
 }
 
+// The encoders `inventory` lists, by name: none when its output isn't an inventory.
+export function encoders(ran) {
+  try { return JSON.parse(`${ran.stdout}`).encoders.map((e) => e.encoder); } catch { return []; }
+}
+
 // Check 2, once the App has run (`ran`, spawnSync's): what is wrong with that and with what it unpacked into `local`.
 export function firstRun(ran, local, pin) {
   const faults = [];
-  if (ran.status !== 0 || !ran.stdout?.length) faults.push(`inventory ended with ${ran.error?.code ?? ran.signal ?? `code ${ran.status}`} and ${ran.stdout?.length ?? 0} bytes`);
+  if (ran.status !== 0) faults.push(`inventory ended with ${ran.error?.code ?? ran.signal ?? `code ${ran.status}`}`);
+  // `inventory` ends with code 0 even when its FFmpeg ran no encoder. libopenh264 alone is what is left when a GPU's
+  // don't start, and the Clip check would pass on it: the PC that signs has a GPU with encoders.
+  const found = encoders(ran);
+  if (!found.some((name) => name !== 'libopenh264')) faults.push(`no GPU encoder in its inventory: ${found.join(', ') || 'no encoder at all'}`);
   const ffmpeg = join(local, 'bin', 'ffmpeg.exe');
   const hash = existsSync(ffmpeg) ? sha256(readFileSync(ffmpeg)) : 'missing';
   if (hash !== pin) faults.push(`the unpacked ffmpeg.exe is ${hash}, not app/ffmpeg/ffmpeg.exe.sha256's ${pin}`);
@@ -97,8 +106,9 @@ function main(work) {
       // Windows keeps one PATH whatever its case (`Path`).
       for (const name of Object.keys(env)) if (name.toUpperCase() === 'PATH') delete env[name];
       env.PATH = `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`;
-      // What it prints has window titles, which can carry secrets: never shown.
+      // What it prints has window titles, which can carry secrets: only the encoders are shown.
       const ran = spawnSync(exe, ['inventory'], { cwd: folder, env, windowsHide: true, timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+      console.log(`encoders: ${encoders(ran).join(', ')}`);
       return firstRun(ran, local, readFileSync(join(ROOT, 'app', 'ffmpeg', 'ffmpeg.exe.sha256'), 'utf8').trim().split(/\s+/)[0].toLowerCase());
     }));
     check('update', () => e2e('update-e2e.mjs', work));
@@ -111,7 +121,8 @@ function main(work) {
   console.log('ok');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// By real path: started through a junction, it must not end with code 0 having checked nothing.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     main(process.argv[2] && resolve(process.argv[2]));
   } catch (e) {

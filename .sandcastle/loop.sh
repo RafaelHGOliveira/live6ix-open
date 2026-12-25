@@ -3,7 +3,7 @@
 # When nothing is eligible (dependency without a PR, or on different stacks),
 # waits 10 min and looks again. Stops when the queue is empty or on error.
 # Runs on the VPS under the systemd unit sandcastle@live6ix-local (vps-agents repo); stop it
-# through the unit, not with pkill. AGENTS.md, "Sandcastle loop"
+# through the unit, not with pkill. docs/agents/sandcastle.md
 set -u
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"

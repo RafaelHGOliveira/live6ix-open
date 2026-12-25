@@ -66,16 +66,20 @@ test('a package is wrong by its key, its zip, what the zip holds, the version or
 
 test('a first run is right only with an inventory, the pinned FFmpeg and the five notices', (t) => {
   const local = folder(t);
-  const ran = { status: 0, stdout: Buffer.from('{}') };
+  // The App's own message, as the contract has it.
+  const ran = { status: 0, stdout: readFileSync(new URL('../../docs/protocol/inventory.json', import.meta.url)) };
   const pin = sha256(Buffer.from('ffmpeg'));
-  assert.equal(firstRun({ status: 1, stdout: Buffer.alloc(0) }, local, pin).length, 3);
+  assert.equal(firstRun({ status: 1, stdout: Buffer.alloc(0) }, local, pin).length, 4);
   mkdirSync(join(local, 'bin'));
   mkdirSync(join(local, 'notices'));
   writeFileSync(join(local, 'bin', 'ffmpeg.exe'), 'ffmpeg');
   for (const name of NOTICES) writeFileSync(join(local, 'notices', name), name);
   assert.deepEqual(firstRun(ran, local, pin), []);
-  assert.match(firstRun({ status: 0, stdout: Buffer.alloc(0) }, local, pin).join(), /code 0 and 0 bytes/);
-  assert.match(firstRun({ status: null, error: { code: 'ETIMEDOUT' } }, local, pin).join(), /ETIMEDOUT/);
+  // The App ends with code 0 whatever its FFmpeg could run.
+  assert.match(firstRun({ status: 0, stdout: Buffer.alloc(0) }, local, pin).join(), /no encoder at all/);
+  assert.match(firstRun({ status: 0, stdout: Buffer.from('{"encoders":[]}') }, local, pin).join(), /no encoder at all/);
+  assert.match(firstRun({ status: 0, stdout: Buffer.from('{"encoders":[{"codec":"h264","encoder":"libopenh264"}]}') }, local, pin).join(), /no GPU encoder in its inventory: libopenh264/);
+  assert.match(firstRun({ ...ran, status: null, error: { code: 'ETIMEDOUT' } }, local, pin).join(), /ETIMEDOUT/);
   assert.match(firstRun(ran, local, 'another').join(), /ffmpeg\.exe is .*, not/);
   rmSync(join(local, 'notices', NOTICES[0]));
   assert.match(firstRun(ran, local, pin).join(), /the notices are/);
