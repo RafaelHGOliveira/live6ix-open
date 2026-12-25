@@ -46,6 +46,17 @@ test('Refresh lists stays in the form, on the Source row', () => {
   assert.ok(source.includes('id="source"') && source.includes('id="refresh"'));
 });
 
+test('Encode on leads the Video fields, GPU first, and its help states both bitrate limits of the CPU', () => {
+  const video = html.slice(at('id="video-body"'), at('id="advanced"'));
+  assert.ok(video.indexOf('id="encode-on"') >= 0 && video.indexOf('id="encode-on"') < video.indexOf('id="codec"'), 'Encode on is not before Codec');
+  assert.match(video, /<span class="label">Encode on<\/span><select id="encode-on" aria-describedby="encode-on-help"><option value="gpu">GPU<\/option><option value="cpu">CPU<\/option><\/select>/);
+  const help = video.match(/<p id="encode-on-help" class="help static" aria-live="polite">([^<]*)<\/p>/)?.[1];
+  assert.equal(help, 'On the CPU the codec is H.264, a bitrate change on air reconnects the Viewers, and the App can\'t lower the bitrate by itself.');
+  assert.ok(video.includes(`title="${help}"`), 'the desktop hides a static line: the field\'s title says it');
+  assert.ok(page.includes("$('encode-on-help').classList.toggle('static', !host.onCpu);"), 'page.js does not keep the line up on the CPU');
+  assert.match(page, /const fields = \[[^\]]*'encode-on'/, 'a change of the field is not sent');
+});
+
 test('an ended live hides Start and Pause with the form', () => {
   assert.match(page, /\$\('config'\)\.hidden = \$\('live-controls'\)\.hidden = true;/);
 });

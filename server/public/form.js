@@ -28,7 +28,8 @@ export function lockedBox(config, state) {
 // both off is no mode, and the page says so beside its boxes.
 export function lowerBitrateBlock(config, encoder) {
   if (config?.transmit === false && config.replay) return 'Nothing is uploaded in Replay only: the bitrate stays.';
-  return encoder && !encoder.reconfigures ? 'This encoder restarts to change the bitrate.' : '';
+  if (!encoder || encoder.reconfigures) return '';
+  return encoder.cpu ? 'On the CPU the App can\'t lower the bitrate by itself.' : 'This encoder restarts to change the bitrate.';
 }
 
 // One written form, as the app's `hotkey::parse` (both read docs/protocol/hotkey-cases.json).
@@ -136,6 +137,8 @@ export function formConfig(fields, current) {
   return {
     source: parseSource(fields.source) ?? current.source,
     codec: fields.codec,
+    // The GPU isn't written, as the app doesn't; no field (an app that doesn't take it): as it was.
+    ...((fields.encodeOn ?? current.encodeOn) === 'cpu' ? { encodeOn: 'cpu' } : {}),
     resolution: Number(fields.resolution),
     fps: Number(fields.fps),
     bitrateKbps: parseBitrate(fields.bitrate),
@@ -169,6 +172,7 @@ const canonical = (c) => JSON.stringify([
   c.replay === true, c.replayMinutes ?? DEFAULT_REPLAY_MINUTES, c.replayHotkey ?? DEFAULT_HOTKEY, // missing: off, 5 minutes, the default
   c.transmit !== false, // missing is on
   c.microphoneDevice || null,
+  c.encodeOn === 'cpu', // missing is the GPU
 ]);
 
 export const sameConfig = (a, b) => !!a && !!b && canonical(a) === canonical(b);

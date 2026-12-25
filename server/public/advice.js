@@ -21,6 +21,15 @@ export function allowedCodecs(approved, advice) {
   return approved.filter((c) => !advice?.blocked?.some((b) => b.codec === c));
 }
 
+// The advice about `codecs` alone, the ones the side in use makes: a count from before Encode on changed
+// still speaks of the other side's, which nobody holds back now.
+export function adviceAmong(advice, codecs) {
+  if (!advice) return advice;
+  const { bestCommon = null } = advice;
+  const best = !bestCommon || codecs.includes(bestCommon) ? bestCommon : allowedCodecs(codecs, advice)[0] ?? null;
+  return { ...advice, bestCommon: best, blocked: (advice.blocked ?? []).filter((b) => codecs.includes(b.codec)) };
+}
+
 // current: the codec on air while streaming, the form's effective codec otherwise. autoCodec: what
 // auto resolves to with this audience, null when the codec was chosen by hand.
 export function adviceLines(advice, current, streaming, autoCodec = null) {

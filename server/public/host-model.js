@@ -3,8 +3,8 @@
 // rings the Chime, which line is news and which cards to draw again. page.js keeps the DOM, the sockets and the timers, and draws from the state read here.
 import { effectiveCodec, autoBitrate, nextBitrate, nextFromTable, validateBitrate } from './bitrate.js';
 import { sameConfig, advancedProblem, hotkeyLabel, startBlocker, canSaveReplay, lockedBox, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES } from './form.js';
-import { adviceLines, allowedCodecs } from './advice.js';
-import { inventoryCodecs, CODEC_NAMES } from './codecs.js';
+import { adviceLines, adviceAmong, allowedCodecs } from './advice.js';
+import { inventoryCodecs, codecsInUse, encodersInUse, sideInUse, CODEC_NAMES } from './codecs.js';
 import { initialPresence, settle, offAir, appendLog, removed, MAX_LOG } from './presence.js';
 import { REASONS } from './ended.js';
 
@@ -43,10 +43,11 @@ export function replayStatus(config) {
 }
 
 // The folded Video and Audio groups' headings before Start (issue #91): "1440p60 AV1 · 8 Mbit/s",
-// "Mic off · 2 apps left out".
-export function videoStatus(config) {
+// "Mic off · 2 apps left out". On the CPU the codec is the one it makes, not the choice kept for the GPU.
+export function videoStatus(config, inventory) {
   if (!config) return '';
-  const codec = config.codec === 'auto' ? '' : ` ${CODEC_NAMES[config.codec] ?? ''}`;
+  const chosen = sideInUse(inventory, config.encodeOn) === 'cpu' ? effectiveCodec('auto', codecsInUse(inventory, config.encodeOn)) : config.codec;
+  const codec = chosen === 'auto' ? '' : ` ${CODEC_NAMES[chosen] ?? ''}`;
   return [`${config.resolution}p${config.fps}${codec}`.trimEnd(), `${Number((config.bitrateKbps / 1000).toFixed(1))} Mbit/s`].join(' · ');
 }
 
@@ -106,16 +107,24 @@ export function createHostModel() {
   // Auto skips a codec some viewer can't decode, as the app does (spec 2026-10-08-auto-codec-by-audience 5).
   // Replay only has no Audience, whoever has the page open (`OnAir::target`).
   const heard = () => (config?.transmit === false ? null : advice);
-  const allowed = () => allowedCodecs(inventoryCodecs(inventory), heard());
+  // All of it inside the side in use with `encodeOn` (GLOSSARY "Encode on").
+  const allowed = (encodeOn) => allowedCodecs(codecsInUse(inventory, encodeOn), heard());
+  // The choice as it counts there: one that side can't make resolves as Auto does, and is only kept.
+  const choice = (codec, encodeOn) => (!inventory || codecsInUse(inventory, encodeOn).includes(codec) ? codec : 'auto');
+  const resolved = (codec, encodeOn) => effectiveCodec(choice(codec, encodeOn), allowed(encodeOn));
   // What Auto resolves to with this audience, for the form and the Auto option's label and advice. What goes on air the App decides (ADR 0001): currentCodec reads state.codec then.
-  const autoCodec = () => effectiveCodec('auto', allowed());
+  const autoCodec = () => effectiveCodec('auto', allowed(config?.encodeOn));
+  const onAir = () => (state?.state === 'streaming' || state?.state === 'replay') && !!state.codec;
+  // The side asked for by what the notes and the advice speak of: the App's config on air (the form may be ahead of it), else the form's.
+  const encodeOn = () => (onAir() ? state.config ?? config : config)?.encodeOn;
   // While streaming the advice is about the codec on air; before Start, about the form's codec.
   function currentCodec() {
-    if ((state?.state === 'streaming' || state?.state === 'replay') && state.codec) return state.codec;
-    return config ? effectiveCodec(config.codec, allowed()) : null;
+    if (onAir()) return state.codec;
+    return config ? resolved(config.codec, config.encodeOn) : null;
   }
 
-  // With the lists in hand there is always a config, and its codec is one they offer.
+  // With the lists in hand there is always a config, and its codec is one either side makes: the GPU's
+  // choice is kept while the CPU encodes.
   function settleConfig() {
     if (!inventory) return;
     if (!config) {
@@ -187,8 +196,27 @@ export function createHostModel() {
     get stats() { return stats; },
     get thumb() { return thumb; },
     get closesTab() { return endedBy?.closeTab === true; }, // the app closed
+    get encodeOnShown() { return inventory?.encodeOn === true; }, // the App takes the choice; an older one gets no field
+    // The form's side in use is the CPU, chosen or the only one approved: its limits stay a line on the page.
+    get onCpu() { return sideInUse(inventory, config?.encodeOn) === 'cpu'; },
     autoCodec,
     currentCodec,
+
+    // The encoder on air, or the one a Start would use; undefined before the lists.
+    encoder() {
+      const codec = currentCodec();
+      return encodersInUse(inventory, encodeOn()).find((e) => e.codec === codec);
+    },
+
+    // The Codec select's options, { value, codec }: `codec` is what the option says ('auto' or a codec),
+    // `value` what the form reads back. The CPU's one option says what it makes and stands for the choice
+    // kept for the GPU, so the form never sends H.264 in its place.
+    codecOptions() {
+      const made = codecsInUse(inventory, config?.encodeOn);
+      const kept = config?.codec ?? 'auto';
+      if (this.onCpu) return [{ value: kept, codec: effectiveCodec('auto', made) }];
+      return [{ value: made.includes(kept) ? 'auto' : kept, codec: 'auto' }, ...made.map((codec) => ({ value: codec, codec }))];
+    },
 
     // The warning lines, each a list of parts as adviceLines makes them: the refusal, the app's, the advice.
     warningLines() {
@@ -196,7 +224,7 @@ export function createHostModel() {
       return [
         ...(rejected ? [[rejected]] : []),
         ...warnings.map((w) => [w]),
-        ...adviceLines(heard(), currentCodec(), streaming, config?.codec === 'auto' ? autoCodec() : null),
+        ...adviceLines(inventory ? adviceAmong(heard(), codecsInUse(inventory, encodeOn())) : heard(), currentCodec(), streaming, config?.codec === 'auto' ? autoCodec() : null),
       ];
     },
 
@@ -319,7 +347,11 @@ export function createHostModel() {
     // the form as it was, even when its codec just left the lists and the config went back to Auto.
     edit(updated, typed) {
       if (updated.advanced && advancedProblem(updated.advanced)) return { refused: 'keyframe', note: 'Only 1 to 10 s: kept the previous value.' };
-      const next = { ...updated, bitrateKbps: typed ? updated.bitrateKbps : nextBitrate(config, updated, config.bitrateKbps, allowed()), bitrateFromTable: nextFromTable(config, updated, typed, allowed()) };
+      // Both on the new side: a codec, resolution or fps change overrides a typed bitrate, and Encode on
+      // alone doesn't, while one from the table follows the codec that side puts on air.
+      const there = (c) => ({ ...c, codec: resolved(c.codec, updated.encodeOn) });
+      const [before, after, approved] = [there(config), there(updated), allowed(updated.encodeOn)];
+      const next = { ...updated, bitrateKbps: typed ? updated.bitrateKbps : nextBitrate(before, after, config.bitrateKbps, approved), bitrateFromTable: nextFromTable(before, after, typed, approved) };
       if (!validateBitrate(next.bitrateKbps)) return { refused: 'bitrate', note: 'Only 1 to 16 Mbit/s: kept the previous value.' };
       config = next;
       settleConfig();

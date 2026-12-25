@@ -125,6 +125,24 @@ test('Transmit: only off is written, and a toggle is a change to send', () => {
   assert.ok(sameConfig(on, { ...on, transmit: true }), 'missing is on');
 });
 
+test('Encode on: only the CPU is written, a change is one to send, and no field on the page keeps what was saved', () => {
+  assert.equal('encodeOn' in formConfig(fields({ encodeOn: 'gpu' }), config), false);
+  const cpu = formConfig(fields({ encodeOn: 'cpu' }), config);
+  assert.equal(cpu.encodeOn, 'cpu');
+  assert.equal(sameConfig(cpu, config), false);
+  assert.ok(sameConfig({ ...config, encodeOn: 'gpu' }, config), 'missing is the GPU');
+  assert.equal(formConfig(fields(), cpu).encodeOn, 'cpu', 'the field hidden: as it was');
+  assert.equal('encodeOn' in formConfig(fields({ encodeOn: 'gpu' }), cpu), false, 'back to the GPU');
+  assert.equal(startBlocker({ ...cpu, codec: 'av1' }, inventory), null, 'a codec kept for the GPU blocks nothing');
+});
+
+test('lowerBitrateBlock: on the CPU the reason names it, and Replay only still wins', () => {
+  const cpu = inventory.encoders.find((e) => e.cpu);
+  assert.equal(cpu.encoder, 'libopenh264');
+  assert.equal(lowerBitrateBlock({}, cpu), 'On the CPU the App can\'t lower the bitrate by itself.');
+  assert.equal(lowerBitrateBlock({ transmit: false, replay: true }, cpu), 'Nothing is uploaded in Replay only: the bitrate stays.');
+});
+
 test('lowerBitrateBlock: why Auto-lower is off, and Replay only only with Replay on', () => {
   const restarts = { reconfigures: false };
   const REPLAY_ONLY = 'Nothing is uploaded in Replay only: the bitrate stays.';

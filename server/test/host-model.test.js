@@ -269,6 +269,92 @@ test('Replay only: Auto and the advice ignore who has the page open, and the cod
   assert.equal(h.live, false, 'not on air');
 });
 
+// The table the core reads too (`encode_on_follows_the_table_shared_with_the_page`, app-core/src/on_air.rs).
+test('Encode on: the codecs offered, the codec, encoder and bitrate predicted follow the table shared with the core', () => {
+  for (const { name, encoders, encodeOn, codec, cannotDecode = [], offers, onAir } of fixture('encode-on-cases').cases) {
+    const h = createHostModel();
+    h.receive({ ...INVENTORY, encoders }, ON);
+    h.receive({ type: 'count', blocked: cannotDecode.map((c) => ({ codec: c, names: ['Ana'] })) }, ON);
+    h.receive(stopped({ config: { ...FORM, codec, ...(encodeOn ? { encodeOn } : {}), bitrateFromTable: true } }), ON);
+    assert.deepEqual(h.codecOptions().map((o) => o.codec), offers, name);
+    assert.deepEqual({ codec: h.currentCodec(), encoder: h.encoder()?.encoder, kbps: h.edit(h.config, false).configure.bitrateKbps }, onAir, name);
+    assert.equal(h.config.codec, codec, `${name}: the choice is kept`);
+    assert.ok(h.codecOptions().some((o) => o.value === codec), `${name}: an option stands for it`);
+  }
+});
+
+test('Encode on: the CPU keeps the codec chosen for the GPU, and a Bitrate from table follows both ways', () => {
+  for (const [codec, kbps] of [['av1', 7000], ['h265', 8000], ['auto', 7000]]) {
+    const h = withForm();
+    h.edit({ ...FORM, codec }, false);
+    assert.equal(h.config.bitrateKbps, kbps);
+    const cpu = h.edit({ ...h.config, encodeOn: 'cpu' }, false).configure;
+    assert.deepEqual([cpu.codec, cpu.encodeOn, cpu.bitrateKbps, cpu.bitrateFromTable], [codec, 'cpu', 10000, true]);
+    // The one option says H.264 and stands for the choice, so the form reads the choice back.
+    assert.deepEqual(h.codecOptions(), [{ value: codec, codec: 'h264' }]);
+    const { encodeOn, ...gpu } = h.config;
+    const back = h.edit({ ...gpu, codec: h.codecOptions()[0].value }, false).configure;
+    assert.deepEqual([back.codec, back.bitrateKbps, back.bitrateFromTable], [codec, kbps, true]);
+  }
+});
+
+test('Encode on: a typed bitrate stays when the side changes, both ways', () => {
+  const h = withForm();
+  h.edit({ ...FORM, codec: 'av1', bitrateKbps: 6000 }, true);
+  h.edit({ ...h.config, encodeOn: 'cpu' }, false);
+  assert.deepEqual([h.config.bitrateKbps, h.config.bitrateFromTable], [6000, false]);
+  const { encodeOn, ...gpu } = h.config;
+  h.edit(gpu, false);
+  assert.deepEqual([h.config.codec, h.config.bitrateKbps, h.config.bitrateFromTable], ['av1', 6000, false]);
+});
+
+test('Encode on: a state that only changes the side redraws the form', () => {
+  const h = withForm();
+  h.receive(stopped({ config: FORM }), ON);
+  assert.ok(h.receive(stopped({ config: { ...FORM, encodeOn: 'cpu' } }), ON).draw.includes('form'));
+  assert.equal(h.config.encodeOn, 'cpu');
+});
+
+test('Encode on: on air the encoder is the one of the state\'s config, not of a form the App hasn\'t taken yet', () => {
+  const h = withForm();
+  h.receive(state({ codec: 'av1', config: FORM }), ON);
+  h.edit({ ...FORM, encodeOn: 'cpu' }, false);
+  assert.equal(h.encoder().encoder, 'av1_nvenc');
+  h.receive(state({ codec: 'h264', config: { ...FORM, encodeOn: 'cpu' } }), ON);
+  assert.equal(h.encoder().encoder, 'libopenh264', 'not h264_nvenc, listed first');
+});
+
+test('Encode on: with the CPU encoding nobody is named as holding a better codec back, even by a count from before the switch', () => {
+  const h = withForm();
+  h.receive({ ...fixture('count-host'), cannotDecode: [], bestCommon: 'av1', blocked: [{ codec: 'h265', names: ['Ana'] }] }, ON);
+  h.receive(state({ codec: 'h264', warnings: [], config: { ...FORM, encodeOn: 'cpu' } }), ON);
+  assert.deepEqual(h.warningLines(), []);
+  h.receive({ ...fixture('count-host'), cannotDecode: ['Rui'], bestCommon: null, blocked: [{ codec: 'h264', names: ['Rui'] }] }, ON);
+  assert.deepEqual(h.warningLines(), [[{ name: 'Rui' }, ' cannot decode H.264. No codec works for everyone.']], 'who can\'t watch is still named');
+});
+
+test('Encode on: the CPU\'s limits show while the CPU is in use, chosen or the only side approved', () => {
+  const h = withForm();
+  assert.equal(h.onCpu, false, 'the GPU by default');
+  h.edit({ ...FORM, encodeOn: 'cpu' }, false);
+  assert.equal(h.onCpu, true);
+  h.receive({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => !e.cpu) }, ON);
+  assert.equal(h.onCpu, false, 'the CPU\'s encoder not approved: the GPU encodes');
+  h.edit(FORM, false);
+  h.receive({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => e.cpu) }, ON);
+  assert.equal(h.onCpu, true, 'no GPU encoder approved');
+});
+
+test('Encode on: the field shows only for an App that takes the choice', () => {
+  const h = createHostModel();
+  assert.equal(h.encodeOnShown, false, 'no lists yet');
+  h.receive(INVENTORY, ON);
+  assert.equal(h.encodeOnShown, true);
+  const { encodeOn, ...older } = INVENTORY;
+  h.receive(older, ON);
+  assert.equal(h.encodeOnShown, false);
+});
+
 test('Effective codec: no config yet is none', () => {
   assert.equal(createHostModel().currentCodec(), null);
 });
@@ -317,6 +403,9 @@ test('videoStatus and audioStatus: the folded Video and Audio groups say what th
   assert.equal(videoStatus(null), '');
   assert.equal(videoStatus({ codec: 'auto', resolution: 1440, fps: 60, bitrateKbps: 8000 }), '1440p60 · 8 Mbit/s');
   assert.equal(videoStatus({ codec: 'av1', resolution: 1080, fps: 120, bitrateKbps: 6500 }), '1080p120 AV1 · 6.5 Mbit/s');
+  const cpu = { codec: 'av1', encodeOn: 'cpu', resolution: 1080, fps: 60, bitrateKbps: 10000 };
+  assert.equal(videoStatus(cpu, INVENTORY), '1080p60 H.264 · 10 Mbit/s', 'the CPU: the codec it makes, not the one kept for the GPU');
+  assert.equal(videoStatus({ ...cpu, encodeOn: undefined }, INVENTORY), '1080p60 AV1 · 10 Mbit/s');
   assert.equal(audioStatus(null), '');
   assert.equal(audioStatus({ microphone: false, exclusions: [] }), 'Mic off');
   assert.equal(audioStatus({ microphone: true, exclusions: ['Discord.exe'] }), 'Mic on · 1 app left out');
