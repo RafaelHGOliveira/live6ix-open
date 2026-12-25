@@ -1,6 +1,6 @@
-import { sourceValue, sourceAvailable, exclusionRows, appSound, listedExclusions, formConfig, bitrateField, startBlocker, advancedFields, replayEstimate, bothOff, lowerBitrateBlock, BOTH_OFF, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES, hotkeyFromEvent, hotkeyLabel, micDeviceView, micDeviceField } from './form.js';
+import { sourceValue, sourceAvailable, exclusionRows, appSound, listedExclusions, formConfig, bitrateField, startBlocker, advancedFields, replayEstimate, bothOff, lowerBitrateBlock, BOTH_OFF, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES, hotkeyFromEvent, hotkeyLabel, micDeviceView, micDeviceField, encodeOnView, encodeOnField } from './form.js';
 import { codecLabel } from './advice.js';
-import { CODECS, CODEC_NAMES, inventoryCodecs } from './codecs.js';
+import { CODECS, CODEC_NAMES } from './codecs.js';
 import { MAX_NAME, clientLabel, viewerName, blankName } from './names.js';
 import { initialDeclaration, nextDeclaration, declaredCapabilities, codecFailure, undecodableText, connectFailureText } from './declared.js';
 import { statsParts, freezeNote, upstreamLine } from './stats.js';
@@ -741,7 +741,7 @@ function hostMode(key) {
   let awayTimer = null;
   const LOWER_HELP = $('lower-bitrate-help').textContent;
   const REPLAY_HELP = $('replay-help').textContent;
-  const fields = ['source', 'codec', 'resolution', 'fps', 'bitrate', 'lower-bitrate', 'mic-out', 'mic-device', 'adv-preset', 'adv-tune', 'adv-multipass', 'adv-keyframe', 'adv-aq', 'transmit', 'replay', 'replay-minutes'];
+  const fields = ['source', 'encode-on', 'codec', 'resolution', 'fps', 'bitrate', 'lower-bitrate', 'mic-out', 'mic-device', 'adv-preset', 'adv-tune', 'adv-multipass', 'adv-keyframe', 'adv-aq', 'transmit', 'replay', 'replay-minutes'];
   let ctl = null;
   let hotkey = DEFAULT_HOTKEY; // the combination on the form
   let hotkeyCapture = false; // the next combination pressed on its button replaces it
@@ -805,22 +805,22 @@ function hostMode(key) {
   const advancedFold = foldDetails($('advanced'), 'host-advanced');
   // The Video and Audio headings' status texts, shown while a group is folded.
   function drawGroupStatus() {
-    videoFold.status(videoStatus(host.config));
+    videoFold.status(videoStatus(host.config, host.inventory));
     audioFold.status(audioStatus(host.config));
   }
 
   let drawn = null; // the warning lines last drawn: #warnings is aria-live, unchanged lines aren't redrawn
-  const approved = () => inventoryCodecs(host.inventory);
 
   // Option text of the Codec select, with how many viewers can't decode it (the names are in the warnings).
-  function codecOption(value) {
-    if (value !== 'auto') return codecLabel(CODEC_NAMES[value], host.advice, value);
+  function codecOption(codec) {
+    if (codec !== 'auto') return codecLabel(CODEC_NAMES[codec], host.advice, codec);
     return codecLabel('Auto', host.advice, host.autoCodec());
   }
-  // Option text only: the selection is untouched, so a focused select is updated too.
+  // Option text only: the selection is untouched, so a focused select is updated too. An option's codec
+  // isn't always its value (host.codecOptions).
   function annotateCodecs() {
     for (const o of $('codec').options) {
-      const text = codecOption(o.value);
+      const text = codecOption(o.dataset.codec);
       if (o.text !== text) o.text = text;
     }
   }
@@ -858,10 +858,20 @@ function hostMode(key) {
       source.value = available ? sourceValue(config.source) : '';
     }
 
+    const encodeOn = encodeOnView(inventory, config);
+    $('encode-on-field').hidden = encodeOn.hidden; // #encode-on-field[hidden] in style.css makes it stick
+    if (encodeOn.why || free($('encode-on'))) $('encode-on').value = encodeOn.value; // locked: nobody is editing it, focused or not
+    $('encode-on').disabled = !!encodeOn.why;
+    $('encode-on-why').textContent = encodeOn.why;
+    $('encode-on-why').hidden = encodeOn.hidden || !encodeOn.why;
+    $('encode-on-help').classList.toggle('static', !host.onCpu); // the CPU's limits stay a line while it is in use
     const codec = $('codec');
     if (free(codec)) {
-      codec.replaceChildren(new Option(codecOption('auto'), 'auto'));
-      for (const c of approved()) codec.append(new Option(codecOption(c), c));
+      codec.replaceChildren(...host.codecOptions().map((o) => {
+        const option = new Option(codecOption(o.codec), o.value);
+        option.dataset.codec = o.codec;
+        return option;
+      }));
       codec.value = config.codec;
     }
 
@@ -923,6 +933,7 @@ function hostMode(key) {
     const { inventory, config } = host;
     return formConfig({
       source: $('source').value,
+      encodeOn: encodeOnField(inventory, $('encode-on').value),
       codec: $('codec').value,
       resolution: $('resolution').value,
       fps: $('fps').value,
@@ -1021,16 +1032,13 @@ function hostMode(key) {
 
   // Only NVIDIA encoders take the section's first four options; the encoder on air, or the one Auto picks.
   function drawAdvancedNote() {
-    const onAir = host.currentCodec();
-    const encoder = host.inventory.encoders.find((e) => e.codec === onAir)?.encoder ?? '';
+    const encoder = host.encoder()?.encoder ?? '';
     // The other encoders use the keyframe interval only: the note says so.
     $('advanced-note').hidden = encoder.endsWith('_nvenc');
   }
 
   function drawLowerBitrate() {
-    const onAir = host.currentCodec();
-    const encoder = host.inventory.encoders.find((e) => e.codec === onAir);
-    const why = lowerBitrateBlock(host.config, encoder);
+    const why = lowerBitrateBlock(host.config, host.encoder());
     $('lower-bitrate').disabled = !!why;
     $('lower-bitrate-help').textContent = why || LOWER_HELP;
     $('lower-bitrate-help').classList.toggle('static', !why); // why it is off stays a line

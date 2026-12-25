@@ -192,20 +192,22 @@ pub fn audience(room: &[Declared]) -> Option<Vec<Codec>> {
     Some(CODECS.into_iter().filter(|c| room.iter().all(|v| v.codecs.contains(c))).collect())
 }
 
-/// The Codec advice (count.js `codecAdvice`): `available` is what the encoders passed, best first;
-/// `current` the codec on air, None off air. A WHEP failure doesn't take a Viewer out.
-pub fn advice(room: &[Declared], available: &[Codec], current: Option<Codec>) -> Advice {
+/// The Codec advice (count.js `codecAdvice`): `approved` is what the encoders of both sides passed, best
+/// first, all of it in `blocked`: the page predicts a change of Encode on with it. `made` is what the side
+/// in use makes, the only codecs `best_common` may name; `current` the codec on air, None off air. A WHEP
+/// failure doesn't take a Viewer out.
+pub fn advice(room: &[Declared], approved: &[Codec], made: &[Codec], current: Option<Codec>) -> Advice {
     if room.is_empty() {
         return Advice::default();
     }
     let names = |keep: &dyn Fn(&Declared) -> bool| room.iter().filter(|v| keep(v)).map(|v| v.name.clone()).collect::<Vec<_>>();
-    let table: Vec<Blocked> = available.iter().map(|&codec| Blocked { codec, names: names(&|v| !v.codecs.contains(&codec)) }).collect();
+    let table: Vec<Blocked> = approved.iter().map(|&codec| Blocked { codec, names: names(&|v| !v.codecs.contains(&codec)) }).collect();
     let on_air = |keep: &dyn Fn(&Declared, Codec) -> bool| current.map_or_else(Vec::new, |c| names(&|v| keep(v, c)));
     Advice {
         cannot_decode: on_air(&|v, c| !v.codecs.contains(&c)),
         failed: on_air(&|v, c| v.whep_failed && !v.network_failure && !v.path_failure && v.codecs.contains(&c)),
         unreachable: on_air(&|v, c| (v.network_failure || v.path_failure) && v.codecs.contains(&c)),
-        best_common: table.iter().find(|t| t.names.is_empty()).map(|t| t.codec),
+        best_common: table.iter().find(|t| t.names.is_empty() && made.contains(&t.codec)).map(|t| t.codec),
         blocked: table.into_iter().filter(|t| !t.names.is_empty()).collect(),
     }
 }
@@ -241,10 +243,10 @@ pub fn viewers(room: &[Declared]) -> Vec<Viewer> {
     list
 }
 
-/// The host `count` (count-host.json): the tabs watching and the advice; no ingest measured.
-pub fn host_count(room: &[Declared], available: &[Codec], current: Option<Codec>) -> HostCount {
+/// The host `count` (count-host.json): the tabs watching and the `advice`; no ingest measured.
+pub fn host_count(room: &[Declared], approved: &[Codec], made: &[Codec], current: Option<Codec>) -> HostCount {
     let watching = viewers(room).iter().filter(|v| v.watching).count() as u32;
-    HostCount { watching, advice: advice(room, available, current), ingest_mbps: None, upstream: None }
+    HostCount { watching, advice: advice(room, approved, made, current), ingest_mbps: None, upstream: None }
 }
 
 /// A Viewer page's `count` (count-viewer.json): the tabs watching, the receiving tab marked.
@@ -346,11 +348,12 @@ mod tests {
         let mut failed = viewer("b", "B", &[Codec::H264], false);
         failed.whep_failed = true;
         let room = [viewer("a", "A", &[Codec::Av1, Codec::H264], true), failed];
-        let a = advice(&room, &[Codec::Av1, Codec::H265, Codec::H264], Some(Codec::Av1));
+        let all = [Codec::Av1, Codec::H265, Codec::H264];
+        let a = advice(&room, &all, &all, Some(Codec::Av1));
         assert_eq!((a.cannot_decode, a.failed, a.unreachable, a.best_common), (vec!["B".to_string()], vec![], vec![], Some(Codec::H264)));
         assert_eq!(a.blocked, vec![Blocked { codec: Codec::Av1, names: vec!["B".into()] }, Blocked { codec: Codec::H265, names: vec!["A".into(), "B".into()] }]);
-        assert_eq!(advice(&room, &[Codec::H264], Some(Codec::H264)).failed, vec!["B".to_string()], "the codec on air, and the failure not the network");
-        assert_eq!(advice(&[], &[Codec::H264], Some(Codec::H264)), Advice::default());
+        assert_eq!(advice(&room, &[Codec::H264], &[Codec::H264], Some(Codec::H264)).failed, vec!["B".to_string()], "the codec on air, and the failure not the network");
+        assert_eq!(advice(&[], &[Codec::H264], &[Codec::H264], Some(Codec::H264)), Advice::default());
     }
 
     #[test]
@@ -358,7 +361,7 @@ mod tests {
         let room = [viewer("a", "Ana", &[Codec::H264], false), viewer("b", "Bia", &[Codec::H264], true), viewer("a", "Ana B", &[Codec::H264], true)];
         let list = viewers(&room);
         assert_eq!(list.iter().map(|v| (v.id.as_str(), v.name.as_str(), v.watching)).collect::<Vec<_>>(), [("a", "Ana B", true), ("b", "Bia", true)]);
-        assert_eq!(host_count(&room, &[Codec::H264], None).watching, 2);
+        assert_eq!(host_count(&room, &[Codec::H264], &[Codec::H264], None).watching, 2);
         let count: Value = serde_json::from_str(&viewer_count(&room, Some("b"))).unwrap();
         assert_eq!(count, serde_json::json!({ "type": "count", "watching": 2, "viewers": [{ "name": "Ana B" }, { "name": "Bia", "you": true }] }));
         let shape: Value = serde_json::from_str(&fixture("count-viewer")).unwrap();
@@ -382,7 +385,7 @@ mod tests {
         assert_eq!((&wire["state"], &wire["watching"]), (&serde_json::json!("unreachable"), &serde_json::json!(false)));
         let unanswered = Declared::parse(r#"{"type":"capabilities","codecs":["h264"],"whepFailed":true,"whepFailure":"path","name":"Ana","tab":"a","watching":false}"#, "a").unwrap();
         assert_eq!(state(std::slice::from_ref(&unanswered)), [ViewerState::Connecting], "a request never answered is not the network");
-        let a = advice(&[unanswered], &[Codec::H264], Some(Codec::H264));
+        let a = advice(&[unanswered], &[Codec::H264], &[Codec::H264], Some(Codec::H264));
         assert_eq!((a.failed, a.unreachable), (vec![], vec!["Ana".to_string()]), "but the advice still names it");
     }
 }

@@ -207,7 +207,7 @@ mod tests {
         let mut inv = inventory();
         inv.monitors.push(inv.monitors[0].clone());
         inv.windows.clear();
-        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false }];
+        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false, cpu: true }];
         assert_eq!(summary(&inv), "2 monitors · 0 windows · H.264 via OpenH264 (CPU)");
     }
 }

@@ -1,0 +1,14 @@
+{
+  "type": "configure",
+  "config": {
+    "source": { "type": "monitor", "index": 0 },
+    "codec": "av1",
+    "encodeOn": "cpu",
+    "resolution": 1080,
+    "fps": 60,
+    "bitrateKbps": 10000,
+    "bitrateFromTable": true,
+    "microphone": false,
+    "exclusions": []
+  }
+}

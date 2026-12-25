@@ -1,0 +1,71 @@
+{
+  "about": "Encode on (issue #135, GLOSSARY): the side in use, the chosen one when it has an approved encoder, else the other, and what goes on air from it. Read by the core's tests (app-core/src/on_air.rs) and by the Host page's (server/test/host-model.test.js), so they can't drift. encoders: the inventory's; encodeOn and codec: the config's (encodeOn missing: gpu); cannotDecode: the codecs some Viewer can't decode (missing: none). offers: the page's Codec options. onAir: what the App starts and the page predicts, at 1080p60 with a Bitrate from table (kbps).",
+  "cases": [
+    {
+      "name": "both sides approved and nothing chosen: the GPU, as before the field",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "codec": "auto", "offers": ["auto", "av1", "h265", "h264"],
+      "onAir": { "codec": "av1", "encoder": "av1_nvenc", "kbps": 7000 }
+    },
+    {
+      "name": "the GPU chosen, with H.265 picked by hand",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "encodeOn": "gpu", "codec": "h265", "offers": ["auto", "av1", "h265", "h264"],
+      "onAir": { "codec": "h265", "encoder": "hevc_nvenc", "kbps": 8000 }
+    },
+    {
+      "name": "H.264 on the GPU is the GPU's encoder, wherever the CPU's is listed",
+      "encoders": [{ "codec": "h264", "encoder": "libopenh264", "cpu": true }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "av1", "encoder": "av1_nvenc" }],
+      "codec": "h264", "offers": ["auto", "av1", "h264"],
+      "onAir": { "codec": "h264", "encoder": "h264_nvenc", "kbps": 10000 }
+    },
+    {
+      "name": "a GPU with no H.264 encoder and H.264 kept: Auto on the GPU, not the CPU's H.264",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "codec": "h264", "offers": ["auto", "av1"],
+      "onAir": { "codec": "av1", "encoder": "av1_nvenc", "kbps": 7000 }
+    },
+    {
+      "name": "the CPU chosen under Auto",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "encodeOn": "cpu", "codec": "auto", "offers": ["h264"],
+      "onAir": { "codec": "h264", "encoder": "libopenh264", "kbps": 10000 }
+    },
+    {
+      "name": "the CPU chosen with AV1 picked by hand: H.264",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "encodeOn": "cpu", "codec": "av1", "offers": ["h264"],
+      "onAir": { "codec": "h264", "encoder": "libopenh264", "kbps": 10000 }
+    },
+    {
+      "name": "the CPU chosen with H.264 picked by hand: the CPU's encoder, not the GPU's",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "encodeOn": "cpu", "codec": "h264", "offers": ["h264"],
+      "onAir": { "codec": "h264", "encoder": "libopenh264", "kbps": 10000 }
+    },
+    {
+      "name": "the CPU chosen but not approved: the GPU, with its codec",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }],
+      "encodeOn": "cpu", "codec": "h265", "offers": ["auto", "av1", "h265", "h264"],
+      "onAir": { "codec": "h265", "encoder": "hevc_nvenc", "kbps": 8000 }
+    },
+    {
+      "name": "no GPU encoder approved: the CPU",
+      "encoders": [{ "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "codec": "auto", "offers": ["h264"],
+      "onAir": { "codec": "h264", "encoder": "libopenh264", "kbps": 10000 }
+    },
+    {
+      "name": "the Audience moves Auto on the GPU, inside the GPU's encoders",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "codec": "auto", "cannotDecode": ["av1", "h265"], "offers": ["auto", "av1", "h265", "h264"],
+      "onAir": { "codec": "h264", "encoder": "h264_nvenc", "kbps": 10000 }
+    },
+    {
+      "name": "the Audience never moves the CPU off H.264, not even one that can't decode it",
+      "encoders": [{ "codec": "av1", "encoder": "av1_nvenc" }, { "codec": "h265", "encoder": "hevc_nvenc" }, { "codec": "h264", "encoder": "h264_nvenc" }, { "codec": "h264", "encoder": "libopenh264", "cpu": true }],
+      "encodeOn": "cpu", "codec": "auto", "cannotDecode": ["h264"], "offers": ["h264"],
+      "onAir": { "codec": "h264", "encoder": "libopenh264", "kbps": 10000 }
+    }
+  ]
+}

@@ -30,6 +30,22 @@ impl CodecChoice {
     }
 }
 
+/// Where the Broadcaster wants the encode (GLOSSARY "Encode on", issue #135). Missing = Gpu, so an
+/// older saved config reads as the GPU; written only when Cpu. `encoders::in_use` says which side encodes.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EncodeOn {
+    #[default]
+    Gpu,
+    Cpu,
+}
+
+impl EncodeOn {
+    fn is_gpu(&self) -> bool {
+        *self == EncodeOn::Gpu
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Source {
@@ -63,11 +79,15 @@ impl Default for Advanced {
 #[serde(rename_all = "camelCase")]
 pub struct StreamConfig {
     pub source: Source,
+    /// The Broadcaster's choice, kept as it is while the side in use can't make it.
     pub codec: CodecChoice,
+    /// Changing it on the air is a Restart.
+    #[serde(default, skip_serializing_if = "EncodeOn::is_gpu")]
+    pub encode_on: EncodeOn,
     pub resolution: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
-    /// The page filled the bitrate from the table; under auto it follows the codec going on air.
+    /// The page filled the bitrate from the table; it follows the codec going on air.
     /// Missing (an older page or saved file) is typed (spec 2026-10-08-auto-codec-by-audience 3).
     #[serde(default)]
     pub bitrate_from_table: bool,
@@ -164,6 +184,9 @@ pub struct Encoder {
     /// (an older app) is false: a bitrate change Restarts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconfigures: bool,
+    /// It runs on the CPU (issue #135): the App says it, so nobody guesses from the name. Missing is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -184,6 +207,9 @@ pub struct Inventory {
     /// The app can Replay, so the page shows its controls. Missing in older apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<bool>,
+    /// The app takes `StreamConfig::encode_on`, so the page shows its field. Missing in older apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_on: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,6 +464,26 @@ mod tests {
             panic!("configure without lowerBitrate did not parse");
         };
         assert!(config.lower_bitrate, "a page from before the field: Auto-lower on");
+    }
+
+    #[test]
+    fn encode_on_is_the_gpu_when_missing_and_only_written_for_the_cpu() {
+        let Incoming::Configure { config } = serde_json::from_str(&fixture("configure-cpu")).unwrap() else { panic!() };
+        assert_eq!((config.encode_on, config.codec), (EncodeOn::Cpu, CodecChoice::Av1));
+        assert_eq!(serde_json::to_value(&config).unwrap()["encodeOn"], "cpu");
+        let Incoming::Configure { config } = serde_json::from_str(&fixture("configure")).unwrap() else { panic!() };
+        assert_eq!(config.encode_on, EncodeOn::Gpu, "missing");
+        assert!(serde_json::to_value(&config).unwrap().get("encodeOn").is_none(), "the GPU isn't written");
+        let mut unknown = value("configure-cpu");
+        unknown["config"]["encodeOn"] = "npu".into();
+        assert!(serde_json::from_value::<Incoming>(unknown).is_err(), "a third side is refused");
+
+        let inventory: Inventory = serde_json::from_value(value("inventory")).unwrap();
+        assert_eq!(inventory.encode_on, Some(true));
+        assert_eq!(inventory.encoders.iter().map(|e| e.cpu).collect::<Vec<_>>(), [false, false, false, true], "missing is false");
+        let mut old = value("inventory");
+        old.as_object_mut().unwrap().remove("encodeOn");
+        assert_eq!(serde_json::from_value::<Inventory>(old).unwrap().encode_on, None, "an older app");
     }
 
     #[test]

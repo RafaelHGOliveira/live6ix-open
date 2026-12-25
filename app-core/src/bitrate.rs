@@ -1,5 +1,6 @@
 //! Auto bitrate (spec 3.1). Mirrors server/public/bitrate.js; a test compares both.
-use crate::protocol::{Codec, CodecChoice, Inventory};
+use crate::encoders;
+use crate::protocol::{Codec, CodecChoice, EncodeOn, Encoder, Inventory, StreamConfig};
 
 pub const MIN_KBPS: u32 = 1000;
 pub const MAX_KBPS: u32 = 16000;
@@ -35,6 +36,12 @@ pub fn effective(choice: CodecChoice, approved: &[Codec]) -> Codec {
     })
 }
 
+/// The choice as it counts among the codecs the side in use makes: one it can't make resolves as Auto
+/// does, and is only kept in the config (GLOSSARY "Encode on").
+fn counted(choice: CodecChoice, made: &[Codec]) -> CodecChoice {
+    if choice.fixed().is_some_and(|c| !made.contains(&c)) { CodecChoice::Auto } else { choice }
+}
+
 /// Earlier in AV1 → H.265 → H.264.
 pub fn better(a: Codec, b: Codec) -> bool {
     let rank = |c| [Codec::Av1, Codec::H265, Codec::H264].iter().position(|&x| x == c);
@@ -47,9 +54,21 @@ pub fn allowed(approved: &[Codec], audience: Option<&[Codec]>) -> Vec<Codec> {
     approved.iter().copied().filter(|c| audience.is_none_or(|a| a.contains(c))).collect()
 }
 
-/// The codecs the inventory's encoders passed, best first (codecs.js `inventoryCodecs`).
-pub fn inventory_codecs(inventory: &Inventory) -> Vec<Codec> {
-    [Codec::Av1, Codec::H265, Codec::H264].into_iter().filter(|c| inventory.encoders.iter().any(|e| e.codec == *c)).collect()
+/// The codecs these encoders make, best first (codecs.js `codecsOf`).
+pub fn codecs(encoders: &[Encoder]) -> Vec<Codec> {
+    [Codec::Av1, Codec::H265, Codec::H264].into_iter().filter(|c| encoders.iter().any(|e| e.codec == *c)).collect()
+}
+
+/// The codecs the side in use makes (`encoders::in_use`), best first (codecs.js `codecsInUse`): what goes
+/// on air and the Codec advice's best one come from these. `config::approved` has both sides'.
+pub fn codecs_in_use(inventory: &Inventory, encode_on: EncodeOn) -> Vec<Codec> {
+    codecs(&encoders::in_use(&inventory.encoders, encode_on))
+}
+
+/// The config's codec choice as it counts on the side in use (`counted`), and the codecs that side makes.
+pub fn choice_in_use(config: &StreamConfig, inventory: &Inventory) -> (CodecChoice, Vec<Codec>) {
+    let made = codecs_in_use(inventory, config.encode_on);
+    (counted(config.codec, &made), made)
 }
 
 #[cfg(test)]
@@ -115,12 +134,14 @@ mod tests {
     }
 
     #[test]
-    fn inventory_codecs_are_best_first() {
+    fn codecs_in_use_are_the_sides_best_first() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/protocol/inventory.json");
         let mut inventory: Inventory = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(inventory_codecs(&inventory), [Codec::Av1, Codec::H265, Codec::H264]);
+        assert_eq!(codecs_in_use(&inventory, EncodeOn::Gpu), [Codec::Av1, Codec::H265, Codec::H264]);
+        assert_eq!(codecs_in_use(&inventory, EncodeOn::Cpu), [Codec::H264]);
         inventory.encoders.reverse();
-        assert_eq!(inventory_codecs(&inventory), [Codec::Av1, Codec::H265, Codec::H264], "order is the codecs', not the encoders'");
+        assert_eq!(codecs_in_use(&inventory, EncodeOn::Gpu), [Codec::Av1, Codec::H265, Codec::H264], "order is the codecs', not the encoders'");
         inventory.encoders.clear();
-        assert!(inventory_codecs(&inventory).is_empty());
-    }}
+        assert!(codecs_in_use(&inventory, EncodeOn::Gpu).is_empty());
+    }
+}

@@ -188,9 +188,16 @@
             <p id="source-help" class="help warn" role="alert" hidden></p>
           </div>
           <div class="group">
-            <h2><button id="video-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="video-body">Video</button></h2>
+            <div id="video-head">
+              <h2><button id="video-toggle" type="button" class="ghost fold" aria-expanded="true" aria-controls="video-body">Video</button></h2>
+              <p id="encode-on-why" class="help" hidden></p>
+            </div>
             <div id="video-body" class="fold-body">
             <div class="pair">
+              <div id="encode-on-field" class="field wide">
+                <label class="field" title="On the CPU the codec is H.264, a bitrate change on air reconnects the Viewers, and the App can't lower the bitrate by itself."><span class="label">Encode on</span><select id="encode-on" aria-describedby="encode-on-why encode-on-help"><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
+                <p id="encode-on-help" class="help static" aria-live="polite">On the CPU the codec is H.264, a bitrate change on air reconnects the Viewers, and the App can't lower the bitrate by itself.</p>
+              </div>
               <label class="field"><span class="label">Codec</span><select id="codec"></select></label>
               <label class="field"><span class="label">Resolution</span>
                 <select id="resolution"><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option></select>

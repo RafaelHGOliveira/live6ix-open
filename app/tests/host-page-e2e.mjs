@@ -14,19 +14,27 @@
 // - it is a first launch (issue #38): no config.json yet (SCREEN_SHARE_CONFIG names one in a fresh
 //   folder), and Start alone, with nothing configured or answered first, goes on air with the
 //   defaults (the main monitor, Transmit on);
+// - Encode on (issue #135) goes CPU, GPU, CPU in the one Live, with a codec only the GPU makes picked by
+//   hand and a Bitrate from table: each is one Restart, the stats name that side's encoder, new frames come
+//   after it, the CPU warning comes and goes, and the choice and the kept codec are in config.json at the
+//   end. It needs an encoder approved on each side, and says so and goes on without one;
 // - Start goes on air (FFmpeg sending RTP to the App's media hub), Pause stops, Resume goes
 //   on air again, and End stream tells the page `ended` and quits the App with code 0.
+//
+// With Playwright's Chromium installed (as for viewer-e2e.mjs) a headless, muted Viewer also decodes the
+// picture after each of those Restarts; without it the run says that only FFmpeg's frames were checked.
 //
 // E2E_CODEC=h264|h265|av1 puts that codec on air instead of the defaults' (Auto), and checks the
 // state names it.
 import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { autoBitrate } from '../../server/public/bitrate.js';
 
 const exe = process.argv[2] ?? fileURLToPath(new URL('../target/debug/live6ix-open.exe', import.meta.url));
 const ON_AIR_MS = 30000;
@@ -69,6 +77,36 @@ function onLoopbackAlone(when, { ffmpeg = false } = {}) {
   assert.deepEqual(open.filter(([, address]) => !['127.0.0.1', '::1'].includes(address)), [], `${when}: a socket outside loopback`);
 }
 
+// A headless, muted Viewer past the Name gate; null without Playwright.
+let browser = null;
+async function joinAsViewer(link) {
+  const playwright = await import('playwright').catch(() => null);
+  if (!playwright) return null;
+  // H.265 only decodes in the full Chromium, still headless (viewer-e2e.mjs).
+  browser = await playwright.chromium.launch({ channel: process.env.E2E_CODEC === 'h265' ? 'chromium' : undefined, args: ['--mute-audio'] });
+  const page = await browser.newPage();
+  await page.goto(link);
+  await page.fill('#gate-name', 'Ana');
+  await page.press('#gate-name', 'Enter');
+  return page;
+}
+
+// The Viewer decodes new frames: at least 10 more in a second. A count that went back is the new
+// connection's after a Restart, and is asked again.
+async function decodes(viewer, when) {
+  const frames = () => viewer.evaluate(() => {
+    const v = document.querySelector('#stage video');
+    return v.readyState >= 2 && !v.paused ? v.getVideoPlaybackQuality().totalVideoFrames : null;
+  });
+  for (const deadline = Date.now() + ON_AIR_MS; Date.now() < deadline;) {
+    const before = await frames();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const after = await frames();
+    if (before != null && after != null && after - before >= 10) return;
+  }
+  assert.fail(`${when}: the Viewer decodes no new frame`);
+}
+
 try {
   const url = new URL(await within(STEP_MS * 6, gotHostPage, 'host_page line'));
   assert.equal(url.hostname, '127.0.0.1', 'the Host page is on loopback');
@@ -85,8 +123,12 @@ try {
 
   const ws = new WebSocket(`ws://${url.host}/api/ws/${page}`);
   const waiting = [];
+  const latest = {};
+  const states = [];
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
+    latest[m.type] = m;
+    if (m.type === 'state') states.push(m);
     for (const w of [...waiting]) if (w.test(m)) { waiting.splice(waiting.indexOf(w), 1); w.resolve(m); }
   });
   const next = (test, ms, what) => within(ms, new Promise((resolve) => waiting.push({ test, resolve })), what);
@@ -113,6 +155,49 @@ try {
   console.log(`Start: on air${wanted ? ` as ${wanted}` : ', on a first launch, with nothing configured or answered first'}`);
   onLoopbackAlone('on air', { ffmpeg: true });
   console.log('no socket of the App or its FFmpeg outside loopback');
+
+  // Encode on: CPU, GPU, CPU in this Live.
+  const { encoders } = latest.inventory;
+  const switched = [true, false].every((cpu) => encoders.some((e) => (e.cpu === true) === cpu));
+  // A codec the CPU doesn't make, so that keeping it shows. Not H.265: Playwright's Chromium can't decode it.
+  const kept = wanted ?? (encoders.some((e) => e.codec === 'av1') ? 'av1' : 'auto');
+  if (switched) {
+    const isLan = (m) => m.type === 'reach' && m.links?.some((l) => l.path === 'lan');
+    const reach = latest.reach && isLan(latest.reach) ? latest.reach : await next(isLan, STEP_MS * 6, 'checked Reach');
+    const viewer = await joinAsViewer(reach.links.find((l) => l.path === 'lan').url);
+    if (viewer) await decodes(viewer, 'before the switch');
+    else console.log('Playwright isn\'t installed: the picture is checked by FFmpeg\'s new frames alone');
+    for (const [i, encodeOn] of ['cpu', 'gpu', 'cpu'].entries()) {
+      const label = `Encode on ${encodeOn} (${i + 1} of 3)`;
+      const from = states.length;
+      const { encodeOn: before, ...current } = latest.state.config;
+      send({ type: 'configure', config: { ...current, codec: kept, bitrateFromTable: true, ...(encodeOn === 'cpu' ? { encodeOn } : {}) } });
+      await state('restarting', STEP_MS);
+      const { codec, config: aired } = await state('streaming', ON_AIR_MS);
+      assert.deepEqual([aired.encodeOn ?? 'gpu', aired.codec], [encodeOn, kept], `${label}: the choice, and the codec kept`);
+      if (encodeOn === 'cpu') assert.equal(codec, 'h264', `${label}: H.264 on air`);
+      else if (kept !== 'auto') assert.equal(codec, kept, `${label}: the codec is back`);
+      assert.equal(aired.bitrateKbps, autoBitrate(codec, aired.resolution, aired.fps), `${label}: the bitrate follows ${codec}'s table`);
+      // The samples of this FFmpeg alone: the one before it is gone at `restarting`. Its first may be short of frames.
+      const encoder = encoders.find((e) => e.codec === codec && (e.cpu === true) === (encodeOn === 'cpu')).encoder;
+      let fps = 0;
+      for (let sample = 0; sample < 8 && fps < aired.fps / 2; sample++) {
+        const stats = await next((m) => m.type === 'stats', STEP_MS, 'stats');
+        assert.equal(stats.encoder, encoder, `${label}: the stats name its encoder`);
+        fps = stats.fps;
+      }
+      assert.ok(fps >= aired.fps / 2, `${label}: ${fps} new frames a second for ${aired.fps}`);
+      if (viewer) await decodes(viewer, label);
+      const since = states.slice(from);
+      const restarts = since.filter((s, k) => s.state === 'restarting' && since[k - 1]?.state !== 'restarting').length;
+      assert.equal(restarts, 1, `${label}: one Restart, not ${since.map((s) => s.state).join(', ')}`);
+      assert.equal(latest.state.warnings.some((w) => w.startsWith('Encoding on the CPU')), encodeOn === 'cpu', `${label}: the CPU warning (${latest.state.warnings.join(' | ')})`);
+      console.log(`${label}: ${encoder}, ${fps.toFixed(1)} fps, ${aired.bitrateKbps} kbit/s, one Restart${viewer ? ', the Viewer decodes it' : ''}`);
+    }
+  } else {
+    console.log(`SKIPPED Encode on: it needs an encoder approved on each side, and this PC has ${encoders.map((e) => e.encoder).join(', ') || 'none'}`);
+  }
+
   send({ type: 'stop' });
   await state('stopped', STEP_MS);
   console.log('Pause: stopped');
@@ -125,11 +210,17 @@ try {
   assert.deepEqual(await ended, { type: 'ended', reason: 'app_closed' });
   assert.equal(await within(STEP_MS, exited, 'exit'), 0, 'End stream quits the App');
   console.log('End stream: the App quit');
+  if (switched) {
+    const { last } = JSON.parse(readFileSync(config, 'utf8'));
+    assert.deepEqual([last.encodeOn, last.codec], ['cpu', kept], 'the choice and the codec kept for the GPU are saved for the next launch');
+    console.log('config.json: the CPU and the kept codec saved');
+  }
   console.log('ok');
 } catch (e) {
   app.kill();
   console.error(e);
   process.exitCode = 1;
 } finally {
+  await browser?.close();
   rmSync(fresh, { recursive: true, force: true });
 }

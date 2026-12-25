@@ -69,6 +69,8 @@ When no earlier Path holds, the link leads to the Rendezvous page (the Viewer pa
 | `apps` | ≤ 200 | app truncates to 200; server checks |
 | `encoders[]` | `codec` in `av1`, `h265`, `h264`; `encoder` ≤ 32 chars | server checks |
 | `encoders[].reconfigures` | optional boolean, missing is `false` (an older app): the bitrate changes inside the running FFmpeg (live-bitrate spec section 6) | app sets it; server checks (ticket 08) |
+| `encoders[].cpu` | optional boolean, missing is `false`: this encoder runs on the CPU (issue #135). The App says it, so neither the page nor the core guesses from a name | app sets it |
+| `encodeOn` | optional boolean, missing is `false`: the App takes `config.encodeOn`, so the page shows its field. This App always sends `true` | app sets it |
 | `microphone`, `processLoopback` | boolean | server checks |
 | `microphones` | optional, ≤ 32 `{id, name}`, the active capture devices (Windows; issue #29) | app takes the first 32 (#59); server checks |
 | `microphones[].id` | 1 to 256 chars (code points) | app skips a device with a longer id (#59); server checks |
@@ -84,11 +86,12 @@ A `configure` the headless app takes on stdin (or the window sends) never passes
 | Field | Limit |
 |---|---|
 | `source` | `{type: "monitor", index: 0–15}` or `{type: "window", id: ≤ 32 chars}` |
-| `codec` | `auto`, `av1`, `h265`, `h264` |
+| `codec` | `auto`, `av1`, `h265`, `h264`: the Broadcaster's choice, kept while the side in use can't make it (`encodeOn`) |
+| `encodeOn` | `gpu` or `cpu`, optional; missing is `gpu` (an older saved file), and `gpu` isn't written (issue #135); anything else is `rejected`. The side in use is the chosen one when it has an approved encoder, else the other; a `codec` it can't make resolves as Auto does (`encode-on-cases.json`, read by the page's and the core's tests). A change on air is a Restart |
 | `resolution` | 1440, 1080, 720 |
 | `fps` | 120, 90, 60, 30 (120 and 90 experimental, 2026-10-11; an older app reconciles them to 60) |
 | `bitrateKbps` | integer, 1000–16000 (`public/bitrate.js` `MIN_KBPS`/`MAX_KBPS`) |
-| `bitrateFromTable` | boolean, optional; missing is `false` (typed). Under auto, `true` makes the bitrate follow the table of the codec on air (spec 2026-10-08-auto-codec-by-audience 3) |
+| `bitrateFromTable` | boolean, optional; missing is `false` (typed). `true` makes the bitrate follow the table of the codec on air, what Auto (spec 2026-10-08-auto-codec-by-audience 3) or `encodeOn` resolved to |
 | `replay` | boolean, optional; missing is `false` (an older page or saved file). The app sets it off unless its inventory says `replay` (issue #48); changing it on air is a Restart |
 | `transmit` | boolean, optional; missing is `true` (an older page or saved file). Off with `replay` on is Replay only (issue #49): no RTSP, the `state` says `replay`. The app sets it on unless its inventory says `replay`, refuses both off on air and a Start with both off; changing it on air is a Restart |
 | `replayMinutes` | integer, 1–10, optional; missing is 5 (`public/form.js` `MAX_REPLAY_MINUTES`; the app's `replay::MAX_MINUTES`). A change needs no Restart |
@@ -166,6 +169,9 @@ host's side explains it, `{ kind: "upload", blocked }` (integer %, 25–100) or
 fps), judged on the transmitter's samples since the oldest of those reports began, under what is on
 air now. Readers ignore a `kind` they don't know. The App names it itself (`causes.rs`, issue #28);
 with no relay, live6ix's `server` kind (the relay's discards) is never sent.
+
+In the same `count`, `bestCommon` is one of the codecs of the side in use (Encode on, issue #135), while
+`blocked` lists both sides': the page predicts a change of side with it.
 
 ## Host thumbnail (spec 2026-10-09-host-thumbnail 3)
 

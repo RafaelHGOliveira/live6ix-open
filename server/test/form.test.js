@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MAX_EXCLUSIONS, sourceValue, parseSource, sourceAvailable, exclusionRows, bitrateField, parseBitrate,
   formConfig, startBlocker, sameConfig, advancedFromFields, advancedFields, ADVANCED_DEFAULTS, appSound, listedExclusions, replayEstimate, canSaveReplay, bothOff, lockedBox, lowerBitrateBlock, BOTH_OFF, validHotkey, hotkeyFromEvent, hotkeyLabel,
-  micDeviceOptions, micDeviceView, micDeviceField,
+  micDeviceOptions, micDeviceView, micDeviceField, encodeOnView, encodeOnField,
 } from '../public/form.js';
 import { validateBitrate, MIN_KBPS, MAX_KBPS } from '../public/bitrate.js';
 import { readFileSync } from 'node:fs';
@@ -123,6 +123,56 @@ test('Transmit: only off is written, and a toggle is a change to send', () => {
   assert.equal(sameConfig(off, { ...off, transmit: true }), false);
   const { transmit, ...on } = off;
   assert.ok(sameConfig(on, { ...on, transmit: true }), 'missing is on');
+});
+
+test('Encode on: only the CPU is written, a change is one to send, and no field on the page keeps what was saved', () => {
+  assert.equal('encodeOn' in formConfig(fields({ encodeOn: 'gpu' }), config), false);
+  const cpu = formConfig(fields({ encodeOn: 'cpu' }), config);
+  assert.equal(cpu.encodeOn, 'cpu');
+  assert.equal(sameConfig(cpu, config), false);
+  assert.ok(sameConfig({ ...config, encodeOn: 'gpu' }, config), 'missing is the GPU');
+  assert.equal(formConfig(fields(), cpu).encodeOn, 'cpu', 'the field hidden: as it was');
+  assert.equal('encodeOn' in formConfig(fields({ encodeOn: 'gpu' }), cpu), false, 'back to the GPU');
+  assert.equal(startBlocker({ ...cpu, codec: 'av1' }, inventory), null, 'a codec kept for the GPU blocks nothing');
+});
+
+const approvedOn = (cpu) => ({ ...inventory, encoders: inventory.encoders.filter((e) => (e.cpu === true) === cpu) });
+
+test('Encode on: free with both sides approved, hidden for an App that doesn\'t take the choice', () => {
+  assert.deepEqual(encodeOnView(inventory, config), { hidden: false, value: 'gpu', why: '' });
+  assert.deepEqual(encodeOnView(inventory, { ...config, encodeOn: 'cpu' }), { hidden: false, value: 'cpu', why: '' });
+  const { encodeOn, ...older } = inventory;
+  assert.equal(encodeOnView(older, config).hidden, true);
+  assert.equal(encodeOnField(older, 'gpu'), undefined, 'and nothing is sent for it');
+  assert.deepEqual(encodeOnView(null, null), { hidden: true, value: 'gpu', why: '' }, 'no lists yet: no reason');
+});
+
+test('Encode on: with one side approved it is locked there, whatever was chosen, and says why', () => {
+  for (const encodeOn of ['gpu', 'cpu']) {
+    const chosen = { ...config, encodeOn };
+    assert.deepEqual(encodeOnView(approvedOn(true), chosen), { hidden: false, value: 'cpu', why: 'No GPU encoder works on this PC.' });
+    assert.deepEqual(encodeOnView(approvedOn(false), chosen), { hidden: false, value: 'gpu', why: 'The CPU encoder doesn\'t work on this PC.' });
+    assert.deepEqual(encodeOnView({ ...inventory, encoders: [] }, chosen), { hidden: false, value: encodeOn, why: '' }, 'neither side: free, no false reason');
+  }
+});
+
+test('Encode on: another setting changed while it is locked sends the saved choice, not the side shown', () => {
+  const cpu = { ...config, encodeOn: 'cpu' };
+  // The form as page.js reads it: the locked select's own value, and another field changed.
+  const sent = (lists, saved) => formConfig(fields({ encodeOn: encodeOnField(lists, encodeOnView(lists, saved).value), bitrate: '6' }), saved);
+  assert.equal(sent(approvedOn(false), cpu).encodeOn, 'cpu', 'locked on the GPU');
+  assert.equal(sent(approvedOn(false), cpu).bitrateKbps, 6000);
+  assert.equal('encodeOn' in sent(approvedOn(true), config), false, 'locked on the CPU: the GPU, which isn\'t written');
+  assert.equal(encodeOnView(inventory, sent(approvedOn(false), cpu)).value, 'cpu', 'it applies again once that side is approved');
+  assert.equal(sent(inventory, cpu).encodeOn, 'cpu', 'free: what the select says');
+  assert.equal(encodeOnField(inventory, 'gpu'), 'gpu');
+});
+
+test('lowerBitrateBlock: on the CPU the reason names it, and Replay only still wins', () => {
+  const cpu = inventory.encoders.find((e) => e.cpu);
+  assert.equal(cpu.encoder, 'libopenh264');
+  assert.equal(lowerBitrateBlock({}, cpu), 'On the CPU the App can\'t lower the bitrate by itself.');
+  assert.equal(lowerBitrateBlock({ transmit: false, replay: true }, cpu), 'Nothing is uploaded in Replay only: the bitrate stays.');
 });
 
 test('lowerBitrateBlock: why Auto-lower is off, and Replay only only with Replay on', () => {

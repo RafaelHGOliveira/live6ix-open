@@ -1,6 +1,6 @@
 # live6ix-open
 
-A local version of live6ix, published with its source: a Windows app that captures your screen, encodes it on your own GPU and serves the stream to your friends' browsers straight from your PC, with no VPS, no account and no server of the author's. It is source-available, not open source: see License below. The decisions behind v1 live in this repo's GitHub issues, starting from the map issue labelled `wayfinder:map`.
+A local version of live6ix, published with its source: a Windows app that captures your screen, encodes it on your own GPU (or CPU) and serves the stream to your friends' browsers straight from your PC, with no VPS, no account and no server of the author's. It is source-available, not open source: see License below. The decisions behind v1 live in this repo's GitHub issues, starting from the map issue labelled `wayfinder:map`.
 
 Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser. **v1 can't run where Smart App Control is on**: check before you download (below).
 
@@ -33,6 +33,22 @@ The App keeps checking while it is open. If your internet address changes during
 
 **Your IP address.** The video goes straight from your PC to each friend's browser, with no server in between, so your friends' browsers have to know your internet address (IP). As the Host page says: "Anyone with the link can find out your IP address. Send it only to people you trust." Your PC sees each Viewer's address too, but Viewers don't see each other's. To set the connection up, both sides ask public servers (STUN, and Nostr relays on some networks), which see their addresses but not the video, the names or the chat. On those networks the link opens a page on GitHub, which sees the address of whoever opens it.
 
+## Encode on the GPU or the CPU
+
+**Encode on**, in the Host page's Video settings, says which part of your PC compresses the video. **GPU** is the default and the right choice for most PCs. Choose **CPU** when the GPU is the busy part (a game at its limit, another program using the GPU's encoder, a driver that misbehaves) and the processor has room. Only the encoding moves: the GPU still captures the screen and resizes the picture, so it is relieved, not idle.
+
+On the CPU:
+
+- The codec is H.264, the only one the App makes there. The codec you had chosen comes back when you go back to **GPU**.
+- A new bitrate on air restarts the stream, and your friends reconnect by themselves. Set it before you start.
+- The App can't lower the bitrate by itself when your upload can't keep up, so that box is off.
+- The stream can use more upload than the bitrate you set, most of all with a lot of movement.
+- The processor works harder. If frames drop, lower the resolution or the FPS: the App never does it for you.
+
+You can switch during a live: the link stays, and your friends reconnect by themselves. The App remembers the choice, and a Replay is encoded there too.
+
+When only one of the two passes the App's check, the field is locked on it and says why: "No GPU encoder works on this PC." or "The CPU encoder doesn't work on this PC." Your saved choice stays, and applies again once that side passes.
+
 ## Clips
 
 With Replay on, the App keeps the last minutes of your screen in memory, and saving a Clip writes an MP4 to the `Live6ix` folder in your Videos folder (wherever Windows keeps it). The Host page lets you choose another folder.
@@ -55,14 +71,16 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "That window or monitor is gone. Pick another source." and "The captured window or monitor is gone. Pick another source.": choose a source again on the Host page.
 - "Turn on Transmit or Replay.": both are off on the Host page; turn one on.
 - "The captured window is gone. Pick another source.", on the Host page: the same, from FFmpeg.
-- "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
+- "The video encoder could not start. Pick another codec, encode on the CPU, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it): the GPU's encoder failed. Do one of the three, then start again; for the CPU, choose it in **Encode on** (above). The stream stays stopped until you do: the App never moves to the CPU by itself.
+- "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder.": the same on a PC whose CPU encoder didn't pass the App's check.
+- "The video encoder could not start. See the FFmpeg log below." (the CPU's encoder failed) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
 - "FFmpeg failed: …" on the Card: the Host page says what happened in one line, with FFmpeg's log under it.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.
 - "The video server stopped (…): restarting the stream": the part of the App that sends the video to your friends hit an error and started again; friends reconnect by themselves. If it keeps happening, the stream ends with "The video server keeps stopping". "The video server stopped (…) and started again": the same while nothing was going out to friends (stopped, paused or with Replay only). There is nothing to do, and a Replay goes on.
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the GPU."
 - "Encoder can't keep up: frames are being dropped. Lower the FPS or the resolution, or close what is using the CPU.": the same while the CPU encodes.
-- "Encoding on the CPU (libopenh264): expect high CPU use.": no GPU encoder passed the App's check. You can still pick any resolution and FPS; if frames drop, lower them. With this encoder the App can't lower the bitrate by itself, and changing it on air reconnects your friends.
+- "Encoding on the CPU (libopenh264): expect high CPU use.": you chose **CPU** in **Encode on** (above), or no GPU encoder passed the App's check. You can still pick any resolution and FPS; if frames drop, lower them. With this encoder the App can't lower the bitrate by itself, and changing it on air reconnects your friends.
 - "This Windows does not allow separating sound by app: the entire PC sound will go out." and "Couldn't isolate …'s sound; the whole PC's sound goes on air": your friends hear everything your PC plays.
 - "The chosen microphone isn't connected: nothing from it goes on air.": plug it back in, or pick another on the Host page.
 - Saving a Clip: "Nothing new to save" (nothing new since the last Clip), "Failed: disk full", or "Failed: …" with the reason; nothing is lost from the Replay, so you can save again. Choosing the Clips folder: "Failed: that folder's path is too long" or "Failed: couldn't keep that folder".

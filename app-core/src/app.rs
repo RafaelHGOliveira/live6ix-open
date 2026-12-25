@@ -170,7 +170,8 @@ impl<P: Platform> App<'_, P> {
             let _ = self.events.send(control::Event::State(state));
         }
         let on_air = self.stream.codec().filter(|_| self.reported_state() == StreamState::Streaming);
-        let mut count = room::host_count(&self.room, &crate::bitrate::inventory_codecs(&self.inventory), on_air);
+        let made = crate::bitrate::codecs_in_use(&self.inventory, self.on_air.config().encode_on);
+        let mut count = room::host_count(&self.room, &config::approved(&self.inventory), &made, on_air);
         let mut viewers = room::viewers(&self.room);
         // The Freeze cause of each Viewer and the Broadcaster's side (issue #28).
         self.follow_air();
@@ -953,7 +954,7 @@ mod tests {
     /// `run_session` on the test platform, with the fixture's inventory and its default config.
     async fn session_loop(env: &Env, job: Arc<TestJob>, control: Control, shutdown: &mut mpsc::UnboundedReceiver<()>) {
         let inventory = inventory();
-        let config = config::default_config(&config::approved(&inventory), TestPlatform::DEFAULT_EXCLUSIONS);
+        let config = config::restore(&Default::default(), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
         run_session::<TestPlatform>(env, job, inventory, config, shutdown, control).await
     }
 
@@ -967,7 +968,7 @@ mod tests {
         let (control, commands, mut events) = fresh_control();
         let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
         let script = async {
-            let mut on = config::default_config(&config::approved(&inventory()), TestPlatform::DEFAULT_EXCLUSIONS);
+            let mut on = config::restore(&Default::default(), &inventory(), TestPlatform::DEFAULT_EXCLUSIONS);
             on.replay = true;
             on.replay_hotkey = "Ctrl+Alt+F11".into();
             commands.send(Command::Configure(on)).unwrap();
@@ -1006,7 +1007,7 @@ mod tests {
             let (control, commands, mut seen) = fresh_control();
             let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
             let script = async {
-                let on = StreamConfig { replay: true, ..config::default_config(&config::approved(&inventory()), TestPlatform::DEFAULT_EXCLUSIONS) };
+                let on = StreamConfig { replay: true, ..config::restore(&Default::default(), &inventory(), TestPlatform::DEFAULT_EXCLUSIONS) };
                 commands.send(Command::Configure(on)).unwrap();
                 commands.send(Command::Start).unwrap();
                 commands.send(Command::SaveReplay).unwrap();
@@ -1592,7 +1593,7 @@ mod tests {
     /// `session`, with the receiving end of what it tells the window.
     fn session_with_events(env: &Env) -> (App<'_, TestPlatform>, mpsc::UnboundedReceiver<control::Event>) {
         let inventory = inventory();
-        let config = config::default_config(&config::approved(&inventory), TestPlatform::DEFAULT_EXCLUSIONS);
+        let config = config::restore(&Default::default(), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
         let (status_tx, status_rx) = mpsc::unbounded_channel();
         let (events, seen) = mpsc::unbounded_channel();
         let job = Arc::new(TestJob::default());
@@ -2022,6 +2023,7 @@ mod tests {
         assert_eq!(s.warnings, vec!["w".to_string()]);
         s.on_status(Status::Error("boom".into()));
         assert_eq!((s.stream.state(), s.stream.codec(), s.stream.message()), (StreamState::Error, None, Some("boom")));
+        assert_eq!(s.snapshot().warnings, vec!["w".to_string()], "still the failed attempt's: the page reads its side in them");
         s.on_status(Status::Streaming(Codec::H264));
         assert_eq!(s.stream.message(), None, "streaming again clears the error");
         s.on_status(Status::Stopped);
@@ -2121,6 +2123,60 @@ mod tests {
         s.inventory.windows.clear();
         s.publish();
         assert!(matches!(events.try_recv(), Ok(control::Event::Inventory(i)) if i.windows.is_empty()));
+    }
+
+    /// Encode on (issue #135), at the session: one Restart, on the CPU's encoder, and an advice that promises
+    /// only what the CPU makes and still says who lacks the GPU's codecs, whatever order they are listed in.
+    #[tokio::test]
+    async fn on_the_cpu_the_advice_promises_h264_and_still_says_who_lacks_the_gpus_codecs() {
+        let env = env("encode-on");
+        let (mut s, mut events) = session_with_events(&env);
+        s.inventory.encoders.reverse();
+        let ana = room::Declared { tab: "a".into(), name: "Ana".into(), codecs: vec![Codec::H264], whep_failed: false, network_failure: false, path_failure: false, watching: true };
+        let mut advice = |s: &mut App<'_, TestPlatform>| {
+            s.publish();
+            let mut last = None;
+            while let Ok(event) = events.try_recv() {
+                if let control::Event::Count(count) = event {
+                    last = Some(count.advice);
+                }
+            }
+            last.expect("a new count")
+        };
+        let bia = room::Declared { tab: "b".into(), name: "Bia".into(), codecs: vec![Codec::Av1, Codec::H264], ..ana.clone() };
+        let lacks = |codec, names: &[&str]| crate::protocol::Blocked { codec, names: names.iter().map(|n| n.to_string()).collect() };
+        s.command(Command::Room(vec![bia.clone()])).await;
+        s.command(Command::Start).await;
+        s.on_status(Status::Streaming(Codec::Av1));
+        let on_gpu = advice(&mut s);
+        assert_eq!((on_gpu.blocked, on_gpu.best_common), (vec![lacks(Codec::H265, &["Bia"])], Some(Codec::Av1)));
+
+        s.command(Command::Configure(StreamConfig { encode_on: crate::protocol::EncodeOn::Cpu, ..s.on_air.config().clone() })).await;
+        assert_eq!((s.stream.state(), s.job.stops.load(Ordering::Relaxed)), (StreamState::Restarting, 1), "one Restart");
+        s.on_status(Status::Streaming(Codec::H264));
+        let on_cpu = advice(&mut s);
+        assert_eq!((on_cpu.blocked, on_cpu.best_common), (vec![lacks(Codec::H265, &["Bia"])], Some(Codec::H264)), "AV1 works for Bia, but the CPU doesn't make it");
+
+        s.command(Command::Room(vec![ana, bia])).await;
+        let both = advice(&mut s);
+        assert_eq!((both.blocked, both.best_common), (vec![lacks(Codec::Av1, &["Ana"]), lacks(Codec::H265, &["Ana", "Bia"])], Some(Codec::H264)), "best first: the page predicts the way back to the GPU with it");
+        s.stop_stream().await;
+    }
+
+    /// Encode on (issue #135): a GPU encoder that can't start never moves the Stream to the CPU by itself.
+    #[tokio::test]
+    async fn an_encoder_that_cant_start_leaves_the_error_and_the_side() {
+        use crate::protocol::EncodeOn;
+        let env = env("encoder-failed");
+        let mut s = session(&env);
+        assert!(s.inventory.encoders.iter().any(|e| e.cpu), "the CPU is there to move to");
+        s.command(Command::Start).await;
+        s.transmitter_status(Status::Error("FFmpeg failed: [av1_nvenc @ 0x1] OpenEncodeSessionEx failed".into())).await;
+        assert_eq!((s.stream.state(), s.on_air.config().encode_on), (StreamState::Error, EncodeOn::Gpu));
+        let ana = room::Declared { tab: "a".into(), name: "Ana".into(), codecs: vec![Codec::H264], whep_failed: false, network_failure: false, path_failure: false, watching: true };
+        s.command(Command::Room(vec![ana])).await;
+        assert_eq!((s.stream.state(), s.on_air.config().encode_on), (StreamState::Error, EncodeOn::Gpu), "nor for the Audience: stopped until a Start");
+        s.stop_stream().await;
     }
 
     #[tokio::test]

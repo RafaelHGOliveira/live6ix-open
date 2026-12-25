@@ -105,6 +105,14 @@ pub enum Status {
 mod tests {
     use super::*;
 
+    /// The page tells by it that the attempt that failed was on the CPU (`errorView`).
+    #[test]
+    fn the_cpu_warning_starts_as_the_page_expects() {
+        let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/public/host-model.js")).unwrap();
+        let start = js.split("const CPU_WARNING = '").nth(1).and_then(|s| s.split('\'').next()).expect("CPU_WARNING in host-model.js");
+        assert!(!start.is_empty() && CPU_WARNING.starts_with(start), "{start:?}");
+    }
+
     #[test]
     fn outputs_follow_transmit_and_replay() {
         // (transmit, replay) -> (stream, replay)

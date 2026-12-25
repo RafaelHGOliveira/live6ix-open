@@ -189,6 +189,15 @@ form.card { display: flex; flex-direction: column; gap: 20px; }
 legend { padding: 0; margin-bottom: 10px; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pair > .wide { grid-column: 1 / -1; }
+#host #encode-on-field[hidden] { display: none; }
+/* Why Encode on is locked (issue #135), right above its field, the first of Video's: on the desktop beside
+   the heading, a row it doesn't add to the form, since the CPU's limits and Lower bitrate's reason may be
+   up too; on the phone under it. Folded, the heading keeps the row for its status. */
+#video-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+#video-head > h2 { min-width: 0; }
+#encode-on-why { flex: 1 1 100%; }
+#video-head:has(.fold[aria-expanded="false"]) > #encode-on-why { display: none; }
+@media (min-width: 960px), (min-width: 860px) and (orientation: portrait) { #encode-on-why { flex: 1 1 0; } }
 .advanced { display: flex; flex-direction: column; gap: 10px; }
 .advanced summary { cursor: pointer; font-weight: 600; }
 /* Its summary folds like the headings' buttons (fold.js): the same chevron, up while open. */
@@ -231,7 +240,7 @@ legend { padding: 0; margin-bottom: 10px; }
 .live-controls { align-items: center; }
 .live-controls #replay-result { flex: 1 1 0; min-width: 10em; order: 1; }
 #live-controls[hidden] { display: none; }
-/* The form always open on the desktop, in dense rows (the owner, 2026-11-14): Video's four selects in
+/* The form always open on the desktop, in dense rows (the owner, 2026-11-14): Video's five fields in
    one row, Bitrate beside Lower bitrate, the microphone beside its choice, the apps in columns, and
    Replay's switches and fields as one wrapping row each, their result lines under them. The phone
    keeps the stacked fields. */
@@ -245,12 +254,15 @@ legend { padding: 0; margin-bottom: 10px; }
   .source-group > #source { grid-column: 2; grid-row: 1; }
   .source-group > #refresh { grid-column: 3; }
   #host .pair { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  /* Bitrate is the fourth. FPS takes two shares: "120 (experimental)" never cuts (issue #109). */
-  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
+  /* Encode on is the first and Bitrate the fifth. FPS takes two shares: "120 (experimental)" never cuts
+     (issue #109). */
+  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
   #host .pair > .wide { display: contents; }
   #host .pair > .wide > .check { grid-column: 1 / -1; }
-  /* Alert lines under the row at its full width, not squeezed into one cell. */
-  #host .pair > .wide > .help { grid-column: 1 / -1; }
+  /* Alert lines under the row at its full width, not squeezed into one cell: Encode on's and Bitrate's
+     right under the fields, then Lower bitrate with its own. */
+  #host .pair > .wide > .help { grid-column: 1 / -1; order: 1; }
+  #host .pair > .wide > .check, #host .pair > .wide > #lower-bitrate-help { order: 2; }
   #host #replay-body > .field, #host #mic-device-field:not([hidden]) { flex-direction: row; align-items: center; gap: 8px; }
   #host .advanced { gap: 6px; }
   #host #audio-body:not([hidden]), #host #replay-body:not([hidden]) { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 6px; }
@@ -262,17 +274,19 @@ legend { padding: 0; margin-bottom: 10px; }
   #host #replay-minutes { width: auto; }
   #host .apps:not(:empty) { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); column-gap: 12px; max-height: 96px; padding: 2px 12px; }
 }
-/* A narrow desktop (960 to 1279 px): Video's fields in three columns and a smaller preview, so no
-   select cuts its value and the link keeps room beside the preview. */
+/* A narrow desktop (960 to 1279 px): Video's fields in three columns, Encode on above FPS in the wide
+   one, and a smaller preview, so no select cuts its value and the link keeps room beside the preview. */
 @media (min-width: 960px) and (max-width: 1279.98px) and (orientation: landscape),
   (min-width: 860px) and (max-width: 1279.98px) and (orientation: portrait) and (max-height: 1299.98px) {
-  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr); }
+  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
   .strip { grid-template-columns: 240px minmax(0, 1fr); }
   /* Source's select on its own row under the heading and Refresh lists: beside them it cut its value
      (#109). */
   .source-group { grid-template-columns: minmax(0, 1fr) auto; }
   .source-group > #source { grid-column: 1 / -1; grid-row: 2; }
   .source-group > #refresh { grid-column: 2; min-height: 28px; padding-block: 0; }
+  /* The reason Encode on is locked needs the heading's row: the summary gives way, its fields are open below. */
+  #video-head:has(> #encode-on-why:not([hidden])) .fold[aria-expanded="true"] .fold-status { display: none; }
 }
 /* A portrait window 860 px wide and up (a vertical monitor; the owner, 2026-11-15): the desktop's
    compact scale, but not its two fixed columns, which left a narrow chat and room on the left and an
@@ -343,13 +357,13 @@ legend { padding: 0; margin-bottom: 10px; }
   #host #config > #replay-group { grid-area: 3 / 2; }
   /* The rule, in the middle of the 25 px between the sides. */
   #host #config:not([hidden])::after { content: ""; grid-area: 2 / 2 / 4 / 3; align-self: stretch; justify-self: start; width: 1px; margin: 10px 0 0 -13px; background: var(--border); }
-  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
+  #host #video-body > .pair { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); }
   #host .advanced > .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #host .apps:not(:empty) { max-height: 174px; }
 }
-/* Under 1400 px that side holds three of Video's fields in a row: Bitrate goes under them. */
+/* Under 1400 px that side holds three of Video's fields in a row: FPS and Bitrate go under them. */
 @media (min-width: 1080px) and (max-width: 1399.98px) and (orientation: portrait) and (min-height: 1300px) {
-  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr); }
+  #host #video-body > .pair { grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr); }
 }
 /* A wide monitor (1800 px and up, landscape; the owner's 2560 x 1440, issue #109): the preview grows
    with the window, a quarter of its width between 320 and 640 px (480 at 1920, 640 at 2560). */

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHostModel, replayStatus, videoStatus, audioStatus, errorView, previewAwayMs } from '../public/host-model.js';
+import { encodeOnView } from '../public/form.js';
 import { GRACE_MS } from '../public/presence.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../docs/protocol/${name}.json`, import.meta.url), 'utf8'));
@@ -269,6 +270,147 @@ test('Replay only: Auto and the advice ignore who has the page open, and the cod
   assert.equal(h.live, false, 'not on air');
 });
 
+// The table the core reads too (`encode_on_follows_the_table_shared_with_the_page`, app-core/src/on_air.rs).
+test('Encode on: the codecs offered, the codec, encoder and bitrate predicted follow the table shared with the core', () => {
+  for (const { name, encoders, encodeOn, codec, cannotDecode = [], offers, onAir } of fixture('encode-on-cases').cases) {
+    const h = createHostModel();
+    h.receive({ ...INVENTORY, encoders }, ON);
+    h.receive({ type: 'count', blocked: cannotDecode.map((c) => ({ codec: c, names: ['Ana'] })) }, ON);
+    h.receive(stopped({ config: { ...FORM, codec, ...(encodeOn ? { encodeOn } : {}), bitrateFromTable: true } }), ON);
+    assert.deepEqual(h.codecOptions().map((o) => o.codec), offers, name);
+    assert.deepEqual({ codec: h.currentCodec(), encoder: h.encoder()?.encoder, kbps: h.edit(h.config, false).configure.bitrateKbps }, onAir, name);
+    assert.equal(h.config.codec, codec, `${name}: the choice is kept`);
+    assert.ok(h.codecOptions().some((o) => o.value === codec), `${name}: an option stands for it`);
+  }
+});
+
+test('Encode on: the CPU keeps the codec chosen for the GPU, and a Bitrate from table follows both ways', () => {
+  for (const [codec, kbps] of [['av1', 7000], ['h265', 8000], ['auto', 7000]]) {
+    const h = withForm();
+    h.edit({ ...FORM, codec }, false);
+    assert.equal(h.config.bitrateKbps, kbps);
+    const cpu = h.edit({ ...h.config, encodeOn: 'cpu' }, false).configure;
+    assert.deepEqual([cpu.codec, cpu.encodeOn, cpu.bitrateKbps, cpu.bitrateFromTable], [codec, 'cpu', 10000, true]);
+    // The one option says H.264 and stands for the choice, so the form reads the choice back.
+    assert.deepEqual(h.codecOptions(), [{ value: codec, codec: 'h264' }]);
+    const { encodeOn, ...gpu } = h.config;
+    const back = h.edit({ ...gpu, codec: h.codecOptions()[0].value }, false).configure;
+    assert.deepEqual([back.codec, back.bitrateKbps, back.bitrateFromTable], [codec, kbps, true]);
+  }
+});
+
+test('Encode on: a typed bitrate stays when the side changes, both ways', () => {
+  const h = withForm();
+  h.edit({ ...FORM, codec: 'av1', bitrateKbps: 6000 }, true);
+  h.edit({ ...h.config, encodeOn: 'cpu' }, false);
+  assert.deepEqual([h.config.bitrateKbps, h.config.bitrateFromTable], [6000, false]);
+  const { encodeOn, ...gpu } = h.config;
+  h.edit(gpu, false);
+  assert.deepEqual([h.config.codec, h.config.bitrateKbps, h.config.bitrateFromTable], ['av1', 6000, false]);
+});
+
+test('Encode on: a state that only changes the side redraws the form', () => {
+  const h = withForm();
+  h.receive(stopped({ config: FORM }), ON);
+  assert.ok(h.receive(stopped({ config: { ...FORM, encodeOn: 'cpu' } }), ON).draw.includes('form'));
+  assert.equal(h.config.encodeOn, 'cpu');
+});
+
+test('Encode on: on air the encoder is the one of the state\'s config, not of a form the App hasn\'t taken yet', () => {
+  const h = withForm();
+  h.receive(state({ codec: 'av1', config: FORM }), ON);
+  h.edit({ ...FORM, encodeOn: 'cpu' }, false);
+  assert.equal(h.encoder().encoder, 'av1_nvenc');
+  h.receive(state({ codec: 'h264', config: { ...FORM, encodeOn: 'cpu' } }), ON);
+  assert.equal(h.encoder().encoder, 'libopenh264', 'not h264_nvenc, listed first');
+});
+
+test('Encode on: with the CPU encoding nobody is named as holding a better codec back, even by a count from before the switch', () => {
+  const h = withForm();
+  h.receive({ ...fixture('count-host'), cannotDecode: [], bestCommon: 'av1', blocked: [{ codec: 'h265', names: ['Ana'] }] }, ON);
+  h.receive(state({ codec: 'h264', warnings: [], config: { ...FORM, encodeOn: 'cpu' } }), ON);
+  assert.deepEqual(h.warningLines(), []);
+  h.receive({ ...fixture('count-host'), cannotDecode: ['Rui'], bestCommon: null, blocked: [{ codec: 'h264', names: ['Rui'] }] }, ON);
+  assert.deepEqual(h.warningLines(), [[{ name: 'Rui' }, ' cannot decode H.264. No codec works for everyone.']], 'who can\'t watch is still named');
+});
+
+test('Encode on: back on the GPU, Auto and its table bitrate leave out what a Viewer lacks at once, from the count sent while the CPU encoded', () => {
+  const h = withForm();
+  h.receive(state({ codec: 'h264', warnings: [], config: { ...FORM, encodeOn: 'cpu', bitrateKbps: 10000, bitrateFromTable: true } }), ON);
+  h.receive({ ...fixture('count-host'), cannotDecode: [], bestCommon: 'h264', blocked: [{ codec: 'av1', names: ['Dalua'] }] }, ON);
+  assert.deepEqual(h.warningLines(), [], 'the CPU couldn\'t make AV1 anyway');
+  const { encodeOn, ...gpu } = h.config;
+  assert.equal(h.edit(gpu, false).configure.bitrateKbps, 8000, 'H.265\'s, not AV1\'s');
+  assert.equal(h.autoCodec(), 'h265');
+});
+
+test('Encode on: the CPU\'s limits show while the CPU is in use, chosen or the only side approved', () => {
+  const h = withForm();
+  assert.equal(h.onCpu, false, 'the GPU by default');
+  h.edit({ ...FORM, encodeOn: 'cpu' }, false);
+  assert.equal(h.onCpu, true);
+  h.receive({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => !e.cpu) }, ON);
+  assert.equal(h.onCpu, false, 'the CPU\'s encoder not approved: the GPU encodes');
+  h.edit(FORM, false);
+  h.receive({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => e.cpu) }, ON);
+  assert.equal(h.onCpu, true, 'no GPU encoder approved');
+});
+
+const NVENC_FAILED = 'FFmpeg failed: [h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10)\n[vost#0:0/h264_nvenc @ 0x2] Error while opening encoder';
+const OPENH264_FAILED = 'FFmpeg failed: [libopenh264 @ 0x1] Initialize failed\n[vost#0:0/libopenh264 @ 0x2] Error while opening encoder';
+const UNNAMED_FAILED = 'FFmpeg failed: Could not open encoder before EOF';
+const NO_CPU = { ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => !e.cpu) };
+// The core's CPU_WARNING: in the error state the App's warnings are still the failed attempt's.
+const CPU_WARNINGS = ['Encoding on the CPU (libopenh264): expect high CPU use.'];
+
+test('Encode on: a GPU encoder that could not start suggests the CPU, only with a CPU encoder approved', () => {
+  const WAY_OUT = 'Pick another codec, encode on the CPU, or close what else uses the GPU encoder.';
+  const NO_WAY_OUT = 'Pick another codec, or close what else uses the GPU encoder.';
+  const said = (message, inventory, encodeOn, warnings = []) => {
+    const h = online(createHostModel());
+    h.receive(inventory, ON);
+    h.receive(stopped({ state: 'error', message, warnings, config: { ...FORM, ...(encodeOn ? { encodeOn } : {}) } }), ON);
+    assert.equal(h.config.encodeOn, encodeOn, 'the side stays as chosen');
+    return h.status().text;
+  };
+  assert.equal(said(NVENC_FAILED, INVENTORY), `Error: The video encoder (h264_nvenc) could not start. ${WAY_OUT}`);
+  assert.equal(said(UNNAMED_FAILED, INVENTORY), `Error: The video encoder could not start. ${WAY_OUT}`, 'no name in the log and no CPU warning: the GPU');
+  assert.equal(said(NVENC_FAILED, NO_CPU), `Error: The video encoder (h264_nvenc) could not start. ${NO_WAY_OUT}`);
+  assert.equal(said(UNNAMED_FAILED, NO_CPU, 'cpu'), `Error: The video encoder could not start. ${NO_WAY_OUT}`, 'the CPU chosen, not approved: the GPU\'s failed');
+  assert.equal(said(OPENH264_FAILED, INVENTORY, 'cpu', CPU_WARNINGS), 'Error: The video encoder (libopenh264) could not start. See the FFmpeg log below.');
+  assert.equal(said(UNNAMED_FAILED, INVENTORY, 'cpu', CPU_WARNINGS), 'Error: The video encoder could not start. See the FFmpeg log below.');
+  assert.equal(said('FFmpeg failed: [vost#0:0/libopenh264 @ 0x2] Error while opening encoder', INVENTORY), 'Error: The video encoder (libopenh264) could not start. See the FFmpeg log below.', 'named by its output stream alone');
+  assert.equal(said('FFmpeg failed: [vost#0:0/av1_nvenc @ 0x2] Error while opening encoder', INVENTORY), `Error: The video encoder (av1_nvenc) could not start. ${WAY_OUT}`);
+});
+
+test('Encode on: the other side picked after an encoder failed leaves the error\'s text as it was, both ways', () => {
+  const cpu = { ...FORM, encodeOn: 'cpu' };
+  for (const [failed, picked, warnings] of [[FORM, cpu, []], [cpu, FORM, CPU_WARNINGS]]) {
+    const h = online(withForm());
+    const error = (config) => state({ state: 'error', codec: null, message: UNNAMED_FAILED, warnings, config });
+    h.receive(error(failed), ON);
+    const { text } = h.status();
+    assert.equal(text.includes('encode on the CPU'), failed === FORM, text);
+    h.edit(picked, false);
+    assert.equal(h.status().text, text, 'picked on the page');
+    h.receive(error(picked), ON); // the App took the config; no Start yet
+    assert.equal(h.config.encodeOn, picked.encodeOn);
+    assert.equal(h.status().text, text, 'taken by the App');
+  }
+});
+
+test('Encode on: a codec kept that the GPU can\'t make reads as Auto, in the Video heading and in the advice', () => {
+  const encoders = [{ codec: 'av1', encoder: 'av1_nvenc' }, { codec: 'h264', encoder: 'libopenh264', cpu: true }];
+  const kept = { ...FORM, codec: 'h264' };
+  assert.equal(videoStatus(kept, { ...INVENTORY, encoders }), '1080p60 · 7 Mbit/s', 'not H.264: AV1 goes on air');
+  const h = createHostModel();
+  h.receive({ ...INVENTORY, encoders }, ON);
+  // A Viewer without AV1 had moved it to H.264, and has left.
+  h.receive(state({ codec: 'h264', warnings: [], config: kept }), ON);
+  h.receive({ ...fixture('count-host'), cannotDecode: [], bestCommon: 'av1', blocked: [] }, ON);
+  assert.deepEqual(h.warningLines(), [['Everyone decodes AV1 again: Auto switches back within a minute.']]);
+});
+
 test('Effective codec: no config yet is none', () => {
   assert.equal(createHostModel().currentCodec(), null);
 });
@@ -317,6 +459,9 @@ test('videoStatus and audioStatus: the folded Video and Audio groups say what th
   assert.equal(videoStatus(null), '');
   assert.equal(videoStatus({ codec: 'auto', resolution: 1440, fps: 60, bitrateKbps: 8000 }), '1440p60 · 8 Mbit/s');
   assert.equal(videoStatus({ codec: 'av1', resolution: 1080, fps: 120, bitrateKbps: 6500 }), '1080p120 AV1 · 6.5 Mbit/s');
+  const cpu = { codec: 'av1', encodeOn: 'cpu', resolution: 1080, fps: 60, bitrateKbps: 10000 };
+  assert.equal(videoStatus(cpu, INVENTORY), '1080p60 H.264 · 10 Mbit/s', 'the CPU: the codec it makes, not the one kept for the GPU');
+  assert.equal(videoStatus({ ...cpu, encodeOn: undefined }, INVENTORY), '1080p60 AV1 · 10 Mbit/s');
   assert.equal(audioStatus(null), '');
   assert.equal(audioStatus({ microphone: false, exclusions: [] }), 'Mic off');
   assert.equal(audioStatus({ microphone: true, exclusions: ['Discord.exe'] }), 'Mic on · 1 app left out');
@@ -514,7 +659,11 @@ test('the README quotes the Host page\'s failure lines', () => {
   h.receive(state({ connected: false }), ON);
   const lines = [
     errorView('FFmpeg failed: [Parsed_gfxcapture_0 @ 0] Failed to setup graphics capture for window').text,
-    errorView('FFmpeg failed: Error while opening encoder').text,
+    errorView(UNNAMED_FAILED, INVENTORY).text,
+    errorView(UNNAMED_FAILED, NO_CPU).text,
+    errorView(UNNAMED_FAILED, INVENTORY, CPU_WARNINGS).text,
+    encodeOnView(NO_CPU, FORM).why,
+    encodeOnView({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => e.cpu) }, FORM).why,
     errorView('FFmpeg failed: something else').text,
     createHostModel().status().text,
     h.status().text,

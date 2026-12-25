@@ -1,7 +1,7 @@
 //! config.json: the last stream config and the App's own choices (spec 3.1). Where it lives is each
 //! app's `paths::config_path`. A live6ix file still loads: what v1 cut is dropped on the way in.
 use crate::bitrate::{self, MAX_KBPS, MIN_KBPS};
-use crate::protocol::{Codec, CodecChoice, Inventory, Source, StreamConfig};
+use crate::protocol::{Codec, CodecChoice, EncodeOn, Inventory, Source, StreamConfig};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -134,7 +134,7 @@ pub fn update(path: &Path, change: impl FnOnce(&mut AppConfig)) -> std::io::Resu
 
 /// Remembers the last config without touching the rest. Failure to save is not worth stopping for.
 pub fn save_last(path: &Path, last: &StreamConfig, inventory: &Inventory) {
-    let codec = bitrate::effective(last.codec, &approved(inventory));
+    let codec = effective(last, inventory);
     let monitor = match &last.source {
         Source::Monitor { index } => inventory.monitors.iter().find(|m| m.index == *index).map(|m| m.device.clone()).filter(|d| !d.is_empty()),
         _ => None,
@@ -172,8 +172,7 @@ fn saved_monitor(device: &str, inventory: &Inventory) -> Source {
 /// The config a new session starts from: the saved one made valid for this machine (microphone out), or the default.
 /// `exclusions`: the OS's defaults, for a fresh one (`Platform::DEFAULT_EXCLUSIONS`).
 pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) -> StreamConfig {
-    let approved = approved(inventory);
-    let Some(last) = saved.last.clone() else { return default_config(&approved, exclusions) };
+    let Some(last) = saved.last.clone() else { return default_config(&bitrate::codecs_in_use(inventory, EncodeOn::Gpu), exclusions) };
     let monitor = saved.last_monitor.as_ref().filter(|_| matches!(last.source, Source::Monitor { .. }));
     let mut c = reconcile(last, inventory);
     if let Some(device) = monitor {
@@ -182,7 +181,7 @@ pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) ->
     // Every session starts with the microphone out of the stream; the chosen device stays
     // (spec 2026-10-13-microphone-choice 2).
     c.microphone = false;
-    let now = bitrate::effective(c.codec, &approved);
+    let now = effective(&c, inventory);
     if c.bitrate_from_table || saved.last_codec.is_some_and(|before| before != now) {
         // Spec 3.1: a change of effective codec puts the bitrate back to the table; one from the
         // table may have been filled for an audience that is gone (spec 2026-10-08-auto-codec-by-audience 3).
@@ -192,21 +191,25 @@ pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) ->
     c
 }
 
+/// The codecs approved on either side, best first: what a config may hold, and what the Codec advice says
+/// some Viewer lacks. What goes on air reads `bitrate::codecs_in_use`.
 pub fn approved(inventory: &Inventory) -> Vec<Codec> {
-    let mut list = Vec::new();
-    for e in &inventory.encoders {
-        if !list.contains(&e.codec) {
-            list.push(e.codec);
-        }
-    }
-    list
+    bitrate::codecs(&inventory.encoders)
 }
 
-pub fn default_config(approved: &[Codec], exclusions: &[&str]) -> StreamConfig {
-    let codec = bitrate::effective(CodecChoice::Auto, approved);
+/// The codec this config puts on air with nobody holding a better one back.
+fn effective(config: &StreamConfig, inventory: &Inventory) -> Codec {
+    let (choice, made) = bitrate::choice_in_use(config, inventory);
+    bitrate::effective(choice, &made)
+}
+
+/// `made`: the codecs of the side in use with the default choice, the GPU (`bitrate::codecs_in_use`).
+pub fn default_config(made: &[Codec], exclusions: &[&str]) -> StreamConfig {
+    let codec = bitrate::effective(CodecChoice::Auto, made);
     StreamConfig {
         source: Source::Monitor { index: 0 },
         codec: CodecChoice::Auto,
+        encode_on: EncodeOn::Gpu,
         resolution: 1080,
         fps: 60,
         bitrate_kbps: bitrate::table(1080, 60, codec).expect("1080p60 is in the table"),
@@ -230,14 +233,14 @@ pub fn source_exists(source: &Source, inventory: &Inventory) -> bool {
     }
 }
 
-/// Makes a saved or received config valid for this machine (spec 5: unapproved codec falls to
-/// auto and the bitrate goes back to the table; a source that is gone falls to monitor 0).
+/// Makes a saved or received config valid for this machine (spec 5: a codec approved on neither side
+/// falls to auto and the bitrate goes back to the table; a source that is gone falls to monitor 0).
 pub fn reconcile(config: StreamConfig, inventory: &Inventory) -> StreamConfig {
-    let approved = approved(inventory);
     let mut c = config;
     let mut back_to_table = false;
+    // Both sides: the codec chosen for the GPU stays while the CPU encodes, and comes back with it.
     if let Some(fixed) = c.codec.fixed()
-        && !approved.contains(&fixed)
+        && !approved(inventory).contains(&fixed)
     {
         c.codec = CodecChoice::Auto;
         back_to_table = true;
@@ -259,7 +262,7 @@ pub fn reconcile(config: StreamConfig, inventory: &Inventory) -> StreamConfig {
         c.microphone_device = None;
     }
     if back_to_table {
-        let codec = bitrate::effective(c.codec, &approved);
+        let codec = effective(&c, inventory);
         c.bitrate_kbps = bitrate::table(c.resolution, c.fps, codec).expect("valid resolution and fps");
         c.bitrate_from_table = true;
     }
@@ -301,8 +304,46 @@ mod tests {
 
     fn only_h264() -> Inventory {
         let mut inv = inventory();
-        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false }];
+        inv.encoders = vec![Encoder { codec: Codec::H264, encoder: "libopenh264".into(), reconfigures: false, cpu: true }];
         inv
+    }
+
+    #[test]
+    fn a_file_from_before_encode_on_encodes_on_the_gpu_as_it_did() {
+        let last = serde_json::to_value(StreamConfig { bitrate_from_table: true, bitrate_kbps: 10500, ..sample() }).unwrap();
+        assert!(last.get("encodeOn").is_none(), "the GPU isn't written: this is the older file's shape");
+        let saved: AppConfig = serde_json::from_value(serde_json::json!({ "last": last, "last_codec": "av1" })).unwrap();
+        let c = restore(&saved, &inventory(), &[]);
+        assert_eq!((c.encode_on, c.codec, c.bitrate_kbps), (EncodeOn::Gpu, CodecChoice::Av1, 10500));
+        assert_eq!(restore(&AppConfig::default(), &inventory(), &[]).encode_on, EncodeOn::Gpu, "nothing saved");
+    }
+
+    #[test]
+    fn the_cpu_and_the_codec_kept_for_the_gpu_survive_a_save_and_a_new_session() {
+        let dir = std::env::temp_dir().join(format!("ss-config-encode-on-{}", std::process::id()));
+        let path = dir.join("config.json");
+        for (codec, on_gpu) in [(CodecChoice::Av1, 10500), (CodecChoice::H265, 12000), (CodecChoice::Auto, 10500)] {
+            let typed = StreamConfig { encode_on: EncodeOn::Cpu, codec, bitrate_kbps: 9000, microphone: false, ..sample() };
+            assert_eq!(reconcile(typed.clone(), &inventory()), typed, "the CPU doesn't make it, and it stays");
+            save_last(&path, &typed, &inventory());
+            assert_eq!(load(&path).last_codec, Some(Codec::H264), "what the CPU puts on air");
+            assert_eq!(restore(&load(&path), &inventory(), &[]), typed, "a typed bitrate too");
+            // From the table: H.264's on the CPU, the codec's own once back on the GPU.
+            save_last(&path, &StreamConfig { bitrate_from_table: true, ..typed.clone() }, &inventory());
+            assert_eq!(restore(&load(&path), &inventory(), &[]).bitrate_kbps, 16000, "1440p60 H.264");
+            save_last(&path, &StreamConfig { bitrate_from_table: true, encode_on: EncodeOn::Gpu, ..typed }, &inventory());
+            assert_eq!(restore(&load(&path), &inventory(), &[]).bitrate_kbps, on_gpu, "{codec:?} at 1440p60");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_choice_survives_an_inventory_without_that_side() {
+        let mut no_cpu = inventory();
+        no_cpu.encoders.retain(|e| !e.cpu);
+        let on_cpu = StreamConfig { encode_on: EncodeOn::Cpu, ..sample() };
+        assert_eq!(reconcile(on_cpu.clone(), &no_cpu), on_cpu);
+        assert_eq!(reconcile(StreamConfig { codec: CodecChoice::Auto, ..sample() }, &only_h264()).encode_on, EncodeOn::Gpu, "no GPU encoder today");
     }
 
     #[test]
@@ -330,6 +371,7 @@ mod tests {
         StreamConfig {
             source: Source::Monitor { index: 0 },
             codec: CodecChoice::Av1,
+            encode_on: EncodeOn::Gpu,
             resolution: 1440,
             fps: 60,
             bitrate_kbps: 7500,
