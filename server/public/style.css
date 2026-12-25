@@ -190,6 +190,14 @@ legend { padding: 0; margin-bottom: 10px; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pair > .wide { grid-column: 1 / -1; }
 #host #encode-on-field[hidden] { display: none; }
+/* Why Encode on is locked (issue #135), right above its field, the first of Video's: on the desktop beside
+   the heading, a row it doesn't add to the form, since the CPU's limits and Lower bitrate's reason may be
+   up too; on the phone under it. Folded, the heading keeps the row for its status. */
+#video-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+#video-head > h2 { min-width: 0; }
+#encode-on-why { flex: 1 1 100%; }
+#video-head:has(.fold[aria-expanded="false"]) > #encode-on-why { display: none; }
+@media (min-width: 960px), (min-width: 860px) and (orientation: portrait) { #encode-on-why { flex: 1 1 0; } }
 .advanced { display: flex; flex-direction: column; gap: 10px; }
 .advanced summary { cursor: pointer; font-weight: 600; }
 /* Its summary folds like the headings' buttons (fold.js): the same chevron, up while open. */

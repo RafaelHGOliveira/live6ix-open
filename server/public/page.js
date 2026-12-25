@@ -1,4 +1,4 @@
-import { sourceValue, sourceAvailable, exclusionRows, appSound, listedExclusions, formConfig, bitrateField, startBlocker, advancedFields, replayEstimate, bothOff, lowerBitrateBlock, BOTH_OFF, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES, hotkeyFromEvent, hotkeyLabel, micDeviceView, micDeviceField } from './form.js';
+import { sourceValue, sourceAvailable, exclusionRows, appSound, listedExclusions, formConfig, bitrateField, startBlocker, advancedFields, replayEstimate, bothOff, lowerBitrateBlock, BOTH_OFF, DEFAULT_HOTKEY, DEFAULT_REPLAY_MINUTES, hotkeyFromEvent, hotkeyLabel, micDeviceView, micDeviceField, encodeOnView, encodeOnField } from './form.js';
 import { codecLabel } from './advice.js';
 import { CODECS, CODEC_NAMES } from './codecs.js';
 import { MAX_NAME, clientLabel, viewerName, blankName } from './names.js';
@@ -858,8 +858,12 @@ function hostMode(key) {
       source.value = available ? sourceValue(config.source) : '';
     }
 
-    $('encode-on-field').hidden = !host.encodeOnShown; // #encode-on-field[hidden] in style.css makes it stick
-    if (free($('encode-on'))) $('encode-on').value = config.encodeOn ?? 'gpu';
+    const encodeOn = encodeOnView(inventory, config);
+    $('encode-on-field').hidden = encodeOn.hidden; // #encode-on-field[hidden] in style.css makes it stick
+    if (encodeOn.why || free($('encode-on'))) $('encode-on').value = encodeOn.value; // locked: nobody is editing it, focused or not
+    $('encode-on').disabled = !!encodeOn.why;
+    $('encode-on-why').textContent = encodeOn.why;
+    $('encode-on-why').hidden = encodeOn.hidden || !encodeOn.why;
     $('encode-on-help').classList.toggle('static', !host.onCpu); // the CPU's limits stay a line while it is in use
     const codec = $('codec');
     if (free(codec)) {
@@ -929,7 +933,7 @@ function hostMode(key) {
     const { inventory, config } = host;
     return formConfig({
       source: $('source').value,
-      encodeOn: host.encodeOnShown ? $('encode-on').value : undefined,
+      encodeOn: encodeOnField(inventory, $('encode-on').value),
       codec: $('codec').value,
       resolution: $('resolution').value,
       fps: $('fps').value,

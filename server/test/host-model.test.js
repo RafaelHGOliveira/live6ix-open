@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHostModel, replayStatus, videoStatus, audioStatus, errorView, previewAwayMs } from '../public/host-model.js';
+import { encodeOnView } from '../public/form.js';
 import { GRACE_MS } from '../public/presence.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../docs/protocol/${name}.json`, import.meta.url), 'utf8'));
@@ -345,14 +346,27 @@ test('Encode on: the CPU\'s limits show while the CPU is in use, chosen or the o
   assert.equal(h.onCpu, true, 'no GPU encoder approved');
 });
 
-test('Encode on: the field shows only for an App that takes the choice', () => {
-  const h = createHostModel();
-  assert.equal(h.encodeOnShown, false, 'no lists yet');
-  h.receive(INVENTORY, ON);
-  assert.equal(h.encodeOnShown, true);
-  const { encodeOn, ...older } = INVENTORY;
-  h.receive(older, ON);
-  assert.equal(h.encodeOnShown, false);
+const NVENC_FAILED = 'FFmpeg failed: [h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10)\n[vost#0:0/h264_nvenc @ 0x2] Error while opening encoder';
+const OPENH264_FAILED = 'FFmpeg failed: [libopenh264 @ 0x1] Initialize failed\n[vost#0:0/libopenh264 @ 0x2] Error while opening encoder';
+const UNNAMED_FAILED = 'FFmpeg failed: Could not open encoder before EOF';
+const NO_CPU = { ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => !e.cpu) };
+
+test('Encode on: a GPU encoder that could not start suggests the CPU, only with a CPU encoder approved', () => {
+  const WAY_OUT = 'Pick another codec, encode on the CPU, or close what else uses the GPU encoder.';
+  const NO_WAY_OUT = 'Pick another codec, or close what else uses the GPU encoder.';
+  const said = (message, inventory, encodeOn) => {
+    const h = online(createHostModel());
+    h.receive(inventory, ON);
+    h.receive(stopped({ state: 'error', message, config: { ...FORM, ...(encodeOn ? { encodeOn } : {}) } }), ON);
+    assert.equal(h.config.encodeOn, encodeOn, 'the side stays as chosen');
+    return h.status().text;
+  };
+  assert.equal(said(NVENC_FAILED, INVENTORY), `Error: The video encoder (h264_nvenc) could not start. ${WAY_OUT}`);
+  assert.equal(said(UNNAMED_FAILED, INVENTORY), `Error: The video encoder could not start. ${WAY_OUT}`, 'no name in the log: the side in use');
+  assert.equal(said(NVENC_FAILED, NO_CPU), `Error: The video encoder (h264_nvenc) could not start. ${NO_WAY_OUT}`);
+  assert.equal(said(UNNAMED_FAILED, NO_CPU, 'cpu'), `Error: The video encoder could not start. ${NO_WAY_OUT}`, 'the CPU chosen, not approved: the GPU\'s failed');
+  assert.equal(said(OPENH264_FAILED, INVENTORY, 'cpu'), 'Error: The video encoder (libopenh264) could not start. See the FFmpeg log below.');
+  assert.equal(said(UNNAMED_FAILED, INVENTORY, 'cpu'), 'Error: The video encoder could not start. See the FFmpeg log below.');
 });
 
 test('Effective codec: no config yet is none', () => {
@@ -603,7 +617,11 @@ test('the README quotes the Host page\'s failure lines', () => {
   h.receive(state({ connected: false }), ON);
   const lines = [
     errorView('FFmpeg failed: [Parsed_gfxcapture_0 @ 0] Failed to setup graphics capture for window').text,
-    errorView('FFmpeg failed: Error while opening encoder').text,
+    errorView(UNNAMED_FAILED, INVENTORY, 'gpu').text,
+    errorView(UNNAMED_FAILED, NO_CPU, 'gpu').text,
+    errorView(UNNAMED_FAILED, INVENTORY, 'cpu').text,
+    encodeOnView(NO_CPU, FORM).why,
+    encodeOnView({ ...INVENTORY, encoders: INVENTORY.encoders.filter((e) => e.cpu) }, FORM).why,
     errorView('FFmpeg failed: something else').text,
     createHostModel().status().text,
     h.status().text,

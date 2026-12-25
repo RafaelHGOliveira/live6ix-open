@@ -1,4 +1,6 @@
 // Host form logic, kept pure for test/form.test.js. MAX_EXCLUSIONS is also the server's limit.
+import { onlySide } from './codecs.js';
+
 export const MAX_EXCLUSIONS = 200;
 export const MAX_REPLAY_MINUTES = 10;
 export const DEFAULT_REPLAY_MINUTES = 5;
@@ -107,6 +109,21 @@ export function micDeviceField(inventory, value) {
   return value || null;
 }
 
+// Encode on (issue #135), what the page draws: no field for an App that doesn't take the choice; with one
+// side approved the field is locked on it, whatever was chosen, and `why` says so ('' while it is free).
+export function encodeOnView(inventory, config) {
+  const only = onlySide(inventory);
+  return {
+    hidden: inventory?.encodeOn !== true,
+    value: only ?? config?.encodeOn ?? 'gpu',
+    why: { cpu: 'No GPU encoder works on this PC.', gpu: 'The CPU encoder doesn\'t work on this PC.' }[only] ?? '',
+  };
+}
+// What readForm sends: a locked select shows the side in use, not the choice, so the saved one is kept.
+export function encodeOnField(inventory, value) {
+  return inventory?.encodeOn === true && !onlySide(inventory) ? value : undefined;
+}
+
 // App sound (spec #38): a window Source airs only that app's sound, and the exclusion list
 // doesn't apply (disabled, kept saved). The app as { id, line }, named by the window's executable,
 // or null when the list applies, or isn't shown (no process loopback).
@@ -137,7 +154,7 @@ export function formConfig(fields, current) {
   return {
     source: parseSource(fields.source) ?? current.source,
     codec: fields.codec,
-    // The GPU isn't written, as the app doesn't; no field (an app that doesn't take it): as it was.
+    // The GPU isn't written, as the app doesn't; nothing sent (encodeOnField): as it was.
     ...((fields.encodeOn ?? current.encodeOn) === 'cpu' ? { encodeOn: 'cpu' } : {}),
     resolution: Number(fields.resolution),
     fps: Number(fields.fps),

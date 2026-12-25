@@ -47,6 +47,8 @@ On the CPU:
 
 You can switch during a live: the link stays, and your friends reconnect by themselves. The App remembers the choice, and a Replay is encoded there too.
 
+When only one of the two passes the App's check, the field is locked on it and says why: "No GPU encoder works on this PC." or "The CPU encoder doesn't work on this PC." Your saved choice stays, and applies again once that side passes.
+
 ## Clips
 
 With Replay on, the App keeps the last minutes of your screen in memory, and saving a Clip writes an MP4 to the `Live6ix` folder in your Videos folder (wherever Windows keeps it). The Host page lets you choose another folder.
@@ -69,7 +71,9 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "That window or monitor is gone. Pick another source." and "The captured window or monitor is gone. Pick another source.": choose a source again on the Host page.
 - "Turn on Transmit or Replay.": both are off on the Host page; turn one on.
 - "The captured window is gone. Pick another source.", on the Host page: the same, from FFmpeg.
-- "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
+- "The video encoder could not start. Pick another codec, encode on the CPU, or close what else uses the GPU encoder." (with the encoder's name when FFmpeg gives it): the GPU's encoder failed. Do one of the three, then start again; for the CPU, choose it in **Encode on** (above). The stream stays stopped until you do: the App never moves to the CPU by itself.
+- "The video encoder could not start. Pick another codec, or close what else uses the GPU encoder.": the same on a PC whose CPU encoder didn't pass the App's check.
+- "The video encoder could not start. See the FFmpeg log below." (the CPU's encoder failed) and "FFmpeg stopped with an error. See the FFmpeg log below.": the Host page shows FFmpeg's log under the line.
 - "FFmpeg failed: …" on the Card: the Host page says what happened in one line, with FFmpeg's log under it.
 - "Upload can't keep up: frames are being dropped. Lower the bitrate."
 - "The bitrate didn't change on the air (…): restarting the stream": friends reconnect by themselves.

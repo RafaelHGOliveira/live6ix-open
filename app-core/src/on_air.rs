@@ -397,6 +397,20 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_whose_side_is_gone_is_kept_and_applies_once_it_is_back() {
+        for (choice, missing_cpu, meanwhile, back) in [(EncodeOn::Cpu, true, "av1_nvenc", "libopenh264"), (EncodeOn::Gpu, false, "libopenh264", "av1_nvenc")] {
+            let (mut p, inv) = on_air();
+            let mut one_side = inv.clone();
+            one_side.encoders.retain(|e| e.cpu != missing_cpu);
+            p.configure(StreamConfig { encode_on: choice, ..p.config().clone() }, &one_side, STOPPED);
+            assert_eq!(p.start(&one_side).encoder, meanwhile);
+            p.configure(StreamConfig { fps: 30, ..p.config().clone() }, &one_side, RUNNING);
+            assert_eq!(p.config().encode_on, choice, "another setting changed");
+            assert_eq!(p.start(&inv).encoder, back);
+        }
+    }
+
+    #[test]
     fn a_typed_bitrate_stays_when_the_side_changes() {
         let (mut p, inv) = on_air();
         p.configure(StreamConfig { codec: CodecChoice::Av1, bitrate_kbps: 6000, bitrate_from_table: false, ..p.config().clone() }, &inv, STOPPED);

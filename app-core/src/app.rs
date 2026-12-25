@@ -2154,6 +2154,22 @@ mod tests {
         s.stop_stream().await;
     }
 
+    /// Encode on (issue #135): a GPU encoder that can't start never moves the Stream to the CPU by itself.
+    #[tokio::test]
+    async fn an_encoder_that_cant_start_leaves_the_error_and_the_side() {
+        use crate::protocol::EncodeOn;
+        let env = env("encoder-failed");
+        let mut s = session(&env);
+        assert!(s.inventory.encoders.iter().any(|e| e.cpu), "the CPU is there to move to");
+        s.command(Command::Start).await;
+        s.transmitter_status(Status::Error("FFmpeg failed: [av1_nvenc @ 0x1] OpenEncodeSessionEx failed".into())).await;
+        assert_eq!((s.stream.state(), s.on_air.config().encode_on), (StreamState::Error, EncodeOn::Gpu));
+        let ana = room::Declared { tab: "a".into(), name: "Ana".into(), codecs: vec![Codec::H264], whep_failed: false, network_failure: false, path_failure: false, watching: true };
+        s.command(Command::Room(vec![ana])).await;
+        assert_eq!((s.stream.state(), s.on_air.config().encode_on), (StreamState::Error, EncodeOn::Gpu), "nor for the Audience: stopped until a Start");
+        s.stop_stream().await;
+    }
+
     #[tokio::test]
     async fn a_configure_from_stdin_is_reconciled() {
         // A stdin configure is checked by nobody else: the session's reconcile keeps FFmpeg's

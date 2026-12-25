@@ -59,16 +59,24 @@ export function audioStatus(config) {
 
 // The state line's text for the app's error message, and the FFmpeg log behind it (null when there
 // is none). The app sends "FFmpeg failed: <its last stderr lines>" for a failure it doesn't know:
-// the headline says what happened in a few words, the log stays one click away.
+// the headline says what happened in a few words, the log stays one click away. `inventory` and
+// `encodeOn` (the App's config's) say which side an encoder that couldn't start is on: the CPU is a way
+// out of a GPU one's failure while it has an approved encoder. The App never moves there by itself.
 const FFMPEG_FAILED = 'FFmpeg failed:';
-export function errorView(message) {
+export function errorView(message, inventory, encodeOn) {
   if (!message?.startsWith(FFMPEG_FAILED)) return { text: message ?? '', log: null };
   const log = message.slice(FFMPEG_FAILED.length).trim();
   // An app from before the fix sends a window that closed since its list as a failure.
   if (/Failed to setup graphics capture for window/.test(log)) return { text: 'The captured window is gone. Pick another source.', log };
   if (/Could not open encoder|Error while opening encoder|OpenEncodeSessionEx failed|No capable devices found/.test(log)) {
     const encoder = log.match(/\[(?:enc:)?(\w+_(?:nvenc|amf|qsv)|libopenh264)\b/)?.[1];
-    return { text: `The video encoder${encoder ? ` (${encoder})` : ''} could not start. Pick another codec, or close what else uses the GPU encoder.`, log };
+    const encoders = inventory?.encoders ?? [];
+    const failed = encoders.find((e) => e.encoder === encoder);
+    const onCpu = failed ? failed.cpu === true : sideInUse(inventory, encodeOn) === 'cpu'; // not named in the log: the side in use
+    const cpuWorks = inventory?.encodeOn === true && encoders.some((e) => e.cpu === true);
+    // The CPU makes only H.264 and holds no GPU encoder: neither advice helps there.
+    const advice = onCpu ? 'See the FFmpeg log below.' : `Pick another codec, ${cpuWorks ? 'encode on the CPU, ' : ''}or close what else uses the GPU encoder.`;
+    return { text: `The video encoder${encoder ? ` (${encoder})` : ''} could not start. ${advice}`, log };
   }
   return { text: 'FFmpeg stopped with an error. See the FFmpeg log below.', log };
 }
@@ -196,7 +204,6 @@ export function createHostModel() {
     get stats() { return stats; },
     get thumb() { return thumb; },
     get closesTab() { return endedBy?.closeTab === true; }, // the app closed
-    get encodeOnShown() { return inventory?.encodeOn === true; }, // the App takes the choice; an older one gets no field
     // The form's side in use is the CPU, chosen or the only one approved: its limits stay a line on the page.
     get onCpu() { return sideInUse(inventory, config?.encodeOn) === 'cpu'; },
     autoCodec,
@@ -239,7 +246,7 @@ export function createHostModel() {
       const stopped = streamed ? 'Paused. Click Resume.' : 'Ready. Click Start.';
       let text = { stopped, replay: 'Replay active', streaming: 'Streaming', restarting: 'Restarting…', error: 'Error' }[state.state];
       if (state.state === 'streaming' && state.codec) text += ` in ${CODEC_NAMES[state.codec]}`;
-      const error = errorView(state.message);
+      const error = errorView(state.message, inventory, (state.config ?? config)?.encodeOn);
       if (error.text) text += `: ${error.text}`;
       const label = { streaming: 'Live', replay: 'Replay active', stopped: streamed ? 'Paused' : 'Ready', restarting: 'Restarting', error: 'Error' }[state.state];
       return { badge: state.state === 'streaming' ? 'live' : state.state, label, text, log: error.log };
