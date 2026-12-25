@@ -292,17 +292,17 @@ impl OnAir {
     /// The codec a start uses, among those the side in use makes: auto skips what some viewer can't
     /// decode (spec 2026-10-08-auto-codec-by-audience 4).
     fn target(&self, inventory: &Inventory) -> Codec {
-        let made = bitrate::codecs_in_use(inventory, self.config.encode_on);
+        let (choice, made) = bitrate::choice_in_use(&self.config, inventory);
         // Replay only: nobody watches, whoever has the page open (issue #49).
         let audience = self.audience.as_deref().filter(|_| self.config.transmit);
-        bitrate::effective(bitrate::counted(self.config.codec, &made), &bitrate::allowed(&made, audience))
+        bitrate::effective(choice, &bitrate::allowed(&made, audience))
     }
 
     /// The running codec auto may still change; `None` stopped, errored, with a codec chosen by hand
     /// that the side in use makes, or in Replay only.
     fn auto_on_air(&self, inventory: &Inventory, running: bool) -> Option<Codec> {
-        let auto = bitrate::counted(self.config.codec, &bitrate::codecs_in_use(inventory, self.config.encode_on)) == CodecChoice::Auto;
-        self.started.filter(|_| running && self.config.transmit && auto)
+        let (choice, _) = bitrate::choice_in_use(&self.config, inventory);
+        self.started.filter(|_| running && self.config.transmit && choice == CodecChoice::Auto)
     }
 
     /// A bitrate the page filled from the table becomes `codec`'s table value; a typed one stays (spec
@@ -334,7 +334,7 @@ mod tests {
 
     fn on_air() -> (OnAir, Inventory) {
         let inventory = inventory();
-        (OnAir::new(config::default_config(&config::approved(&inventory), &[])), inventory)
+        (OnAir::new(config::restore(&Default::default(), &inventory, &[])), inventory)
     }
 
     fn h264() -> Option<Vec<Codec>> {

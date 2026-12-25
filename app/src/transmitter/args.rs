@@ -181,7 +181,7 @@ mod tests {
             for (resolution, (w, h)) in [(1440, (2560, 1440)), (1080, (1920, 1080)), (720, (1280, 720))] {
                 for fps in [120, 60, 30] {
                     for source in &sources {
-                        let e = Encoder { codec, encoder: name.into(), reconfigures: false, cpu: false };
+                        let e = Encoder { codec, encoder: name.into(), reconfigures: false, cpu: name == "libopenh264" };
                         let a = args(&config(source.clone(), resolution, fps, 7500), &e, &target, 1_759_960_000_000_000, Chain::READBACK, None);
                         let filter = after(&a, "-filter_complex");
                         assert!(filter.starts_with(&format!("gfxcapture={}:", selector(source))), "{filter}");
@@ -454,7 +454,7 @@ mod tests {
         let control = listener.local_addr().unwrap().port();
         for c in crate::encoders::CANDIDATES.iter() {
             let target = Target { stream: Some(Rtp { video: 1, audio: 7 }), control, replay: None };
-            let e = Encoder { codec: c.codec, encoder: c.encoder.into(), reconfigures: false, cpu: false };
+            let e = Encoder { codec: c.codec, encoder: c.encoder.into(), reconfigures: false, cpu: c.encoder == "libopenh264" };
             let mut a = args(&config(Source::Monitor { index: 0 }, 1080, 60, 6000), &e, &target, t0(), Chain::READBACK, None);
             let rtsp = a.windows(2).position(|w| w[0] == "-f" && w[1] == "tee").unwrap();
             a.truncate(rtsp);

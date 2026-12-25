@@ -199,13 +199,13 @@ pub fn approved(inventory: &Inventory) -> Vec<Codec> {
 
 /// The codec this config puts on air with nobody holding a better one back.
 fn effective(config: &StreamConfig, inventory: &Inventory) -> Codec {
-    let made = bitrate::codecs_in_use(inventory, config.encode_on);
-    bitrate::effective(bitrate::counted(config.codec, &made), &made)
+    let (choice, made) = bitrate::choice_in_use(config, inventory);
+    bitrate::effective(choice, &made)
 }
 
-/// `approved`: the codecs of the side in use with the default choice, the GPU.
-pub fn default_config(approved: &[Codec], exclusions: &[&str]) -> StreamConfig {
-    let codec = bitrate::effective(CodecChoice::Auto, approved);
+/// `made`: the codecs of the side in use with the default choice, the GPU (`bitrate::codecs_in_use`).
+pub fn default_config(made: &[Codec], exclusions: &[&str]) -> StreamConfig {
+    let codec = bitrate::effective(CodecChoice::Auto, made);
     StreamConfig {
         source: Source::Monitor { index: 0 },
         codec: CodecChoice::Auto,

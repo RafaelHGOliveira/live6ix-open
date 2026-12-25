@@ -954,7 +954,7 @@ mod tests {
     /// `run_session` on the test platform, with the fixture's inventory and its default config.
     async fn session_loop(env: &Env, job: Arc<TestJob>, control: Control, shutdown: &mut mpsc::UnboundedReceiver<()>) {
         let inventory = inventory();
-        let config = config::default_config(&config::approved(&inventory), TestPlatform::DEFAULT_EXCLUSIONS);
+        let config = config::restore(&Default::default(), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
         run_session::<TestPlatform>(env, job, inventory, config, shutdown, control).await
     }
 
@@ -968,7 +968,7 @@ mod tests {
         let (control, commands, mut events) = fresh_control();
         let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
         let script = async {
-            let mut on = config::default_config(&config::approved(&inventory()), TestPlatform::DEFAULT_EXCLUSIONS);
+            let mut on = config::restore(&Default::default(), &inventory(), TestPlatform::DEFAULT_EXCLUSIONS);
             on.replay = true;
             on.replay_hotkey = "Ctrl+Alt+F11".into();
             commands.send(Command::Configure(on)).unwrap();
@@ -1007,7 +1007,7 @@ mod tests {
             let (control, commands, mut seen) = fresh_control();
             let (shutdown_tx, mut shutdown) = mpsc::unbounded_channel();
             let script = async {
-                let on = StreamConfig { replay: true, ..config::default_config(&config::approved(&inventory()), TestPlatform::DEFAULT_EXCLUSIONS) };
+                let on = StreamConfig { replay: true, ..config::restore(&Default::default(), &inventory(), TestPlatform::DEFAULT_EXCLUSIONS) };
                 commands.send(Command::Configure(on)).unwrap();
                 commands.send(Command::Start).unwrap();
                 commands.send(Command::SaveReplay).unwrap();
@@ -1593,7 +1593,7 @@ mod tests {
     /// `session`, with the receiving end of what it tells the window.
     fn session_with_events(env: &Env) -> (App<'_, TestPlatform>, mpsc::UnboundedReceiver<control::Event>) {
         let inventory = inventory();
-        let config = config::default_config(&config::approved(&inventory), TestPlatform::DEFAULT_EXCLUSIONS);
+        let config = config::restore(&Default::default(), &inventory, TestPlatform::DEFAULT_EXCLUSIONS);
         let (status_tx, status_rx) = mpsc::unbounded_channel();
         let (events, seen) = mpsc::unbounded_channel();
         let job = Arc::new(TestJob::default());

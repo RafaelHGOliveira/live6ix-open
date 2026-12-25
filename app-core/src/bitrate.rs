@@ -1,6 +1,6 @@
 //! Auto bitrate (spec 3.1). Mirrors server/public/bitrate.js; a test compares both.
 use crate::encoders;
-use crate::protocol::{Codec, CodecChoice, EncodeOn, Encoder, Inventory};
+use crate::protocol::{Codec, CodecChoice, EncodeOn, Encoder, Inventory, StreamConfig};
 
 pub const MIN_KBPS: u32 = 1000;
 pub const MAX_KBPS: u32 = 16000;
@@ -38,7 +38,7 @@ pub fn effective(choice: CodecChoice, approved: &[Codec]) -> Codec {
 
 /// The choice as it counts among the codecs the side in use makes: one it can't make resolves as Auto
 /// does, and is only kept in the config (GLOSSARY "Encode on").
-pub fn counted(choice: CodecChoice, made: &[Codec]) -> CodecChoice {
+fn counted(choice: CodecChoice, made: &[Codec]) -> CodecChoice {
     if choice.fixed().is_some_and(|c| !made.contains(&c)) { CodecChoice::Auto } else { choice }
 }
 
@@ -63,6 +63,12 @@ pub fn codecs(encoders: &[Encoder]) -> Vec<Codec> {
 /// on air and the Codec advice's best one come from these. `config::approved` has both sides'.
 pub fn codecs_in_use(inventory: &Inventory, encode_on: EncodeOn) -> Vec<Codec> {
     codecs(&encoders::in_use(&inventory.encoders, encode_on))
+}
+
+/// The config's codec choice as it counts on the side in use (`counted`), and the codecs that side makes.
+pub fn choice_in_use(config: &StreamConfig, inventory: &Inventory) -> (CodecChoice, Vec<Codec>) {
+    let made = codecs_in_use(inventory, config.encode_on);
+    (counted(config.codec, &made), made)
 }
 
 #[cfg(test)]
