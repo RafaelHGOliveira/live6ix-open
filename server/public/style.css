@@ -285,6 +285,8 @@ legend { padding: 0; margin-bottom: 10px; }
   .source-group { grid-template-columns: minmax(0, 1fr) auto; }
   .source-group > #source { grid-column: 1 / -1; grid-row: 2; }
   .source-group > #refresh { grid-column: 2; min-height: 28px; padding-block: 0; }
+  /* The reason Encode on is locked needs the heading's row: the summary gives way, its fields are open below. */
+  #video-head:has(> #encode-on-why:not([hidden])) .fold[aria-expanded="true"] .fold-status { display: none; }
 }
 /* A portrait window 860 px wide and up (a vertical monitor; the owner, 2026-11-15): the desktop's
    compact scale, but not its two fixed columns, which left a narrow chat and room on the left and an
