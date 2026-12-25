@@ -1,9 +1,10 @@
 #!/bin/bash
 # Secrets-and-hosts scan (issue #23): fails when a tracked file holds something of live6ix's that
-# must never leave its private repo. Run from the repo root: bash scripts/scan-live6ix.sh
+# must never leave its private repo. Run from anywhere, it scans the checkout it sits in: bash scripts/scan-live6ix.sh
 # Prints every hit as file:line: what, and "scan: clean (N files)" when there is none.
 # This file holds the patterns themselves, so it is the one tracked file left out.
 set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 self=scripts/scan-live6ix.sh
 mapfile -t files < <(git ls-files | grep -vxF "$self")
 hits=0
