@@ -48,9 +48,10 @@ It refuses to upload when the source release already exists but doesn't carry th
 - the release `v<version>` doesn't exist or is still a draft;
 - the release doesn't carry the zip the manifest names, with GitHub's SHA-256 and the size the manifest gives (a zip rebuilt after signing);
 - the release carries a `version-windows.json` (`--attach-manifest`) that isn't this manifest;
-- the `updates` branch already announces a newer version.
+- the `updates` branch already announces a newer version;
+- the zip doesn't download without an account, or isn't the one the manifest names.
 
-It reads the branch's head, checks the manifest at that commit, and moves the branch only by a fast forward from it. If anything moved the branch in between (another `announce`), GitHub refuses and nothing changes: run it again. It fails, and never says "Announced", when GitHub doesn't confirm the branch is at the new commit.
+It reads the branch's head, checks the manifest at that commit, and moves the branch only by a fast forward from it. If anything moved the branch in between (another `announce`), GitHub refuses and nothing changes: run it again. It fails, and never says "Announced", when GitHub doesn't confirm the branch is at the new commit. After "Announced" it waits until the address the Apps read gives this manifest (8 minutes at most). If it fails there, the version is announced all the same, and it says what that address gave.
 
 ## What you need
 
@@ -125,11 +126,11 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    ```
 
    In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app-run\` and checks its attestation. The artifact is kept for 7 days. A dry run can't use it: that exe holds the real key's public half, not a test key's.
-4. **Run the script** from the repo's root:
+4. **Run the script** from the repo's root. First write what changed for whoever uses the App, in English, into a Markdown file outside the checkout: the notes carry it under "What's new", and nothing is signed without it. Run without `--whats-new`, the script lists the commits since the Latest release and stops.
 
    ```powershell
    $ff = "<main checkout>\build\ffmpeg-<8 digits>"
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --key <path>\live6ix-update-key.pem
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --whats-new <file>.md --key <path>\live6ix-update-key.pem
    ```
 
    An agent runs it only when Rafael says so for that release. The passphrase comes from Windows Credential Manager when it is there and opens the key ("Storing it", above), and nothing is asked. Otherwise it is asked on a terminal, which an agent doesn't have: the script stops with "there is no terminal to ask its passphrase". The agent then runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it, in the background: that opens a window where Rafael types the passphrase, and exits with the script's code once it is done. The passphrase goes nowhere else. The window closes on success; the zip's SHA-256 is in `build\release-<version>\version-windows.json`.
@@ -181,7 +182,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs announce --version <version>
    ```
 
-   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. Then it commits the manifest to the `updates` branch, creating the branch the first time. The Apps of 0.6.1 and later offer the update at their next launch, after the few minutes raw.githubusercontent.com may keep the previous manifest in its cache. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
+   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. It downloads that zip as an App would and checks its hash. Then it commits the manifest to the `updates` branch, creating the branch the first time, and waits, usually up to about 5 minutes, until raw.githubusercontent.com stops giving the previous manifest from its cache. The Apps of 0.6.1 and later offer the update at their next launch after that. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
 
 ## A dry run, with a test key and a draft release
 
@@ -209,7 +210,8 @@ Do this before the first real release, and again whenever this procedure changes
 3. **Run the script without uploading** (it takes the version, 0.0.1, from `app/Cargo.toml`):
 
    ```powershell
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$t\ci\ffmpeg-exe" --ffmpeg-source "$t\ci\ffmpeg-source" --key "$t\test-key.pem" --work "$t\work" --no-upload
+   Set-Content "$t\whats-new.md" "A dry run."
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$t\ci\ffmpeg-exe" --ffmpeg-source "$t\ci\ffmpeg-source" --whats-new "$t\whats-new.md" --key "$t\test-key.pem" --work "$t\work" --no-upload
    ```
 
    Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`, and that the zip holds `live6ix-open.exe` alone. Then check that it refuses: edit one byte of `$t\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again. It must stop with "ffmpeg.exe is … says …" and sign nothing. Put the byte back.
