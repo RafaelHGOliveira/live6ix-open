@@ -171,7 +171,7 @@ impl<P: Platform> App<'_, P> {
         }
         let on_air = self.stream.codec().filter(|_| self.reported_state() == StreamState::Streaming);
         let made = crate::bitrate::codecs_in_use(&self.inventory, self.on_air.config().encode_on);
-        let mut count = room::host_count(&self.room, &made, on_air);
+        let mut count = room::host_count(&self.room, &config::approved(&self.inventory), &made, on_air);
         let mut viewers = room::viewers(&self.room);
         // The Freeze cause of each Viewer and the Broadcaster's side (issue #28).
         self.follow_air();
@@ -2125,12 +2125,13 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(control::Event::Inventory(i)) if i.windows.is_empty()));
     }
 
-    /// Encode on (issue #135), at the session: one Restart, on the CPU's encoder, and an advice that names
-    /// nobody for a codec the CPU doesn't make.
+    /// Encode on (issue #135), at the session: one Restart, on the CPU's encoder, and an advice that promises
+    /// only what the CPU makes and still says who lacks the GPU's codecs, whatever order they are listed in.
     #[tokio::test]
-    async fn on_the_cpu_the_advice_names_nobody_as_holding_a_better_codec_back() {
+    async fn on_the_cpu_the_advice_promises_h264_and_still_says_who_lacks_the_gpus_codecs() {
         let env = env("encode-on");
         let (mut s, mut events) = session_with_events(&env);
+        s.inventory.encoders.reverse();
         let ana = room::Declared { tab: "a".into(), name: "Ana".into(), codecs: vec![Codec::H264], whep_failed: false, network_failure: false, path_failure: false, watching: true };
         let mut advice = |s: &mut App<'_, TestPlatform>| {
             s.publish();
@@ -2142,16 +2143,23 @@ mod tests {
             }
             last.expect("a new count")
         };
-        s.command(Command::Room(vec![ana])).await;
+        let bia = room::Declared { tab: "b".into(), name: "Bia".into(), codecs: vec![Codec::Av1, Codec::H264], ..ana.clone() };
+        let lacks = |codec, names: &[&str]| crate::protocol::Blocked { codec, names: names.iter().map(|n| n.to_string()).collect() };
+        s.command(Command::Room(vec![bia.clone()])).await;
         s.command(Command::Start).await;
-        s.on_status(Status::Streaming(Codec::H264));
-        assert_eq!(advice(&mut s).blocked.iter().map(|b| b.codec).collect::<Vec<_>>(), [Codec::Av1, Codec::H265], "the GPU makes them");
+        s.on_status(Status::Streaming(Codec::Av1));
+        let on_gpu = advice(&mut s);
+        assert_eq!((on_gpu.blocked, on_gpu.best_common), (vec![lacks(Codec::H265, &["Bia"])], Some(Codec::Av1)));
 
         s.command(Command::Configure(StreamConfig { encode_on: crate::protocol::EncodeOn::Cpu, ..s.on_air.config().clone() })).await;
         assert_eq!((s.stream.state(), s.job.stops.load(Ordering::Relaxed)), (StreamState::Restarting, 1), "one Restart");
         s.on_status(Status::Streaming(Codec::H264));
         let on_cpu = advice(&mut s);
-        assert_eq!((on_cpu.blocked, on_cpu.best_common), (vec![], Some(Codec::H264)));
+        assert_eq!((on_cpu.blocked, on_cpu.best_common), (vec![lacks(Codec::H265, &["Bia"])], Some(Codec::H264)), "AV1 works for Bia, but the CPU doesn't make it");
+
+        s.command(Command::Room(vec![ana, bia])).await;
+        let both = advice(&mut s);
+        assert_eq!((both.blocked, both.best_common), (vec![lacks(Codec::Av1, &["Ana"]), lacks(Codec::H265, &["Ana", "Bia"])], Some(Codec::H264)), "best first: the page predicts the way back to the GPU with it");
         s.stop_stream().await;
     }
 

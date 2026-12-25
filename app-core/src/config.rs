@@ -191,16 +191,10 @@ pub fn restore(saved: &AppConfig, inventory: &Inventory, exclusions: &[&str]) ->
     c
 }
 
-/// The codecs approved on either side: what a config may hold. What goes on air reads
-/// `bitrate::codecs_in_use`.
+/// The codecs approved on either side, best first: what a config may hold, and what the Codec advice says
+/// some Viewer lacks. What goes on air reads `bitrate::codecs_in_use`.
 pub fn approved(inventory: &Inventory) -> Vec<Codec> {
-    let mut list = Vec::new();
-    for e in &inventory.encoders {
-        if !list.contains(&e.codec) {
-            list.push(e.codec);
-        }
-    }
-    list
+    bitrate::codecs(&inventory.encoders)
 }
 
 /// The codec this config puts on air with nobody holding a better one back.

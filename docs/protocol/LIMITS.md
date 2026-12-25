@@ -170,6 +170,9 @@ fps), judged on the transmitter's samples since the oldest of those reports bega
 air now. Readers ignore a `kind` they don't know. The App names it itself (`causes.rs`, issue #28);
 with no relay, live6ix's `server` kind (the relay's discards) is never sent.
 
+In the same `count`, `bestCommon` is one of the codecs of the side in use (Encode on, issue #135), while
+`blocked` lists both sides': the page predicts a change of side with it.
+
 ## Host thumbnail (spec 2026-10-09-host-thumbnail 3)
 
 | What | Limit | Who keeps it |

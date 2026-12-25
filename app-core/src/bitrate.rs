@@ -1,6 +1,6 @@
 //! Auto bitrate (spec 3.1). Mirrors server/public/bitrate.js; a test compares both.
 use crate::encoders;
-use crate::protocol::{Codec, CodecChoice, EncodeOn, Inventory};
+use crate::protocol::{Codec, CodecChoice, EncodeOn, Encoder, Inventory};
 
 pub const MIN_KBPS: u32 = 1000;
 pub const MAX_KBPS: u32 = 16000;
@@ -54,11 +54,15 @@ pub fn allowed(approved: &[Codec], audience: Option<&[Codec]>) -> Vec<Codec> {
     approved.iter().copied().filter(|c| audience.is_none_or(|a| a.contains(c))).collect()
 }
 
+/// The codecs these encoders make, best first (codecs.js `codecsOf`).
+pub fn codecs(encoders: &[Encoder]) -> Vec<Codec> {
+    [Codec::Av1, Codec::H265, Codec::H264].into_iter().filter(|c| encoders.iter().any(|e| e.codec == *c)).collect()
+}
+
 /// The codecs the side in use makes (`encoders::in_use`), best first (codecs.js `codecsInUse`): what goes
-/// on air and the Codec advice read these. `config::approved` has both sides'.
+/// on air and the Codec advice's best one come from these. `config::approved` has both sides'.
 pub fn codecs_in_use(inventory: &Inventory, encode_on: EncodeOn) -> Vec<Codec> {
-    let made = encoders::in_use(&inventory.encoders, encode_on);
-    [Codec::Av1, Codec::H265, Codec::H264].into_iter().filter(|c| made.iter().any(|e| e.codec == *c)).collect()
+    codecs(&encoders::in_use(&inventory.encoders, encode_on))
 }
 
 #[cfg(test)]

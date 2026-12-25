@@ -334,6 +334,16 @@ test('Encode on: with the CPU encoding nobody is named as holding a better codec
   assert.deepEqual(h.warningLines(), [[{ name: 'Rui' }, ' cannot decode H.264. No codec works for everyone.']], 'who can\'t watch is still named');
 });
 
+test('Encode on: back on the GPU, Auto and its table bitrate leave out what a Viewer lacks at once, from the count sent while the CPU encoded', () => {
+  const h = withForm();
+  h.receive(state({ codec: 'h264', warnings: [], config: { ...FORM, encodeOn: 'cpu', bitrateKbps: 10000, bitrateFromTable: true } }), ON);
+  h.receive({ ...fixture('count-host'), cannotDecode: [], bestCommon: 'h264', blocked: [{ codec: 'av1', names: ['Dalua'] }] }, ON);
+  assert.deepEqual(h.warningLines(), [], 'the CPU couldn\'t make AV1 anyway');
+  const { encodeOn, ...gpu } = h.config;
+  assert.equal(h.edit(gpu, false).configure.bitrateKbps, 8000, 'H.265\'s, not AV1\'s');
+  assert.equal(h.autoCodec(), 'h265');
+});
+
 test('Encode on: the CPU\'s limits show while the CPU is in use, chosen or the only side approved', () => {
   const h = withForm();
   assert.equal(h.onCpu, false, 'the GPU by default');

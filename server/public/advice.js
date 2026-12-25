@@ -21,8 +21,8 @@ export function allowedCodecs(approved, advice) {
   return approved.filter((c) => !advice?.blocked?.some((b) => b.codec === c));
 }
 
-// The advice about `codecs` alone, the ones the side in use makes: a count from before Encode on changed
-// still speaks of the other side's, which nobody holds back now.
+// The advice about `codecs` alone, the ones the side in use makes: `blocked` lists both sides', and nobody
+// holds the other's back. bestCommon is the other's in a count from before Encode on changed.
 export function adviceAmong(advice, codecs) {
   if (!advice) return advice;
   const { bestCommon = null } = advice;
