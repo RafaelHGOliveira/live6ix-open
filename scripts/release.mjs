@@ -486,8 +486,8 @@ async function httpBytes(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-// fetch says only "fetch failed" of a network error; its cause says which.
-const why = (e) => (e.cause?.message ? `${e.message}: ${e.cause.message}` : e.message);
+// fetch says only "fetch failed" of a network error; its cause says which, at times only as a code.
+const why = (e) => [e.message, e.cause?.message || e.cause?.code].filter(Boolean).join(': ');
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 

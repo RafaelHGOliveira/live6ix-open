@@ -144,10 +144,12 @@ test('nothing is signed without what is new, which the notes carry; the refusal 
     const empty = join(dir, 'empty.md');
     writeFileSync(empty, ' \n');
     const latest = { ...env, query: () => JSON.stringify({ tag_name: 'v1.2.2' }), ask: async () => { throw new Error('the passphrase was asked'); } };
+    // The log is of what the fetch brought: the tag as GitHub has it, which this clone may lack.
+    let fetched = null;
     const git = (args) => {
-      // The tag as GitHub has it, which this clone may lack.
-      if (args[0] === 'fetch') return assert.deepEqual(args, ['fetch', '-q', 'origin', 'refs/tags/v1.2.2']);
-      assert.deepEqual([args[0], args.at(-1)], ['log', 'FETCH_HEAD..HEAD']);
+      if (args[0] === 'fetch') { fetched = args.at(-1); return ''; }
+      assert.deepEqual([args[0], args.at(-1), fetched], ['log', 'FETCH_HEAD..HEAD', 'refs/tags/v1.2.2']);
+      fetched = null;
       return 'abc1234 A new thing (#1)';
     };
     for (const [whatsNew, says] of [[undefined, /--whats-new is missing/], [join(dir, 'none.md'), /none\.md does not exist/], [empty, /empty\.md is empty/]]) {
