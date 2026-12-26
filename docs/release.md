@@ -21,6 +21,7 @@ From the release after v0.7.0 on, the zip holds one program, `live6ix-open.exe`,
 
 The script refuses to sign when:
 
+- `--whats-new` is missing, or its file is missing or empty;
 - any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`);
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
@@ -48,9 +49,10 @@ It refuses to upload when the source release already exists but doesn't carry th
 - the release `v<version>` doesn't exist or is still a draft;
 - the release doesn't carry the zip the manifest names, with GitHub's SHA-256 and the size the manifest gives (a zip rebuilt after signing);
 - the release carries a `version-windows.json` (`--attach-manifest`) that isn't this manifest;
-- the `updates` branch already announces a newer version.
+- the `updates` branch already announces a newer version;
+- the zip doesn't download without an account, or isn't the one the manifest names.
 
-It reads the branch's head, checks the manifest at that commit, and moves the branch only by a fast forward from it. If anything moved the branch in between (another `announce`), GitHub refuses and nothing changes: run it again. It fails, and never says "Announced", when GitHub doesn't confirm the branch is at the new commit.
+It reads the branch's head, checks the manifest at that commit, and moves the branch only by a fast forward from it. If anything moved the branch in between (another `announce`), GitHub refuses and nothing changes: run it again. It fails, and never says "Announced", when GitHub doesn't confirm the branch is at the new commit. After "Announced" it waits until the address the Apps read gives this manifest (8 minutes at most). If it fails there, the version is announced all the same, and it says what that address gave.
 
 ## What you need
 
@@ -125,11 +127,11 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    ```
 
    In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app-run\` and checks its attestation. The artifact is kept for 7 days. A dry run can't use it: that exe holds the real key's public half, not a test key's.
-4. **Run the script** from the repo's root:
+4. **Run the script** from the repo's root. First write what changed for whoever uses the App, in English, into a Markdown file outside the checkout: the notes carry it under "What's new", and nothing is signed without it. Run without `--whats-new`, the script lists the commits since the Latest release and stops.
 
    ```powershell
    $ff = "<main checkout>\build\ffmpeg-<8 digits>"
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --key <path>\live6ix-update-key.pem
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$ff\ffmpeg-exe" --ffmpeg-source "$ff\ffmpeg-source" --whats-new <file>.md --key <path>\live6ix-update-key.pem
    ```
 
    An agent runs it only when Rafael says so for that release. The passphrase comes from Windows Credential Manager when it is there and opens the key ("Storing it", above), and nothing is asked. Otherwise it is asked on a terminal, which an agent doesn't have: the script stops with "there is no terminal to ask its passphrase". The agent then runs `pwsh -NoProfile -File scripts\release-window.ps1` with the same arguments after it, in the background: that opens a window where Rafael types the passphrase, and exits with the script's code once it is done. The passphrase goes nowhere else. The window closes on success; the zip's SHA-256 is in `build\release-<version>\version-windows.json`.
@@ -139,7 +141,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
 
    It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which say what's new, link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
    Then run the checks of the zip, from the repo's root. An agent can, with nobody playing on this PC: for about a minute of it the main monitor is recorded. No window opens, no UAC or Firewall prompt comes up, and it writes only to a temporary folder:
 
@@ -181,7 +183,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs announce --version <version>
    ```
 
-   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. Then it commits the manifest to the `updates` branch, creating the branch the first time. The Apps of 0.6.1 and later offer the update at their next launch, after the few minutes raw.githubusercontent.com may keep the previous manifest in its cache. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
+   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. It downloads that zip as an App would and checks its hash. Then it commits the manifest to the `updates` branch, creating the branch the first time, and waits, usually up to about 5 minutes, until raw.githubusercontent.com stops giving this PC the previous manifest from its cache (another region's may keep it a few minutes more). The Apps of 0.6.1 and later offer the update at their next launch after that. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
 
 ## A dry run, with a test key and a draft release
 
@@ -209,7 +211,8 @@ Do this before the first real release, and again whenever this procedure changes
 3. **Run the script without uploading** (it takes the version, 0.0.1, from `app/Cargo.toml`):
 
    ```powershell
-   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$t\ci\ffmpeg-exe" --ffmpeg-source "$t\ci\ffmpeg-source" --key "$t\test-key.pem" --work "$t\work" --no-upload
+   Set-Content "$t\whats-new.md" "A dry run."
+   node scripts/release.mjs --app app\target\release\live6ix-open.exe --ffmpeg-exe "$t\ci\ffmpeg-exe" --ffmpeg-source "$t\ci\ffmpeg-source" --whats-new "$t\whats-new.md" --key "$t\test-key.pem" --work "$t\work" --no-upload
    ```
 
    Check that it printed every hash and wrote `Live6ix-0.0.1.zip` and `version-windows.json` in `$t\work`, and that the zip holds `live6ix-open.exe` alone. Then check that it refuses: edit one byte of `$t\ci\ffmpeg-exe\ffmpeg.exe.sha256` and run it again. It must stop with "ffmpeg.exe is … says …" and sign nothing. Put the byte back.

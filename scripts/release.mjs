@@ -6,10 +6,13 @@
 //
 //   node scripts/release.mjs (--app <live6ix-open.exe> | --app-run <app-windows run id>) --key <update key .pem>
 //                            (--run <ffmpeg-windows run id> | --ffmpeg-exe <dir> --ffmpeg-source <dir>)
-//                            [--version <x.y.z>] [--work <dir>] [--no-upload] [--attach-manifest]
+//                            --whats-new <file> [--version <x.y.z>] [--work <dir>] [--no-upload] [--attach-manifest]
 //   node scripts/release.mjs publish --version <x.y.z> [--commit <sha>] [--not-included <sha>] [--manifest <version-windows.json>]
 //   node scripts/release.mjs announce --version <x.y.z> [--manifest <version-windows.json>]
 //   node scripts/release.mjs public-key --key <update key .pem>
+//
+// --whats-new is what changed for whoever uses the App, in Markdown: it goes in the release's notes. Without it
+// nothing is signed, and the commits since the Latest release are listed to write it from.
 //
 //  2. Fetches FFmpeg: the `ffmpeg-exe` and `ffmpeg-source` artifacts of a run of
 //     .github/workflows/ffmpeg-windows.yml (`gh run download`), or the folders --ffmpeg-exe and
@@ -55,10 +58,11 @@
 //
 // `announce` (step 7), once the draft is published: refuses unless the manifest verifies
 // with UPDATE_KEY's own key, the release v<version> is published, its zip asset is the one the
-// manifest names (GitHub's own SHA-256 and the size), a manifest it carries is this one, and the
+// manifest names (GitHub's own SHA-256 and the size, then the file itself, downloaded as an App does), a
+// manifest it carries is this one, and the
 // `updates` branch announces nothing newer; then commits the manifest as the only file of that
 // branch, where the App reads it (raw.githubusercontent.com, update::MANIFESTS), moving the branch
-// only by a fast forward from the head it checked.
+// only by a fast forward from the head it checked, and waits until that address serves it.
 //
 // Nothing in CI reads this script or the key (server/test/release.test.js checks the workflows).
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
@@ -77,6 +81,8 @@ export const OS = 'windows';
 export const MANIFEST = `version-${OS}.json`;
 // The branch that holds the signed manifest the App reads: one file, no history of the code.
 export const UPDATES_BRANCH = 'updates';
+// Where the App reads it: update.rs's MANIFESTS.
+export const MANIFESTS = `https://raw.githubusercontent.com/${REPO}/${UPDATES_BRANCH}`;
 // What app/ffmpeg/ffmpeg-source.tar.sha256 holds until the tar of a CI run is pinned (docs/release.md).
 export const SOURCE_PIN_PLACEHOLDER = 'placeholder';
 
@@ -305,17 +311,34 @@ const attested = (exe, commit, exec) => exec(['attestation', 'verify', exe, '-R'
 
 const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-${version}`));
 
-// Steps 2 to 6. `opts`: app (path) or appRun, key (path), run or ffmpegExe + ffmpegSource (dirs),
+// The text of --whats-new, or a refusal that lists the commits since the Latest release.
+function whatsNewText(path, query, git) {
+  const text = path && existsSync(path) ? readFileSync(path, 'utf8').trim() : ''; // trim takes a BOM too
+  if (text) return text;
+  let since;
+  try {
+    const last = JSON.parse(query(['api', `repos/${REPO}/releases/latest`])).tag_name;
+    // Publishing makes the tag on GitHub: this clone may not have it.
+    git(['fetch', '-q', 'origin', `refs/tags/${last}`]);
+    since = `Since ${last}:\n${git(['log', '--format=%h %s', 'FETCH_HEAD..HEAD']) || '(no commits)'}`;
+  } catch (e) {
+    since = `(couldn't list the commits since the Latest release: ${e.message})`;
+  }
+  throw new Error(`--whats-new ${path ? `${path} ${existsSync(path) ? 'is empty' : 'does not exist'}` : 'is missing'}: give a file that says, in English, what changed for whoever uses the App (docs/release.md, step 4): not signing\n${since}`);
+}
+
+// Steps 2 to 6. `opts`: app (path) or appRun, key (path), run or ffmpegExe + ffmpegSource (dirs), whatsNew (path),
 // version, work, upload (default true), attachManifest. `pins`, `appPublicKey` (the key
 // the App was built with) and `shippedKey` (UPDATE_KEY's own) replace the repo's for tests; `exec`
 // runs gh, `query` runs it for its output (null: not found); `build` assembles the zip; `head` is the
 // commit checked out here.
-export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, ask, stored = storedPassphrase, log = console.log, build = assemble, head } = {}) {
+export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh, query = ghQuery, git = gitOut, ask, stored = storedPassphrase, log = console.log, build = assemble, head } = {}) {
   if (opts.app && opts.appRun) throw new Error('give --app or --app-run, not both');
   const version = opts.version ?? appVersion();
   if (!isVersion(version)) throw new Error(`--version ${version} is not MAJOR.MINOR.PATCH`);
   const tag = `v${version}`;
   const work = workDir(version, opts.work);
+  const whatsNew = whatsNewText(opts.whatsNew, query, git);
   mkdirSync(work, { recursive: true });
   const pin = (name) => pinned(readFileSync(join(ROOT, 'app', 'ffmpeg', name), 'utf8'));
   pins = pins ?? { ffmpeg: pin('ffmpeg.exe.sha256'), source: pin('ffmpeg-source.tar.sha256') };
@@ -396,7 +419,7 @@ export async function release(opts, { pins, appPublicKey, shippedKey, exec = gh,
   // stays in every release: that App can update straight to any of them.
   const notes = join(work, 'notes.md');
   const doc = (name, text) => `[${text}](https://github.com/${REPO}/blob/${tag}/${name})`;
-  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway), then asks whether to let it make changes to your device (Yes): Live6ix runs as administrator, for priority on the GPU while a game uses it.\n\n**Updating from 0.8.4 with the App's Update button:** it ends in "couldn't restart", because 0.8.4 ran without administrator rights. The new version is already in place: close Live6ix and open it again.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
+  writeFileSync(notes, `Live6ix ${version} for Windows 10 and 11 (x64). Download ${zipName(version)}, extract it, and open live6ix-open.exe: see [Install and first run](https://github.com/${REPO}#install-and-first-run). v1 is unsigned: Windows shows "Windows protected your PC" (More info, then Run anyway), then asks whether to let it make changes to your device (Yes): Live6ix runs as administrator, for priority on the GPU while a game uses it.\n\n**What's new**\n\n${whatsNew}\n\n**Updating from 0.8.4 with the App's Update button:** it ends in "couldn't restart", because 0.8.4 ran without administrator rights. The new version is already in place: close Live6ix and open it again.\n\nLicense: ${doc('LICENSE.md', 'PolyForm Noncommercial 1.0.0')} with an ${doc('ADDITIONAL-PERMISSION.md', 'additional permission')}, the ${doc('THIRD-PARTY-NOTICES.md', 'third-party notices')}, and ${doc('app/ffmpeg/LICENSE.txt', "FFmpeg's license")}. The App puts a copy of them in %LOCALAPPDATA%\\Live6ix\\notices.\n\nThe Corresponding Source of the ffmpeg.exe inside live6ix-open.exe (LGPL v2.1 or later) is on its own release, [${sourceRef.tag}](https://github.com/${REPO}/releases/tag/${sourceRef.tag}).\n`);
   // The commit goes on the release only when GitHub attested it: `publish` takes it from there. An --app exe
   // could come from any checkout, whatever HEAD is now.
   const target = opts.appRun ? ['--target', head] : [];
@@ -455,6 +478,18 @@ async function httpGet(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   return { status: res.status, text: await res.text() };
 }
+
+// A file's bytes, as an App downloads it: without an account.
+async function httpBytes(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(5 * 60_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// fetch says only "fetch failed" of a network error; its cause says which, at times only as a code.
+const why = (e) => [e.message, e.cause?.message || e.cause?.code].filter(Boolean).join(': ');
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // The github.com links of `body` that won't open once `tag` is at `commit` (`dead`), and those GitHub gave no
 // answer about (`unknown`), each with why. The tag doesn't exist yet: a file at it is looked up with git at the
@@ -516,7 +551,7 @@ async function until(ms, what, look, sleep) {
 // Rendezvous page waited for. `commit` stands for the draft's target when nothing proved one (--app);
 // `notIncluded` is main's tip, whose commits after the built one stay out. For tests: `shippedKey`, `query` and
 // `exec` (gh), `git`, `get` (HTTP), `sleep` and `now`.
-export async function publish({ version, manifestPath, work, commit: given, notIncluded }, { shippedKey, query = ghQuery, exec = gh, git = gitOut, get = httpGet, sleep = (ms) => new Promise((done) => setTimeout(done, ms)), now = Date.now, log = console.log } = {}) {
+export async function publish({ version, manifestPath, work, commit: given, notIncluded }, { shippedKey, query = ghQuery, exec = gh, git = gitOut, get = httpGet, sleep = pause, now = Date.now, log = console.log } = {}) {
   const not = 'not publishing';
   const manifest = signedManifest({ version, manifestPath, work }, shippedKey, not);
   const tag = `v${version}`;
@@ -634,8 +669,9 @@ Then${wait}: ${announceIt}`;
 }
 
 // Step 7: the manifest of v<version> on the `updates` branch, once its release is published with the very zip it
-// names. `shippedKey` replaces UPDATE_KEY's for tests; `query` runs gh for its output.
-export function announce({ version, manifestPath, work }, { shippedKey, query = ghQuery, log = console.log } = {}) {
+// names, then waited for where the Apps read it. For tests: `shippedKey` replaces UPDATE_KEY's, `query` runs gh for
+// its output, `download` gives a file's bytes, `get` (HTTP) and `sleep`.
+export async function announce({ version, manifestPath, work }, { shippedKey, query = ghQuery, download = httpBytes, get = httpGet, sleep = pause, log = console.log } = {}) {
   const not = 'not announcing';
   const manifest = signedManifest({ version, manifestPath, work }, shippedKey, not);
   const { text } = manifest;
@@ -650,8 +686,33 @@ export function announce({ version, manifestPath, work }, { shippedKey, query = 
   const current = parent && query(['api', `repos/${REPO}/contents/${MANIFEST}?ref=${parent}`, '-H', 'Accept: application/vnd.github.raw']);
   const was = current ? JSON.parse(current).version : null;
   if (was && newer(was, version)) throw new Error(`the ${UPDATES_BRANCH} branch already announces ${was}, newer than ${version}: not announcing`);
+  const url = `https://github.com/${REPO}/releases/download/v${version}/${manifest.m.file}`;
+  let zip;
+  try {
+    zip = await download(url);
+  } catch (e) {
+    throw new Error(`${url} didn't download here (${why(e)}): ${not}`);
+  }
+  if (sha256(zip) !== manifest.m.sha256) throw new Error(`${url} downloads as ${sha256(zip)}, but the manifest names ${manifest.m.sha256}: ${not}`);
   const commit = putManifest(text, version, parent, { query });
-  log(`Announced ${version} (${commit}): every App from 0.6.1 on offers it at its next launch, within the few minutes raw.githubusercontent.com caches the old one`);
+  log(`Announced ${version} (${commit}): every App from 0.6.1 on offers it at its next launch. Waiting for ${MANIFESTS}/${MANIFEST}, which may give the old one for about 5 minutes`);
+  // From here on it is announced, whatever this finds.
+  let served = 'nothing';
+  try {
+    await until(8 * 60_000, "this PC didn't get its manifest", async () => {
+      try {
+        const { status, text: body } = await get(`${MANIFESTS}/${MANIFEST}`);
+        served = status === 200 ? body : `HTTP ${status}`;
+      } catch (e) {
+        served = why(e);
+      }
+      return served === text;
+    }, sleep);
+  } catch (e) {
+    throw new Error(`${version} is announced (${commit}), but the Apps may not hear of it: ${e.message}. Look at ${MANIFESTS}/${MANIFEST}, whose last answer was:\n${served}`);
+  }
+  // Each region has a cache of its own.
+  log(`This PC gets the manifest of ${version} now, and the Apps everywhere within about 5 minutes`);
   return commit;
 }
 
@@ -669,13 +730,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exit(0);
     }
     if (args[0] === 'announce') {
-      announce({ version: arg('--version'), manifestPath: arg('--manifest'), work: arg('--work') });
+      await announce({ version: arg('--version'), manifestPath: arg('--manifest'), work: arg('--work') });
       process.exit(0);
     }
     if (args.includes('--publish')) throw new Error('--publish is gone: it published with no check. Upload the draft without it, check it, then: node scripts/release.mjs publish --version <x.y.z> (docs/release.md, step 6)');
     await release({
       app: arg('--app'), appRun: arg('--app-run'), key: arg('--key'), run: arg('--run'), ffmpegExe: arg('--ffmpeg-exe'), ffmpegSource: arg('--ffmpeg-source'),
-      version: arg('--version'), work: arg('--work'),
+      version: arg('--version'), work: arg('--work'), whatsNew: arg('--whats-new'),
       upload: !args.includes('--no-upload'), attachManifest: args.includes('--attach-manifest'),
     });
   } catch (e) {

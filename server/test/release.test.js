@@ -48,8 +48,9 @@ function setup({ encrypted = true } = {}) {
   writeFileSync(join(dir, 'live6ix-open.exe'), app('1.2.3'));
   const opts = {
     app: join(dir, 'live6ix-open.exe'), key: join(dir, 'test-key.pem'), ffmpegExe: join(dir, 'ffmpeg-exe'), ffmpegSource: join(dir, 'ffmpeg-source'),
-    version: '1.2.3', work: join(dir, 'work'), upload: false,
+    whatsNew: join(dir, 'whats-new.md'), version: '1.2.3', work: join(dir, 'work'), upload: false,
   };
+  writeFileSync(opts.whatsNew, '\uFEFF- A new thing.\n');
   const calls = [];
   const { query, asked } = github();
   // The throwaway key stands for UPDATE_KEY's own (`shippedKey`): a real run, unless a test says otherwise.
@@ -132,6 +133,39 @@ test('an exe that doesn\'t ask for administrator rights is never signed (ADR 000
     assert.deepEqual(calls, []);
     // The level the check wants is the one a release build embeds.
     assert.match(readFileSync(join(ROOT, 'app', 'build.rs'), 'utf8'), /CARGO_CFG_DEBUG_ASSERTIONS"\)\.is_none\(\) \{\s+res\.set_manifest\(ELEVATED\)[^]*<requestedExecutionLevel level="requireAdministrator"/);
+  } finally {
+    done();
+  }
+});
+
+test('nothing is signed without what is new, which the notes carry; the refusal lists the commits to write it from', async () => {
+  const { dir, opts, env, calls, done } = setup();
+  try {
+    const empty = join(dir, 'empty.md');
+    writeFileSync(empty, ' \n');
+    const latest = { ...env, query: () => JSON.stringify({ tag_name: 'v1.2.2' }), ask: async () => { throw new Error('the passphrase was asked'); } };
+    // The log is of what the fetch brought: the tag as GitHub has it, which this clone may lack.
+    let fetched = null;
+    const git = (args) => {
+      if (args[0] === 'fetch') { fetched = args.at(-1); return ''; }
+      assert.deepEqual([args[0], args.at(-1), fetched], ['log', 'FETCH_HEAD..HEAD', 'refs/tags/v1.2.2']);
+      fetched = null;
+      return 'abc1234 A new thing (#1)';
+    };
+    for (const [whatsNew, says] of [[undefined, /--whats-new is missing/], [join(dir, 'none.md'), /none\.md does not exist/], [empty, /empty\.md is empty/]]) {
+      await assert.rejects(release({ ...opts, whatsNew }, { ...latest, git }), (e) => { assert.match(e.message, says); assert.match(e.message, /not signing\nSince v1\.2\.2:\nabc1234 A new thing \(#1\)$/); return true; });
+    }
+    // With no list to give, it still says what is missing.
+    await assert.rejects(release({ ...opts, whatsNew: undefined }, { ...latest, git: () => { throw new Error('no network'); } }), /--whats-new is missing[^]*couldn't list the commits.*no network/);
+    assert.deepEqual(calls, []);
+    assert.ok(!existsSync(join(opts.work, MANIFEST)));
+
+    const out = await release(opts, env);
+    assert.ok(readFileSync(out.args[out.args.indexOf('--notes-file') + 1], 'utf8').includes("\n\n**What's new**\n\n- A new thing.\n\n**Updating"));
+
+    // The command hands the file over: it gets past it, to the key that isn't there.
+    const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release.mjs'), '--whats-new', opts.whatsNew, '--version', '1.2.3', '--work', opts.work, '--no-upload', '--key', join(dir, 'none.pem')], { encoding: 'utf8' });
+    assert.match(cli.stderr, /--key: .*none\.pem does not exist/);
   } finally {
     done();
   }
@@ -279,6 +313,18 @@ const published = (out, more = {}) => {
   return { isDraft: false, assets: [{ name: 'Live6ix-1.2.3.zip', digest: `sha256:${sha256(zipBytes)}`, size: zipBytes.length }], ...more };
 };
 
+// What a reader without an account gets: the release's zip, and the manifest's address, which gives `before` until
+// raw.githubusercontent.com's cache of it ends, `stale` looks later.
+const outside = (out, { stale = 1, before = '{"version":"1.2.2"}' } = {}) => {
+  const asked = [];
+  return {
+    asked,
+    download: async (url) => { asked.push(url); return readFileSync(out.zip); },
+    get: async (url) => { asked.push(url); return { status: 200, text: stale-- > 0 ? before : readFileSync(out.manifest, 'utf8') }; },
+    sleep: async () => {},
+  };
+};
+
 test('announce commits the manifest as the only file of the updates branch once the release is published with its zip', async () => {
   const { opts, env, done } = setup();
   try {
@@ -287,7 +333,7 @@ test('announce commits the manifest as the only file of the updates branch once 
     // The first announce: the branch doesn't exist yet. The release carries this very manifest too
     // (--attach-manifest, as 0.6.1's does).
     const first = github({ releases: { 'v1.2.3': published(out, { assets: [...published(out).assets, { name: MANIFEST, digest: `sha256:${sha256(text)}` }] }) } });
-    announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: first.query, log: () => {} });
+    await announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: first.query, ...outside(out), log: () => {} });
     const [tree, commit, ref] = writes(first.asked);
     assert.deepEqual(tree.args.slice(0, 4), ['api', '-X', 'POST', `repos/${REPO}/git/trees`]);
     assert.deepEqual(JSON.parse(tree.input), { tree: [{ path: MANIFEST, mode: '100644', type: 'blob', content: text }] }, 'one file, no base tree');
@@ -295,7 +341,7 @@ test('announce commits the manifest as the only file of the updates branch once 
     assert.deepEqual([ref.args[2], JSON.parse(ref.input).ref], ['POST', `refs/heads/${UPDATES_BRANCH}`]);
     // Then on top of it, over an older version's manifest.
     const next = github({ releases: { 'v1.2.3': published(out) }, branch: 'abc', current: JSON.stringify({ version: '1.2.2' }) });
-    announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: next.query, log: () => {} });
+    await announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: next.query, ...outside(out), log: () => {} });
     const [, commit2, ref2] = writes(next.asked);
     // The manifest checked is the one at the head the commit goes on top of, and the ref moves
     // only from that head (no force): another announce in between makes GitHub refuse.
@@ -303,6 +349,50 @@ test('announce commits the manifest as the only file of the updates branch once 
     assert.deepEqual(JSON.parse(commit2.input).parents, ['abc']);
     assert.deepEqual(ref2.args.slice(2, 4), ['PATCH', `repos/${REPO}/git/refs/heads/${UPDATES_BRANCH}`]);
     assert.equal(JSON.parse(ref2.input).force, false);
+  } finally {
+    done();
+  }
+});
+
+test('the announce command waits for announce: a refusal exits 1, never 0', () => {
+  const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release.mjs'), 'announce', '--version', '1.2.3', '--manifest', join(tmpdir(), 'no such manifest.json')], { encoding: 'utf8' });
+  assert.match(cli.stderr, /the manifest: .*does not exist/);
+  assert.equal(cli.status, 1);
+});
+
+test('announce downloads the zip as an App does before it writes, and waits until the Apps get the manifest', async () => {
+  const { opts, env, done } = setup();
+  try {
+    const out = await release(opts, env);
+    const run = async (net) => {
+      const gh = github({ releases: { 'v1.2.3': published(out) }, branch: 'abc', current: JSON.stringify({ version: '1.2.2' }) });
+      const said = [];
+      const error = await announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query, ...net, log: (s) => said.push(s) }).then(() => null, (e) => e.message);
+      return { error, said, wrote: writes(gh.asked).length };
+    };
+    const net = outside(out, { stale: 2 });
+    const good = await run(net);
+    assert.equal(good.error, null);
+    const manifest = 'https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json';
+    assert.deepEqual(net.asked, [`https://github.com/${REPO}/releases/download/v1.2.3/Live6ix-1.2.3.zip`, manifest, manifest, manifest], 'until the old one is gone');
+    assert.match(good.said.at(-1), /This PC gets the manifest of 1\.2\.3 now/);
+    // The address is the one built into the App.
+    assert.ok(readFileSync(join(ROOT, 'app-core', 'src', 'update.rs'), 'utf8').includes(`MANIFESTS: &str = "${manifest.slice(0, manifest.lastIndexOf('/'))}"`));
+
+    // A zip the Apps couldn't take is never announced.
+    for (const [download, says] of [[async () => Buffer.from('another zip'), /downloads as .*not announcing/], [async () => { throw new Error('fetch failed', { cause: new Error('ECONNRESET') }); }, /didn't download here \(fetch failed: ECONNRESET\).*not announcing/]]) {
+      const bad = await run({ ...outside(out), download });
+      assert.match(bad.error, says);
+      assert.deepEqual([bad.said, bad.wrote], [[], 0], 'nothing written');
+    }
+
+    // Past the write it is announced, and a failure says so.
+    for (const [net2, gave] of [[outside(out, { stale: Infinity }), /last answer was:\n\{"version":"1\.2\.2"\}$/], [{ ...outside(out), get: async () => ({ status: 404, text: '' }) }, /last answer was:\nHTTP 404$/], [{ ...outside(out), get: async () => { throw new Error('fetch failed'); } }, /last answer was:\nfetch failed$/]]) {
+      const late = await run(net2);
+      assert.match(late.error, /^1\.2\.3 is announced \(.*but the Apps may not hear of it/);
+      assert.match(late.error, gave);
+      assert.equal(late.said.length, 1);
+    }
   } finally {
     done();
   }
@@ -320,7 +410,7 @@ test('announce fails, never saying Announced, when the ref write fails or GitHub
     ];
     for (const [what, ref, message] of cases) {
       const gh = github({ releases: { 'v1.2.3': published(out) }, branch: 'abc', current: JSON.stringify({ version: '1.2.2' }), ref });
-      assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query, log: (s) => said.push(s) }), message, what);
+      await assert.rejects(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query, ...outside(out), log: (s) => said.push(s) }), message, what);
     }
     assert.deepEqual(said, [], 'never Announced');
   } finally {
@@ -333,7 +423,7 @@ test('versions are MAJOR.MINOR.PATCH as the App prints them: no leading zero, no
   try {
     for (const version of ['0.06.2', '01.2.3', '1.2', '1.2.3.4', '4294967296.0.0', 'v1.2.3']) {
       await assert.rejects(release({ ...opts, version }, env), /is not MAJOR\.MINOR\.PATCH/, version);
-      assert.throws(() => announce({ version }, { shippedKey: env.shippedKey, query: github().query }), /is not MAJOR\.MINOR\.PATCH/, version);
+      await assert.rejects(() => announce({ version }, { shippedKey: env.shippedKey, query: github().query }), /is not MAJOR\.MINOR\.PATCH/, version);
     }
   } finally {
     done();
@@ -355,15 +445,15 @@ test('announce refuses, writing nothing, unless the release is published with th
     ];
     for (const [what, releases, message] of cases) {
       const gh = github({ releases });
-      assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query }), message, what);
+      await assert.rejects(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: gh.query }), message, what);
       assert.deepEqual(writes(gh.asked), [], `${what}: nothing written`);
     }
     // A newer version already announced.
     const ahead = github({ releases: { 'v1.2.3': published(out) }, branch: 'abc', current: JSON.stringify({ version: '1.10.0' }) });
-    assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: ahead.query }), /already announces 1\.10\.0/);
+    await assert.rejects(() => announce({ version: '1.2.3', work: opts.work }, { shippedKey: env.shippedKey, query: ahead.query }), /already announces 1\.10\.0/);
     assert.deepEqual(writes(ahead.asked), []);
     // Another version's manifest.
-    assert.throws(() => announce({ version: '1.2.4', manifestPath: out.manifest }, { shippedKey: env.shippedKey, query: github().query }), /not 1\.2\.4/);
+    await assert.rejects(() => announce({ version: '1.2.4', manifestPath: out.manifest }, { shippedKey: env.shippedKey, query: github().query }), /not 1\.2\.4/);
   } finally {
     done();
   }
@@ -556,7 +646,7 @@ test('announce never takes a manifest signed with a test key: a dry run never an
     assert.equal(out.dryRun, true);
     const gh = github({ releases: { 'v1.2.3': published(out) } });
     // Against UPDATE_KEY's own key (the repo's): the throwaway key's signature doesn't verify.
-    assert.throws(() => announce({ version: '1.2.3', work: opts.work }, { query: gh.query }), /isn't signed with UPDATE_KEY's key a5d95852/);
+    await assert.rejects(() => announce({ version: '1.2.3', work: opts.work }, { query: gh.query }), /isn't signed with UPDATE_KEY's key a5d95852/);
     assert.deepEqual(gh.asked, [], 'GitHub not even asked');
   } finally {
     done();
