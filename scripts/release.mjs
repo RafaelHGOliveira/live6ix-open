@@ -313,7 +313,7 @@ const workDir = (version, work) => resolve(work ?? join(ROOT, 'build', `release-
 
 // The text of --whats-new, or a refusal that lists the commits since the Latest release.
 function whatsNewText(path, query, git) {
-  const text = path && existsSync(path) ? readFileSync(path, 'utf8').replace(/^\uFEFF/, '').trim() : '';
+  const text = path && existsSync(path) ? readFileSync(path, 'utf8').trim() : ''; // trim takes a BOM too
   if (text) return text;
   let since;
   try {
@@ -485,6 +485,9 @@ async function httpBytes(url) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
 }
+
+// fetch says only "fetch failed" of a network error; its cause says which.
+const why = (e) => (e.cause?.message ? `${e.message}: ${e.cause.message}` : e.message);
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -688,7 +691,7 @@ export async function announce({ version, manifestPath, work }, { shippedKey, qu
   try {
     zip = await download(url);
   } catch (e) {
-    throw new Error(`${url} doesn't download (${e.message}), and the Apps would fail on it too: ${not}`);
+    throw new Error(`${url} didn't download here (${why(e)}): ${not}`);
   }
   if (sha256(zip) !== manifest.m.sha256) throw new Error(`${url} downloads as ${sha256(zip)}, but the manifest names ${manifest.m.sha256}: ${not}`);
   const commit = putManifest(text, version, parent, { query });
@@ -696,15 +699,20 @@ export async function announce({ version, manifestPath, work }, { shippedKey, qu
   // From here on it is announced, whatever this finds.
   let served = 'nothing';
   try {
-    await until(8 * 60_000, 'it still gives another manifest', async () => {
-      const { status, text: body } = await get(`${MANIFESTS}/${MANIFEST}`);
-      served = status === 200 ? body : `HTTP ${status}`;
+    await until(8 * 60_000, "this PC didn't get its manifest", async () => {
+      try {
+        const { status, text: body } = await get(`${MANIFESTS}/${MANIFEST}`);
+        served = status === 200 ? body : `HTTP ${status}`;
+      } catch (e) {
+        served = why(e);
+      }
       return served === text;
     }, sleep);
   } catch (e) {
-    throw new Error(`${version} is announced (${commit}), but the Apps may not hear of it: ${e.message}. Look at ${MANIFESTS}/${MANIFEST}, which gave:\n${served}`);
+    throw new Error(`${version} is announced (${commit}), but the Apps may not hear of it: ${e.message}. Look at ${MANIFESTS}/${MANIFEST}, whose last answer was:\n${served}`);
   }
-  log(`The Apps get the manifest of ${version} now`);
+  // Each region has a cache of its own.
+  log(`This PC gets the manifest of ${version} now, and the Apps everywhere within about 5 minutes`);
   return commit;
 }
 

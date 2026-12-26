@@ -144,7 +144,12 @@ test('nothing is signed without what is new, which the notes carry; the refusal 
     const empty = join(dir, 'empty.md');
     writeFileSync(empty, ' \n');
     const latest = { ...env, query: () => JSON.stringify({ tag_name: 'v1.2.2' }), ask: async () => { throw new Error('the passphrase was asked'); } };
-    const git = (args) => (args[0] === 'log' ? 'abc1234 A new thing (#1)' : '');
+    const git = (args) => {
+      // The tag as GitHub has it, which this clone may lack.
+      if (args[0] === 'fetch') return assert.deepEqual(args, ['fetch', '-q', 'origin', 'refs/tags/v1.2.2']);
+      assert.deepEqual([args[0], args.at(-1)], ['log', 'FETCH_HEAD..HEAD']);
+      return 'abc1234 A new thing (#1)';
+    };
     for (const [whatsNew, says] of [[undefined, /--whats-new is missing/], [join(dir, 'none.md'), /none\.md does not exist/], [empty, /empty\.md is empty/]]) {
       await assert.rejects(release({ ...opts, whatsNew }, { ...latest, git }), (e) => { assert.match(e.message, says); assert.match(e.message, /not signing\nSince v1\.2\.2:\nabc1234 A new thing \(#1\)$/); return true; });
     }
@@ -155,6 +160,10 @@ test('nothing is signed without what is new, which the notes carry; the refusal 
 
     const out = await release(opts, env);
     assert.ok(readFileSync(out.args[out.args.indexOf('--notes-file') + 1], 'utf8').includes("\n\n**What's new**\n\n- A new thing.\n\n**Updating"));
+
+    // The command hands the file over: it gets past it, to the key that isn't there.
+    const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release.mjs'), '--whats-new', opts.whatsNew, '--version', '1.2.3', '--work', opts.work, '--no-upload', '--key', join(dir, 'none.pem')], { encoding: 'utf8' });
+    assert.match(cli.stderr, /--key: .*none\.pem does not exist/);
   } finally {
     done();
   }
@@ -343,6 +352,12 @@ test('announce commits the manifest as the only file of the updates branch once 
   }
 });
 
+test('the announce command waits for announce: a refusal exits 1, never 0', () => {
+  const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release.mjs'), 'announce', '--version', '1.2.3', '--manifest', join(tmpdir(), 'no such manifest.json')], { encoding: 'utf8' });
+  assert.match(cli.stderr, /the manifest: .*does not exist/);
+  assert.equal(cli.status, 1);
+});
+
 test('announce downloads the zip as an App does before it writes, and waits until the Apps get the manifest', async () => {
   const { opts, env, done } = setup();
   try {
@@ -358,19 +373,19 @@ test('announce downloads the zip as an App does before it writes, and waits unti
     assert.equal(good.error, null);
     const manifest = 'https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json';
     assert.deepEqual(net.asked, [`https://github.com/${REPO}/releases/download/v1.2.3/Live6ix-1.2.3.zip`, manifest, manifest, manifest], 'until the old one is gone');
-    assert.match(good.said.at(-1), /The Apps get the manifest of 1\.2\.3 now/);
+    assert.match(good.said.at(-1), /This PC gets the manifest of 1\.2\.3 now/);
     // The address is the one built into the App.
     assert.ok(readFileSync(join(ROOT, 'app-core', 'src', 'update.rs'), 'utf8').includes(`MANIFESTS: &str = "${manifest.slice(0, manifest.lastIndexOf('/'))}"`));
 
     // A zip the Apps couldn't take is never announced.
-    for (const [download, says] of [[async () => Buffer.from('another zip'), /downloads as .*not announcing/], [async () => { throw new Error('HTTP 404'); }, /doesn't download \(HTTP 404\).*not announcing/]]) {
+    for (const [download, says] of [[async () => Buffer.from('another zip'), /downloads as .*not announcing/], [async () => { throw new Error('fetch failed', { cause: new Error('ECONNRESET') }); }, /didn't download here \(fetch failed: ECONNRESET\).*not announcing/]]) {
       const bad = await run({ ...outside(out), download });
       assert.match(bad.error, says);
       assert.deepEqual([bad.said, bad.wrote], [[], 0], 'nothing written');
     }
 
     // Past the write it is announced, and a failure says so.
-    for (const [net2, gave] of [[outside(out, { stale: Infinity }), /which gave:\n\{"version":"1\.2\.2"\}/], [{ ...outside(out), get: async () => ({ status: 404, text: '' }) }, /which gave:\nHTTP 404/]]) {
+    for (const [net2, gave] of [[outside(out, { stale: Infinity }), /last answer was:\n\{"version":"1\.2\.2"\}$/], [{ ...outside(out), get: async () => ({ status: 404, text: '' }) }, /last answer was:\nHTTP 404$/], [{ ...outside(out), get: async () => { throw new Error('fetch failed'); } }, /last answer was:\nfetch failed$/]]) {
       const late = await run(net2);
       assert.match(late.error, /^1\.2\.3 is announced \(.*but the Apps may not hear of it/);
       assert.match(late.error, gave);

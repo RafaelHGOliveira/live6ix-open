@@ -21,6 +21,7 @@ From the release after v0.7.0 on, the zip holds one program, `live6ix-open.exe`,
 
 The script refuses to sign when:
 
+- `--whats-new` is missing, or its file is missing or empty;
 - any hash differs from its pin: `ffmpeg.exe` against its artifact's `ffmpeg.exe.sha256` and `app/ffmpeg/ffmpeg.exe.sha256`; `ffmpeg-source.tar` against its `.sha256` and `app/ffmpeg/ffmpeg-source.tar.sha256`, wherever the artifacts come from (`--run` or `--ffmpeg-exe` and `--ffmpeg-source`);
 - `app/ffmpeg/ffmpeg-source.tar.sha256` still holds its placeholder (step 2 says how to fill it);
 - the `--app` exe doesn't carry the pinned `ffmpeg.exe` inside itself (a build without `LIVE6IX_EMBED_FFMPEG`, or made before the pin changed): `app/build.rs` leaves the hash of what it embedded in the exe, as text, and the script looks for the pin there;
@@ -140,7 +141,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
 
    It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
-5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
+5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which say what's new, link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
 
    Then run the checks of the zip, from the repo's root. An agent can, with nobody playing on this PC: for about a minute of it the main monitor is recorded. No window opens, no UAC or Firewall prompt comes up, and it writes only to a temporary folder:
 
@@ -182,7 +183,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    node scripts/release.mjs announce --version <version>
    ```
 
-   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. It downloads that zip as an App would and checks its hash. Then it commits the manifest to the `updates` branch, creating the branch the first time, and waits, usually up to about 5 minutes, until raw.githubusercontent.com stops giving the previous manifest from its cache. The Apps of 0.6.1 and later offer the update at their next launch after that. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
+   It signs nothing, so it needs neither the key nor its passphrase. It reads `build\release-<version>\version-windows.json` (`--manifest <file>` names another one). It checks the manifest's signature against `UPDATE_KEY`'s own key, and checks that the published release carries the very zip the manifest names. It downloads that zip as an App would and checks its hash. Then it commits the manifest to the `updates` branch, creating the branch the first time, and waits, usually up to about 5 minutes, until raw.githubusercontent.com stops giving this PC the previous manifest from its cache (another region's may keep it a few minutes more). The Apps of 0.6.1 and later offer the update at their next launch after that. In those of 0.6.1 to 0.7.0 the **Update** then fails and changes nothing (above): only the Apps after 0.7.0 take it.
 
 ## A dry run, with a test key and a draft release
 
