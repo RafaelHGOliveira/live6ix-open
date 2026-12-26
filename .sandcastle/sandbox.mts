@@ -27,7 +27,7 @@ export function checkSecrets(repo: string): string {
   if (!existsSync(file)) throw new Error(`${file} is missing: put the agents' tokens there (mode 600; keys in .sandcastle/${SECRETS}.example).`);
   if (statSync(file).mode & 0o077) throw new Error(`${file} is readable by group or others: chmod 600 it.`);
   // an empty file, or the example not filled in: without this the agent starts and fails as "not logged in"
-  if (!readFileSync(file, "utf8").split("\n").some((l) => /^\s*[^#=\s][^=]*=\s*(?!(?:""|'')?\s*$)/.test(l))) {
+  if (!readFileSync(file, "utf8").split("\n").some((l) => /^\s*[^#=\s][^=]*=(?!\s*(?:""|'')?\s*$)/.test(l))) {
     throw new Error(`${file} has no token: fill in the keys of .sandcastle/${SECRETS}.example.`);
   }
   const secret = new Set([...TOKENS, ...envKeys(file)]);

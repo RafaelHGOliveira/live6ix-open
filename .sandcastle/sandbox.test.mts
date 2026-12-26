@@ -103,7 +103,7 @@ test("no agent without the secrets file", () => {
 });
 
 test("no agent while the secrets file has no value", () => {
-  for (const text of ["", "# GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=\nGH_TOKEN= \r\n", "GH_TOKEN=\"\"\n"]) {
+  for (const text of ["", "# GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=\nGH_TOKEN= \r\n", "GH_TOKEN=\"\"\n", "export GH_TOKEN = \"\"\nCLAUDE_CODE_OAUTH_TOKEN=  '' \r\n"]) {
     assert.throws(() => checkSecrets(repo({ [SECRETS]: text })), /secrets\.env has no token/);
   }
   checkSecrets(repo({ [SECRETS]: `CLAUDE_CODE_OAUTH_TOKEN=\n  export GH_TOKEN = "${canary()}"\r\n` }));
