@@ -34,10 +34,10 @@ import { agentSandbox } from "./sandbox.mts";
 const PLANNER = "opus";
 const IMPLEMENTER = "sonnet"; // also the suite fixer and the fixer
 const REVIEWER = "opus";
-// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else medium.
+// Effort for every agent: SANDCASTLE_EFFORT from /etc/vps-agents/sandcastle/<repo>.conf, else high.
 type Effort = "low" | "medium" | "high";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high"];
-const EFFORT = (process.env.SANDCASTLE_EFFORT || "medium") as Effort;
+const EFFORT = (process.env.SANDCASTLE_EFFORT || "high") as Effort;
 if (!EFFORTS.includes(EFFORT)) throw new Error(`SANDCASTLE_EFFORT must be ${EFFORTS.join(", ")}; got "${EFFORT}"`);
 // Every agent is built through this helper, so the effort lives in one place.
 const agent = (model: string) => claudeCode(model, { effort: EFFORT });
