@@ -48,7 +48,7 @@ $tip = git -C $main rev-parse "refs/heads/$branch"; Check "reading $branch"
 git -C $main merge-base --is-ancestor $tip origin/main
 $landed = $LASTEXITCODE -eq 0
 if (-not $landed) {
-  $merged = gh pr list -R RafaelHGOliveira/live6ix-open --head $branch --base main --state merged --json headRefOid --jq '.[].headRefOid' 2>$null
+  $merged = gh pr list -R Rafaelh9siX/live6ix-open --head $branch --base main --state merged --json headRefOid --jq '.[].headRefOid' 2>$null
   $landed = $LASTEXITCODE -eq 0 -and @($merged) -contains $tip
 }
 if ($landed) { git -C $main branch -q -D $branch; Check "deleting $branch"; "removed $wt; branch $branch deleted: it is in origin/main" }

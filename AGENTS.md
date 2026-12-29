@@ -2,7 +2,7 @@
 
 - `AGENTS.md` holds the project instructions; `CLAUDE.md` is only `@AGENTS.md`. Edit `AGENTS.md` only.
 - The decisions are the GitHub issue labelled `wayfinder:map` and its sub-issues. The v1 spec is issue #22, and its sub-issues are the tickets.
-- The original product is the private repo `RafaelHGOliveira/live6ix`. Its kept parts came here as one snapshot of live6ix `eba96c1` with no history (#23). Read it for context, but copy nothing more of it without a ticket. Nothing of its infrastructure comes along. `bash scripts/scan-live6ix.sh` must stay clean: no live6ix host, key, certificate, invite, token or personal path.
+- The original product is the private repo `Rafaelh9siX/live6ix`. Its kept parts came here as one snapshot of live6ix `eba96c1` with no history (#23). Read it for context, but copy nothing more of it without a ticket. Nothing of its infrastructure comes along. `bash scripts/scan-live6ix.sh` must stay clean: no live6ix host, key, certificate, invite, token or personal path.
 - Commit messages in English, with no `Co-Authored-By` line of any agent.
 
 ## Map
@@ -32,7 +32,7 @@
 
 ### Issue tracker
 
-GitHub Issues of `RafaelHGOliveira/live6ix-open` through `gh`, with sub-issues and native dependencies for blocking. See `docs/agents/issue-tracker.md`.
+GitHub Issues of `Rafaelh9siX/live6ix-open` through `gh`, with sub-issues and native dependencies for blocking. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

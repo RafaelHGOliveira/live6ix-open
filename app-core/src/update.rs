@@ -11,9 +11,9 @@ use std::time::Duration;
 
 /// This repo's `updates` branch, which holds the Update manifest (issue #64), and its GitHub releases,
 /// which carry the Release zips: the only places the App reads updates from (ADR 0004).
-pub const MANIFESTS: &str = "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates";
-pub const RELEASES: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases";
-pub const DOWNLOAD_PAGE: &str = "https://github.com/RafaelHGOliveira/live6ix-open/releases/latest";
+pub const MANIFESTS: &str = "https://raw.githubusercontent.com/Rafaelh9siX/live6ix-open/updates";
+pub const RELEASES: &str = "https://github.com/Rafaelh9siX/live6ix-open/releases";
+pub const DOWNLOAD_PAGE: &str = "https://github.com/Rafaelh9siX/live6ix-open/releases/latest";
 /// A placeholder: a key made for the snapshot of live6ix whose private half was thrown away, so no
 /// manifest verifies with it. A release build refuses it (below).
 pub const PLACEHOLDER_KEY: &str = "ef81f8e78e0229bf61371baf66e5f4bb6fad6763e854f9d17d29a05bfcceefa7";
@@ -677,9 +677,9 @@ mod tests {
 
     #[test]
     fn updates_come_from_this_repo_s_github_releases_only() {
-        assert_eq!(manifest_url(MANIFESTS, "windows"), "https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json");
+        assert_eq!(manifest_url(MANIFESTS, "windows"), "https://raw.githubusercontent.com/Rafaelh9siX/live6ix-open/updates/version-windows.json");
         let offer = Offer { version: Version(0, 6, 0), sha256: "a".repeat(64), file: "Live6ix-0.6.0.zip".into(), size: None };
-        assert_eq!(zip_url(RELEASES, &offer), "https://github.com/RafaelHGOliveira/live6ix-open/releases/download/v0.6.0/Live6ix-0.6.0.zip");
+        assert_eq!(zip_url(RELEASES, &offer), "https://github.com/Rafaelh9siX/live6ix-open/releases/download/v0.6.0/Live6ix-0.6.0.zip");
         assert!(DOWNLOAD_PAGE.starts_with(RELEASES));
     }
 

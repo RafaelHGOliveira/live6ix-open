@@ -13,7 +13,7 @@ The release procedure (ADR 0004, issue #39). It runs on Rafael's PC only, and th
    - the zip alone to a draft of the release `v<version>`, the only one of that tag;
 7. once Rafael has checked that draft, `publish` makes it public, with its tag at the commit the App was built from, and `announce` commits the manifest as the only file of the `updates` branch.
 
-A Live6ix release carries only its zip, next to GitHub's own "Source code" archives. The App reads the manifest from the `updates` branch at `https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json`. Pages has no part in it and serves only the Rendezvous page. raw.githubusercontent.com caches a file for about 5 minutes, so an announcement reaches the Apps within a few minutes. Publishing and announcing are separate steps. Nothing is announced before its zip is public, and a draft never removes the manifest the Apps read.
+A Live6ix release carries only its zip, next to GitHub's own "Source code" archives. The App reads the manifest from the `updates` branch at `https://raw.githubusercontent.com/Rafaelh9siX/live6ix-open/updates/version-windows.json`. Pages has no part in it and serves only the Rendezvous page. raw.githubusercontent.com caches a file for about 5 minutes, so an announcement reaches the Apps within a few minutes. Publishing and announcing are separate steps. Nothing is announced before its zip is public, and a draft never removes the manifest the Apps read.
 
 The zip holds the App alone. Its licenses, the third-party notices and `FFMPEG-SOURCE.txt`, which names the source release and the tar's SHA-256, are inside the App, which unpacks them to `%LOCALAPPDATA%\Live6ix\notices` when it opens (up to v0.8.3 they were in the zip too). The release's notes link the licenses and the source release, and with nothing beside the exe in the zip they are the directions next to the download: **keep those links when you edit the notes.** `ffmpeg.exe` is LGPL v2.1 or later (ADR 0005), and the source may sit on another release for two reasons. LGPL v2.1, section 4, takes source offered from the same place as the object code, and the zip and the source release are both releases of this repository. And "or later" lets Live6ix convey `ffmpeg.exe` under LGPL v3, which carries GPL version 3, section 6(d): the source on another server when clear directions to it sit next to the object code, for as long as the object code is offered. **Keep each FFmpeg source release for as long as any release that points to it is offered.** Never delete it, nor its tar, while a Live6ix release whose zip, App or notes name it is still up. v0.6.0 is the exception: its zip points to the `ffmpeg-source.tar` on its own release.
 
@@ -56,7 +56,7 @@ It reads the branch's head, checks the manifest at that commit, and moves the br
 
 ## What you need
 
-- Windows with the App's Rust toolchain (`cargo build` in `app/`), Node 22 or later, and [GitHub CLI](https://cli.github.com) logged in to an account that can create releases on `RafaelHGOliveira/live6ix-open` (`gh auth login`).
+- Windows with the App's Rust toolchain (`cargo build` in `app/`), Node 22 or later, and [GitHub CLI](https://cli.github.com) logged in to an account that can create releases on `Rafaelh9siX/live6ix-open` (`gh auth login`).
 - PowerShell 7 (`pwsh`), for the stored passphrase and `scripts/release-window.ps1`.
 - `openssl`, which comes with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`), to make the key.
 - The update key (below), and its passphrase.
@@ -102,12 +102,12 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 1. **Version.** Set `version` in `app/Cargo.toml` (for example `0.6.0`), run `cargo build` in `app/` so `app/Cargo.lock` follows, and merge that to `main`. The release is tagged `v<version>`.
 2. **FFmpeg.** While the pins in `app/ffmpeg/` haven't changed, the build is the last release's: reuse its artifacts, kept in the main checkout as `build\ffmpeg-<the exe pin's first 8 digits>\` (`ffmpeg-exe\` and `ffmpeg-source\`), and go to step 3. The script checks both hashes again. If that folder is gone, make a new build as below: it is reproducible, so it matches the same pins.
 
-   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R RafaelHGOliveira/live6ix-open`. Then take its run id from `gh run list -R RafaelHGOliveira/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins and `app/ffmpeg/LICENSE.txt`, a copy of the artifact's `LICENSE.txt` (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-source`).
+   For a new build, run the FFmpeg workflow on `main`: `gh workflow run ffmpeg-windows.yml -R Rafaelh9siX/live6ix-open`. Then take its run id from `gh run list -R Rafaelh9siX/live6ix-open -w ffmpeg-windows`. Its artifacts are kept for 7 days. Its `ffmpeg.exe` must match `app/ffmpeg/ffmpeg.exe.sha256`, and its `ffmpeg-source.tar` must match `app/ffmpeg/ffmpeg-source.tar.sha256`. If the build changed on purpose, update those pins and `app/ffmpeg/LICENSE.txt`, a copy of the artifact's `LICENSE.txt` (and the notices, `node scripts/third-party-notices.mjs`) in a PR first. Each pin's value is the first word of the artifact's own `.sha256` (`gh run download <run id> -R Rafaelh9siX/live6ix-open -n ffmpeg-source`).
 
    Keep a new build for the releases after it: download it into the main checkout's `build\ffmpeg-<8 digits>\`.
 
    ```powershell
-   gh run download <run id> -R RafaelHGOliveira/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D <main checkout>\build\ffmpeg-<8 digits>
+   gh run download <run id> -R Rafaelh9siX/live6ix-open -n ffmpeg-exe -n ffmpeg-source -D <main checkout>\build\ffmpeg-<8 digits>
    ```
 3. **Build the App** with that `ffmpeg.exe` inside it (issue #77), from a clean checkout of `main`. Name the exe in `LIVE6IX_EMBED_FFMPEG` (a full path; its `LICENSE.txt` stays beside it), then build in `app/`:
 
@@ -122,8 +122,8 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    **Or let GitHub build it**, which leaves the PC free:
 
    ```powershell
-   gh workflow run app-windows.yml -R RafaelHGOliveira/live6ix-open --ref main     # after a new FFmpeg pin: -f ffmpeg_run=<its run id>
-   gh run list -R RafaelHGOliveira/live6ix-open -w app-windows -e workflow_dispatch -b main -L 1     # its run id; wait for success
+   gh workflow run app-windows.yml -R Rafaelh9siX/live6ix-open --ref main     # after a new FFmpeg pin: -f ffmpeg_run=<its run id>
+   gh run list -R Rafaelh9siX/live6ix-open -w app-windows -e workflow_dispatch -b main -L 1     # its run id; wait for success
    ```
 
    In step 4, give `--app-run <run id>` in place of `--app`, from a checkout of the commit the run built. The script downloads the exe into `build\release-<version>\app-run\` and checks its attestation. The artifact is kept for 7 days. A dry run can't use it: that exe holds the real key's public half, not a test key's.
@@ -138,7 +138,7 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
 
    If it stops with "has no passphrase", give the key file one first ("Storing it", above): trying again in the window changes nothing until then.
 
-   It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R RafaelHGOliveira/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
+   It stops before asking the passphrase when `v<version>` already has a draft, for example one whose upload failed: GitHub would keep both, and nothing could tell which one gets published. To sign again, copy the notes if you edited them, run `gh release delete v<version> -R Rafaelh9siX/live6ix-open --yes`, then run the script. When `v<version>` is already published, don't delete it: a new build takes a new version (step 1).
 
    It opens the key, checks both FFmpeg artifacts and that the App carries that `ffmpeg.exe`, assembles and signs into `build\release-<version>\`, and prints the SHA-256 of the zip and of `ffmpeg-source.tar`. Then it creates or checks the source release `ffmpeg-<version of FFmpeg>-<hash>`, and creates the **draft** release `v<version>` with the zip. The signed manifest stays in `build\release-<version>\version-windows.json` for step 7. Keep that folder. With `--no-upload` it stops before the uploads and prints what it would do instead. `--run <run id>` downloads the artifacts again, into the work folder, in place of `--ffmpeg-exe` and `--ffmpeg-source`.
 5. **Check the draft** on GitHub: one asset, `Live6ix-<version>.zip`, and the notes, which say what's new, link the licenses (at the tag, so those links open once it is published: step 6 checks them first) and the source release, and tell whoever updates from 0.8.4 to close the App and open it again (ADR 0009). Check that the source release `ffmpeg-<version of FFmpeg>-<hash>` is a pre-release carrying `ffmpeg-source.tar`.
@@ -172,8 +172,8 @@ If the key leaks, whoever has it can sign an update that every App installs. Mak
    If it fails after "Published", the release is public and the command can't run again: it says what is left to check. By hand, that is:
 
    ```powershell
-   gh run list -R RafaelHGOliveira/live6ix-open -w rendezvous-pages -L 1     # completed, success
-   (Invoke-WebRequest https://rafaelhgoliveira.github.io/live6ix-open/static/rendezvous.js).Content -match 'const VERSION = (\d+);'; $Matches[1]     # punched::VERSION
+   gh run list -R Rafaelh9siX/live6ix-open -w rendezvous-pages -L 1     # completed, success
+   (Invoke-WebRequest https://rafaelh9six.github.io/live6ix-open/static/rendezvous.js).Content -match 'const VERSION = (\d+);'; $Matches[1]     # punched::VERSION
    ```
 
    When that version changed since the previous release, wait 10 minutes more: browsers may keep the old page that long (`max-age=600`). Then announce at once, because the new page takes no Viewer to a Punched link of an App still on the old version. For the same reason, never run that workflow by hand between the merge of such a change and its release.
@@ -224,5 +224,5 @@ Do this before the first real release, and again whenever this procedure changes
    ```
 
    Then open the old App with `$env:SCREEN_SHARE_UPDATES = "http://127.0.0.1:8000"`. The Card offers 0.0.1. **Update** swaps `live6ix-open.exe` and restarts. Check that the folder holds nothing else, at most its `.old`, and that the new exe has no Mark of the Web: `Get-Item <file> -Stream Zone.Identifier` finds nothing.
-6. **Delete the draft**: `gh release delete v0.0.1 -R RafaelHGOliveira/live6ix-open --yes`. A draft creates no tag, so no tag is left to delete.
+6. **Delete the draft**: `gh release delete v0.0.1 -R Rafaelh9siX/live6ix-open --yes`. A draft creates no tag, so no tag is left to delete.
 7. **Throw the test key away**: `Remove-Item -Recurse $t`, then `Remove-Item Env:LIVE6IX_UPDATE_KEY, Env:LIVE6IX_EMBED_FFMPEG`, and put `app/Cargo.toml`'s version back (`git checkout app/Cargo.toml app/Cargo.lock`). Then rebuild before any real release: an App built with the test key must never ship.

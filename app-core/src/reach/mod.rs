@@ -1328,7 +1328,7 @@ mod tests {
         let (page, relays) = punched::built_in();
         let s = Settings::new(None, Some(&[]), Some(""));
         assert_eq!((s.relays, s.rendezvous), (relays, page.clone()));
-        assert_eq!(page, "https://rafaelhgoliveira.github.io/live6ix-open/", "the repo's GitHub Pages address");
+        assert_eq!(page, "https://rafaelh9six.github.io/live6ix-open/", "the repo's GitHub Pages address");
         let s = Settings::new(None, Some(&["ws://127.0.0.1:7000/".to_string()]), Some("http://127.0.0.1:8000/"));
         assert_eq!((s.relays.as_slice(), s.rendezvous.as_str()), (&["ws://127.0.0.1:7000/".to_string()][..], "http://127.0.0.1:8000/"));
         assert!(s.offers.is_none(), "the Punched path waits for what serves it");
@@ -1383,9 +1383,9 @@ mod tests {
         let checks = Checks { stun: Some(PUBLIC), mapping: Some(Mapping::EndpointIndependent), router: Some(Router::Upnp), wan: Some(Ipv4Addr::new(100, 72, 1, 9)), verdict: Verdict::Cgnat, ipv6: None };
         let lan = "http://192.168.1.20:8190/abcdefghijklmnopqrstuvwxyz".to_string();
         let key = RoomKey::from_text("Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji").unwrap();
-        let internet = Link { path: Path::Punched, url: punched_link("https://rafaelhgoliveira.github.io/live6ix-open/", "abcdefghijklmnopqrstuvwxyz", &key) };
+        let internet = Link { path: Path::Punched, url: punched_link("https://rafaelh9six.github.io/live6ix-open/", "abcdefghijklmnopqrstuvwxyz", &key) };
         let state = State::checked(lan, Some(internet), vec![Path::Punched], checks);
-        assert_eq!(state.link(), Some("https://rafaelhgoliveira.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji"), "the Rendezvous page, the secret and the key in the fragment");
+        assert_eq!(state.link(), Some("https://rafaelh9six.github.io/live6ix-open/#abcdefghijklmnopqrstuvwxyz.Am1sqsJIr5b2r6f5BPVQJToPPvP1qi_mg4qVshZpFGji"), "the Rendezvous page, the secret and the key in the fragment");
         assert_eq!(serde_json::to_value(Event::Reach(state)).unwrap(), fixture);
     }
 
