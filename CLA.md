@@ -17,9 +17,9 @@ This summary is only a guide. The numbered terms below are the agreement.
 
 "**You**" (or "**Your**") means the copyright owner, or the legal entity authorized by the copyright owner, that signs this agreement and sends Contributions. A company that wants to contribute as a company contacts the Maintainer first.
 
-"**Maintainer**" means Rafael Oliveira (https://github.com/RafaelHGOliveira), the licensor of Live6ix, and anyone to whom he transfers his rights under this agreement (section 10).
+"**Maintainer**" means Rafael Oliveira (https://github.com/Rafaelh9siX), the licensor of Live6ix, and anyone to whom he transfers his rights under this agreement (section 10).
 
-"**Project**" means Live6ix: the software and documentation in the repository `RafaelHGOliveira/live6ix-open` on GitHub, any repository that continues it, and any other work of the Maintainer that includes it.
+"**Project**" means Live6ix: the software and documentation in the repository `Rafaelh9siX/live6ix-open` on GitHub, any repository that continues it, and any other work of the Maintainer that includes it.
 
 "**Contribution**" means any original work of authorship, including any change or addition to an existing work, that You intentionally submit to the Maintainer for inclusion in the Project: a pull request, a patch, an issue or a comment that contains code or text, or anything else sent to the Project's repository or its maintainers. Anything You mark in writing as "Not a Contribution" when You send it is not a Contribution.
 
@@ -41,7 +41,7 @@ Your Contributions are given freely. You are not owed, now or later, any payment
 
 You keep the copyright and any other rights You have in Your Contributions, apart from the licenses You grant in this agreement. You may use, license and publish Your own Contributions however You like.
 
-When the Maintainer merges Your Contribution as commits into the repository `RafaelHGOliveira/live6ix-open`, Your name, as You gave it, stays as their author in that repository's history, and the Maintainer will not present Your Contributions as anyone else's work.
+When the Maintainer merges Your Contribution as commits into the repository `Rafaelh9siX/live6ix-open`, Your name, as You gave it, stays as their author in that repository's history, and the Maintainer will not present Your Contributions as anyone else's work.
 
 ## 6. Your representations
 

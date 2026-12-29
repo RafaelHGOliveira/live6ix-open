@@ -1,4 +1,4 @@
-Required Notice: Copyright Rafael Oliveira (https://github.com/RafaelHGOliveira)
+Required Notice: Copyright Rafael Oliveira (https://github.com/Rafaelh9siX)
 
 # PolyForm Noncommercial License 1.0.0
 
