@@ -1,7 +1,7 @@
 {
-  "version": "0.8.6",
-  "sha256": "0573b1c72b849df9af91d188df3c2351642cfdefd4929a8fe5a01947410f4c34",
-  "file": "Live6ix-0.8.6.zip",
-  "size": 16158490,
-  "signature": "5c43fabfadc5d96c425bbbd157e3bc0d214a600cd8f458e8a1b3008c633cd649dbe2003c0acd9767491f729584416080a06d8436e6c200c54c48e21c9ce61203"
+  "version": "0.8.7",
+  "sha256": "b64dd698b175d699f8efda0ec9917c8937469708366a98939c9bc56489f28081",
+  "file": "Live6ix-0.8.7.zip",
+  "size": 16158375,
+  "signature": "ee9a89b5326fa0ead140a2cc96e36ee7446df87db8ff317dd609f634faee1a703f75bdafe8ba2388d5bc3e8f2f698476c7da788232a3b86fd71c44e6162ebb07"
 }
