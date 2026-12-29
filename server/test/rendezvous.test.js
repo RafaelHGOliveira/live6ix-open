@@ -424,7 +424,7 @@ test('nothing in the page is inline: its Content-Security-Policy refuses it', ()
 test('the built-in relays: at least three public ones, and the Rendezvous page on this repo\'s GitHub Pages', () => {
   const config = JSON.parse(readFileSync(new URL('../public/rendezvous.json', import.meta.url), 'utf8'));
   assert.ok(config.relays.length >= 3 && config.relays.every((r) => r.startsWith('wss://')), config.relays.join(' '));
-  assert.equal(config.page, 'https://rafaelhgoliveira.github.io/live6ix-open/');
+  assert.equal(config.page, 'https://rafaelh9six.github.io/live6ix-open/');
 });
 
 test('the Pages workflow runs by hand or on a published release, never on a push', () => {

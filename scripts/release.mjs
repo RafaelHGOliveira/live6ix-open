@@ -76,7 +76,7 @@ import { inflateRawSync } from 'node:zlib';
 import { appVersion, assemble, ffmpegVersion, isVersion, sourceTag, zipName } from './release-zip.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-export const REPO = 'RafaelHGOliveira/live6ix-open';
+export const REPO = 'Rafaelh9siX/live6ix-open';
 export const OS = 'windows';
 export const MANIFEST = `version-${OS}.json`;
 // The branch that holds the signed manifest the App reads: one file, no history of the code.
@@ -529,7 +529,7 @@ async function checkLinks(body, { tag, commit, assets, git, get }) {
 // punched::VERSION in the text of app-core/src/reach/punched.rs, and the page's in rendezvous.js.
 const PUNCHED = 'app-core/src/reach/punched.rs';
 const payloadVersion = (text) => text?.match(/\bconst VERSION(?:: \w+)? = (\d+);/)?.[1] ?? null;
-const PAGE = 'https://rafaelhgoliveira.github.io/live6ix-open/static/rendezvous.js';
+const PAGE = 'https://rafaelh9six.github.io/live6ix-open/static/rendezvous.js';
 
 const POLL_MS = 15_000;
 // What `look` finds, asked again every POLL_MS up to `ms`; an error of one try (the network) is no answer yet.

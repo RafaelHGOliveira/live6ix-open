@@ -92,7 +92,7 @@ fn deflate(out: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 /// FFMPEG-SOURCE.txt: where FFmpeg's Corresponding Source is, on the release whose tag
 /// scripts/release-zip.mjs's `sourceTag` gives (server/test/release-zip.test.js compares them).
 fn source_pointer(version: &str, sha256: &str) -> String {
-    const REPO: &str = "https://github.com/RafaelHGOliveira/live6ix-open";
+    const REPO: &str = "https://github.com/Rafaelh9siX/live6ix-open";
     let tag = format!("ffmpeg-{version}-{}", &sha256[..12]);
     [
         "Corresponding Source of the ffmpeg.exe inside live6ix-open.exe",

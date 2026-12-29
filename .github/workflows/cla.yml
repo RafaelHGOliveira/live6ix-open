@@ -31,7 +31,7 @@ jobs:
           path-to-signatures: signatures/cla.json
           branch: cla-signatures
           # exact names: a `*` pattern is an unanchored regex upstream
-          allowlist: RafaelHGOliveira,openbotgit[bot]
+          allowlist: Rafaelh9siX,openbotgit[bot]
           # upstream's default asks "like many open-source projects": Live6ix isn't open source
           custom-notsigned-prcomment: >-
             <br/>Thank you for your contribution. Live6ix is source-available, not open source, so before

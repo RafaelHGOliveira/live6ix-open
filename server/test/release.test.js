@@ -373,7 +373,7 @@ test('announce downloads the zip as an App does before it writes, and waits unti
     const net = outside(out, { stale: 2 });
     const good = await run(net);
     assert.equal(good.error, null);
-    const manifest = 'https://raw.githubusercontent.com/RafaelHGOliveira/live6ix-open/updates/version-windows.json';
+    const manifest = 'https://raw.githubusercontent.com/Rafaelh9siX/live6ix-open/updates/version-windows.json';
     assert.deepEqual(net.asked, [`https://github.com/${REPO}/releases/download/v1.2.3/Live6ix-1.2.3.zip`, manifest, manifest, manifest], 'until the old one is gone');
     assert.match(good.said.at(-1), /This PC gets the manifest of 1\.2\.3 now/);
     // The address is the one built into the App.
@@ -668,7 +668,7 @@ test('a CI run is fetched with gh run download, both artifacts', async () => {
       }
     };
     await release({ ...opts, ffmpegExe: undefined, ffmpegSource: undefined, run: '12345' }, { ...env, exec });
-    assert.deepEqual(calls[0], ['run', 'download', '12345', '-R', 'RafaelHGOliveira/live6ix-open', '-n', 'ffmpeg-exe', '-n', 'ffmpeg-source', '-D', join(opts.work, 'ci')]);
+    assert.deepEqual(calls[0], ['run', 'download', '12345', '-R', 'Rafaelh9siX/live6ix-open', '-n', 'ffmpeg-exe', '-n', 'ffmpeg-source', '-D', join(opts.work, 'ci')]);
     // Again into the same folder, as a retry or the dry run's step 4 does.
     await release({ ...opts, ffmpegExe: undefined, ffmpegSource: undefined, run: '12345' }, { ...env, exec });
   } finally {

@@ -112,10 +112,10 @@ test('the App\'s FFMPEG-SOURCE.txt names the release that carries the source', (
   assert.ok(body.includes('format!("ffmpeg-{version}-{}", &sha256[..12])'), body);
   // Each line as build.rs has it: a string literal, or a format! over REPO, the tag and the hash.
   const pointer = [...body.matchAll(/^\s+(?:&format!\()?"((?:[^"\\]|\\.)*)"\)?,\r?$/gm)].map((m) => JSON.parse(`"${m[1]}"`)
-    .replace('{REPO}', 'https://github.com/RafaelHGOliveira/live6ix-open').replaceAll('{tag}', sourceTag(hash)).replace('{sha256}', hash)).join('\r\n');
+    .replace('{REPO}', 'https://github.com/Rafaelh9siX/live6ix-open').replaceAll('{tag}', sourceTag(hash)).replace('{sha256}', hash)).join('\r\n');
   assert.match(pointer, /inside live6ix-open\.exe/);
-  assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/download/${sourceTag(hash)}/ffmpeg-source.tar`), pointer);
-  assert.ok(pointer.includes(`https://github.com/RafaelHGOliveira/live6ix-open/releases/tag/${sourceTag(hash)}`), pointer);
+  assert.ok(pointer.includes(`https://github.com/Rafaelh9siX/live6ix-open/releases/download/${sourceTag(hash)}/ffmpeg-source.tar`), pointer);
+  assert.ok(pointer.includes(`https://github.com/Rafaelh9siX/live6ix-open/releases/tag/${sourceTag(hash)}`), pointer);
   assert.ok(pointer.includes(`SHA-256 ${hash}`), pointer);
 });
 

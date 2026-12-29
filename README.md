@@ -6,7 +6,7 @@ Windows 10 or 11, 64-bit, only. Viewers need nothing but a browser. **v1 can't r
 
 ## Install and first run
 
-1. Download the zip, `Live6ix-<version>.zip`, from the [latest release](https://github.com/RafaelHGOliveira/live6ix-open/releases/latest).
+1. Download the zip, `Live6ix-<version>.zip`, from the [latest release](https://github.com/Rafaelh9siX/live6ix-open/releases/latest).
 2. Right-click it, **Extract All…**, and pick a folder of your own, such as `Documents\Live6ix`. `live6ix-open.exe` is the whole App, and the only file in the zip.
 3. Open `live6ix-open.exe`. Windows shows **"Windows protected your PC"**: click **More info**, then **Run anyway**. Live6ix is unsigned (below), so Windows shows this for every new version.
 4. Windows asks whether to let an app from an unknown publisher make changes to your device: click **Yes**, every time you open it. Live6ix runs as administrator, to give its encoder priority on the GPU while a game uses it. On a Windows account that isn't an administrator's, this takes an administrator's password, and the App then keeps its settings, its log and your Clips in that administrator's folders.
@@ -85,7 +85,7 @@ What the App says, where "…" is a folder, a version or a reason it fills in:
 - "The chosen microphone isn't connected: nothing from it goes on air.": plug it back in, or pick another on the Host page.
 - Saving a Clip: "Nothing new to save" (nothing new since the last Clip), "Failed: disk full", or "Failed: …" with the reason; nothing is lost from the Replay, so you can save again. Choosing the Clips folder: "Failed: that folder's path is too long" or "Failed: couldn't keep that folder".
 - On the Host page, "Server connection lost. Reconnecting…" and "The app lost connection. Waiting for it to return…": the page and the App reconnect by themselves; if the App was closed, open it again. "Stream ended or invalid link.": the Live ended, or this Host page is from an earlier one; open the Host page again from the Card.
-- "Couldn't update (…). Download it at https://github.com/RafaelHGOliveira/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
+- "Couldn't update (…). Download it at https://github.com/Rafaelh9siX/live6ix-open/releases/latest": nothing changed; download the new zip by hand.
 - "Updated to … but couldn't restart (…). Open the app again.": the new version is in place; close Live6ix and open it. Updating from 0.8.4 always ends this way, once: that version ran without administrator rights, and Windows doesn't let it open one that asks for them.
 
 **Reporting a problem.** The App keeps a log, `%APPDATA%\live6ix-open\live6ix.log`, with the one of the time before in `live6ix.log.1`. It has what went wrong with the sound, the GPU or FFmpeg, and no link, name, chat message or anyone's IP address: attach it to your report. If your settings are gone, look for `config.json.bad` in the same folder: the App couldn't read that file, kept it and started over.
