@@ -1,5 +1,5 @@
 //! Which audio to capture (spec 3.1, the three modes; App sound, spec #38).
-use super::tree::{ExcludedRoot, Proc, app_roots, choose_roots, excluded_root};
+use super::tree::{ExcludedRoot, Proc, app_roots, choose_roots, excluded_exes, excluded_root};
 use screen_share_core::on_air::{Heard, Sound, cant_isolate};
 use std::collections::{HashMap, HashSet};
 
@@ -29,7 +29,7 @@ pub fn plan(procs: &HashMap<u32, Proc>, with_audio: &[u32], sound: &Sound, proce
 
 /// The whole PC's sound minus the Exclusions.
 fn pc(procs: &HashMap<u32, Proc>, with_audio: &[u32], exclusions: &[String], process_loopback: bool) -> Plan {
-    let excluded: HashSet<String> = exclusions.iter().map(|e| e.to_lowercase()).collect();
+    let excluded = excluded_exes(exclusions);
     let device = Plan { mode: Mode::Device, warnings: Vec::new() };
     if excluded.is_empty() || !process_loopback {
         return device;
@@ -106,6 +106,31 @@ mod tests {
     fn one_tree_is_exclude_mode_on_its_root() {
         let p = tree(&[(1, None, "explorer.exe"), (40, Some(1), "Discord.exe"), (41, Some(40), "Discord.exe")]);
         assert_eq!(plan(&p, &[41], &pc(&["discord.exe"]), true).mode, Mode::Exclude(40));
+    }
+
+    #[test]
+    fn excluding_discord_excludes_its_other_builds() {
+        for exe in ["DiscordPTB.exe", "DiscordCanary.exe", "DiscordDevelopment.exe"] {
+            let p = tree(&[(1, None, "explorer.exe"), (40, Some(1), exe), (41, Some(40), exe)]);
+            assert_eq!(plan(&p, &[41], &pc(&["Discord.exe"]), true).mode, Mode::Exclude(40), "{exe}");
+            assert_eq!(plan(&p, &[41], &pc(&["Spotify.exe"]), true).mode, Mode::Device, "{exe} only goes with Discord.exe");
+        }
+    }
+
+    #[test]
+    fn the_rust_discords_call_stays_out_beside_another_excluded_app() {
+        // Two excluded trees: the apps left are included one by one, and the call plays from a child
+        // with a name of its own.
+        let p = tree(&[
+            (1, None, "explorer.exe"),
+            (40, Some(1), "Discord.exe"),
+            (41, Some(40), "discord_media.exe"),
+            (50, Some(1), "Spotify.exe"),
+            (60, Some(1), "game.exe"),
+        ]);
+        let r = plan(&p, &[41, 50, 60], &pc(&["Discord.exe", "Spotify.exe"]), true);
+        assert_eq!(r, Plan { mode: Mode::Include(vec![60]), warnings: Vec::new() });
+        assert_eq!(plan(&p, &[41, 60], &pc(&["Discord.exe"]), true).mode, Mode::Exclude(40), "one tree, its child with it");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Inventory (spec 3.1): monitors, windows, apps with audio, microphone, process loopback and
 //! encoders tested on the real path. Stays in memory; never logged.
-use crate::audio::engine;
+use crate::audio::{engine, tree::listed_exe};
 use crate::config::connector;
 use crate::encoders::{CANDIDATES, Candidate, Chain, probe_args, should_probe};
 use crate::job::Job;
@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 /// Excluded in a new config (chat and music the host hears but rarely streams); unchecking them is
-/// saved like any other change.
+/// saved like any other change. `Discord.exe` is every Discord build (`tree::listed_exe`).
 pub const DEFAULT_EXCLUSIONS: [&str; 2] = ["Discord.exe", "Spotify.exe"];
 
 pub fn format_hwnd(hwnd: isize) -> String {
@@ -43,8 +43,9 @@ pub fn apps_from(sessions: &[(u32, String)], own_pid: u32) -> Vec<App> {
     let mut apps: Vec<App> = sessions
         .iter()
         .filter(|(pid, _)| *pid != own_pid)
-        .filter(|(_, exe)| seen.insert(exe.to_lowercase()))
-        .map(|(_, exe)| App { exe: exe.clone(), name: exe.strip_suffix(".exe").or(exe.strip_suffix(".EXE")).unwrap_or(exe).to_string() })
+        .map(|(_, exe)| listed_exe(exe))
+        .filter(|exe| seen.insert(exe.to_lowercase()))
+        .map(|exe| App { exe: exe.to_string(), name: exe.strip_suffix(".exe").or(exe.strip_suffix(".EXE")).unwrap_or(exe).to_string() })
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps.truncate(200);
@@ -634,6 +635,13 @@ mod tests {
                 App { exe: "Spotify.exe".into(), name: "Spotify".into() },
             ]
         );
+    }
+
+    #[test]
+    fn every_discord_is_one_app_in_the_list() {
+        let list = ["DiscordCanary.exe", "discord_media.exe", "Discord.exe", "DiscordPTB.exe", "DiscordDevelopment.exe"];
+        let list: Vec<(u32, String)> = list.iter().enumerate().map(|(i, exe)| (i as u32, exe.to_string())).collect();
+        assert_eq!(apps_from(&list, 99), vec![App { exe: "Discord.exe".into(), name: "Discord".into() }]);
     }
 
     /// Runs `probe_all` with `outcome(encoder, latency)` standing in for FFmpeg.

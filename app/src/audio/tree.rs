@@ -23,6 +23,27 @@ pub enum ExcludedRoot {
     Many,
 }
 
+/// The Discord app, as the Exclusion list names it whichever build runs.
+const DISCORD: &str = "Discord.exe";
+
+/// The executables that are Discord too: its other builds, and the process its Rust client (Phoenix,
+/// which keeps each build's executable name) plays the call from.
+const DISCORD_TOO: [&str; 4] = ["DiscordPTB.exe", "DiscordCanary.exe", "DiscordDevelopment.exe", "discord_media.exe"];
+
+/// The executable an app is listed and excluded by: `Discord.exe` for all of Discord's, else its own.
+pub fn listed_exe(exe: &str) -> &str {
+    if DISCORD_TOO.iter().any(|d| d.eq_ignore_ascii_case(exe)) { DISCORD } else { exe }
+}
+
+/// The executables (lowercase) the Exclusions keep out: `Discord.exe` stands for all of Discord's.
+pub fn excluded_exes(exclusions: &[String]) -> HashSet<String> {
+    let mut exes: HashSet<String> = exclusions.iter().map(|e| e.to_lowercase()).collect();
+    if exes.contains(&DISCORD.to_lowercase()) {
+        exes.extend(DISCORD_TOO.iter().map(|e| e.to_lowercase()));
+    }
+    exes
+}
+
 /// Whether `pid` runs one of `exes` (lowercase).
 fn is_one_of(procs: &HashMap<u32, Proc>, exes: &HashSet<String>, pid: u32) -> bool {
     procs.get(&pid).is_some_and(|p| exes.contains(&p.exe.to_lowercase()))

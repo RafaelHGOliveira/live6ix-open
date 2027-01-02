@@ -73,7 +73,7 @@ Ending the Live and quitting the App, so Viewers see the End screen rather than 
 
 **Repeat**: a copy of the last picture sent while the Source shows no change, so frame rate and audio keep flowing.
 
-**Exclusion**: an app whose sound stays out of the Stream, only while the Source is a monitor.
+**Exclusion**: an app whose sound stays out of the Stream (`Discord.exe` covers all of Discord's builds), only while the Source is a monitor.
 
 **App sound**: the sound of the app that owns a window Source, the only sound it carries besides the microphone.
 
